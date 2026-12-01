@@ -3,11 +3,16 @@ export type PlanTier = 'free' | 'basic' | 'growth' | 'enterprise';
 export interface SheetConfig {
   id: string;
   type: 'previous_orders' | 'customer_contacts' | 'custom';
+  sourceKind?: 'google_sheet' | 'csv' | 'excel' | 'pdf';
   name: string;
   url: string;
   tabName: string;
   description: string;
   columnDetails: string;
+  fileName?: string;
+  fileBase64?: string;
+  parsedHeaders?: string[];
+  parsedRows?: Record<string, any>[];
   lastSyncedAt?: string;
   rowCount?: number;
   status: 'connected' | 'syncing' | 'error' | 'pending';
@@ -15,6 +20,7 @@ export interface SheetConfig {
 
 export interface OnboardingData {
   orgName: string;
+  orgSlug: string;
   industry: string;
   currency: string;
   predictionWindowDays: number;
@@ -29,6 +35,29 @@ export interface OnboardingData {
     whatsapp: boolean;
     voice: boolean;
   };
+  touchpoints?: {
+    day: string;
+    title: string;
+    channel: string;
+    desc: string;
+  }[];
+}
+
+export interface TenantOrganization {
+  id: string;
+  orgName: string;
+  orgSlug: string;
+  industry: string;
+  currency: string;
+  salesRep: string;
+  salesEmail: string;
+  tables: {
+    orders: string;
+    predictions: string;
+    outreach: string;
+  };
+  provisionedInSupabase: boolean;
+  createdAt: string;
 }
 
 export type OutreachStage = 
@@ -53,6 +82,16 @@ export interface ReorderCycleItem {
   lastOrderQuantity: string;
   lastOrderValue: number;
   predictedReorderDate: string;
+  predictedOrderQuantity?: number;
+  quantityUnit?: string;
+  averageOrderQuantity?: number;
+  averageOrderIntervalDays?: number;
+  cadence?: string;
+  trend?: 'growing' | 'stable' | 'declining';
+  alertType?: string;
+  tier?: string;
+  aiReasoning?: string;
+  actionMessage?: string;
   daysUntilReorder: number;
   reorderProbability: number; // percentage
   stage: OutreachStage;

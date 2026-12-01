@@ -6,6 +6,9 @@ import {
   Navbar 
 } from './components/Navbar';
 import { 
+  Sidebar 
+} from './components/Sidebar';
+import { 
   CRRHeaderMetrics 
 } from './components/CRRHeaderMetrics';
 import { 
@@ -29,6 +32,9 @@ import {
 import { 
   IntegrationsModal 
 } from './components/IntegrationsModal';
+import {
+  TenantTablesManager
+} from './components/TenantTablesManager';
 
 import { 
   PlanTier, 
@@ -37,7 +43,8 @@ import {
   Quotation, 
   SheetConfig, 
   OnboardingData,
-  OutreachStage 
+  OutreachStage,
+  TenantOrganization
 } from './types';
 import { 
   INITIAL_SHEETS_CONFIG, 
@@ -45,7 +52,18 @@ import {
   MOCK_CUSTOMERS, 
   MOCK_QUOTATIONS 
 } from './lib/mockData';
-import { getStoredSupabaseConfig } from './lib/supabase';
+import {
+  getStoredSupabaseConfig,
+  provisionOrgTablesInSupabase,
+  fetchTenantRegistryFromSupabase,
+  getOrgTableNames,
+  sanitizeOrgSlug,
+  triggerDirectCrrIngest,
+  triggerDirectCrrPredict,
+  fetchOrgLiveDashboardData,
+  OrderPreviewRow
+} from './lib/supabase';
+import { saveSheetPayload, loadAllSheetPayloads, deleteSheetPayload } from './lib/sheetPayloadCache';
 import { 
   RefreshCw, 
   Layers, 
@@ -58,34 +76,42 @@ import {
   Flame,
   Workflow,
   Zap,
-  ArrowRight
+  ArrowRight,
+  Menu,
+  Building2,
+  CheckCircle2
 } from 'lucide-react';
 
 export const App: React.FC = () => {
   // Plan Tier State (Basic, Growth, Enterprise, Free)
   const [plan, setPlan] = useState<PlanTier>('growth');
   const [activeModule, setActiveModule] = useState<string>('m1_p1');
-  const [activeTab, setActiveTab] = useState<'pipeline' | 'customers' | 'sheets' | 'quotes'>('pipeline');
+  const [activeTab, setActiveTab] = useState<'pipeline' | 'customers' | 'sheets' | 'quotes' | 'tenants'>('sheets');
+  const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(false);
 
-  // Core Data State
+  // Core Data State (Real data only — no dummy/mock data)
   const [sheets, setSheets] = useState<SheetConfig[]>(() => {
     const saved = localStorage.getItem('crr_sheets');
-    return saved ? JSON.parse(saved) : INITIAL_SHEETS_CONFIG;
+    return saved ? JSON.parse(saved) : [];
   });
 
-  const [reorderCycles, setReorderCycles] = useState<ReorderCycleItem[]>(() => {
-    const saved = localStorage.getItem('crr_reorder_cycles');
-    return saved ? JSON.parse(saved) : MOCK_REORDER_CYCLES;
+  const [reorderCycles, setReorderCycles] = useState<ReorderCycleItem[]>([]);
+  const [customers, setCustomers] = useState<CustomerHistory[]>([]);
+  const [quotations, setQuotations] = useState<Quotation[]>([]);
+  const [ordersInDbCount, setOrdersInDbCount] = useState<number>(0);
+  const [ordersPreview, setOrdersPreview] = useState<OrderPreviewRow[]>([]);
+
+  const [orgName, setOrgName] = useState<string>(() => {
+    return localStorage.getItem('crr_org_name') || '';
   });
 
-  const [customers, setCustomers] = useState<CustomerHistory[]>(() => {
-    const saved = localStorage.getItem('crr_customers');
-    return saved ? JSON.parse(saved) : MOCK_CUSTOMERS;
+  const [activeOrgSlug, setActiveOrgSlug] = useState<string>(() => {
+    return localStorage.getItem('crr_org_slug') || '';
   });
 
-  const [quotations, setQuotations] = useState<Quotation[]>(() => {
-    const saved = localStorage.getItem('crr_quotations');
-    return saved ? JSON.parse(saved) : MOCK_QUOTATIONS;
+  const [tenants, setTenants] = useState<TenantOrganization[]>(() => {
+    const saved = localStorage.getItem('crr_tenants');
+    return saved ? JSON.parse(saved) : [];
   });
 
   // Integrations state
@@ -93,24 +119,88 @@ export const App: React.FC = () => {
     return localStorage.getItem('crr_n8n_webhook') || 'https://automation.yourdomain.com/webhook/crr-sync-sheets';
   });
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
+  const [isPredicting, setIsPredicting] = useState<boolean>(false);
+  const [predictionBanner, setPredictionBanner] = useState<{ success: boolean; message: string } | null>(null);
 
   // Modals
   const [isOnboardingOpen, setIsOnboardingOpen] = useState<boolean>(false);
   const [isIntegrationsOpen, setIsIntegrationsOpen] = useState<boolean>(false);
   const [rateModalItem, setRateModalItem] = useState<ReorderCycleItem | null>(null);
 
-  // Check if first-time user on mount
+  // Load real organizations & live Supabase data on mount
   useEffect(() => {
     const hasCompleted = localStorage.getItem('has_completed_crr_setup');
     if (!hasCompleted) {
-      // First-time user detected! Launch Onboarding Wizard before tool access
       setIsOnboardingOpen(true);
     }
+
+    (async () => {
+      // Hydrate any uploaded file rows/PDFs from IndexedDB first
+      const cachedPayloads = await loadAllSheetPayloads();
+      if (Object.keys(cachedPayloads).length > 0) {
+        setSheets(prev =>
+          prev.map(s => (cachedPayloads[s.id] ? { ...s, ...cachedPayloads[s.id] } : s))
+        );
+      }
+
+      const remoteTenants = await fetchTenantRegistryFromSupabase();
+      if (remoteTenants && remoteTenants.length > 0) {
+        setTenants(remoteTenants);
+        const currentSlug = localStorage.getItem('crr_org_slug');
+        const matched = remoteTenants.find(t => t.orgSlug === currentSlug) || remoteTenants[0];
+        if (matched) {
+          setOrgName(matched.orgName);
+          setActiveOrgSlug(matched.orgSlug);
+          const live = await fetchOrgLiveDashboardData(matched.id, matched.orgSlug);
+          if (live) {
+            setCustomers(live.customers);
+            setReorderCycles(live.predictions);
+            setOrdersInDbCount(live.ordersCount);
+            setOrdersPreview(live.ordersPreview);
+            if (live.sheets.length > 0) {
+              setSheets(prev => (prev.some(s => s.parsedRows || s.fileBase64) ? prev : live.sheets));
+            }
+            if (live.predictions.length > 0) {
+              setActiveTab('pipeline');
+            }
+          }
+        }
+      }
+    })();
   }, []);
 
-  // Save to localStorage
+  // Keyboard shortcut listener: Ctrl+B or Cmd+B to toggle sidebar, Esc to close
   useEffect(() => {
-    localStorage.setItem('crr_sheets', JSON.stringify(sheets));
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
+        e.preventDefault();
+        setIsSidebarOpen(prev => !prev);
+      }
+      if (e.key === 'Escape' && isSidebarOpen) {
+        setIsSidebarOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isSidebarOpen]);
+
+  // Save metadata to localStorage & full file rows/PDFs to IndexedDB
+  useEffect(() => {
+    try {
+      const compactSheets = sheets.map(({ fileBase64, parsedRows, ...rest }) => rest);
+      localStorage.setItem('crr_sheets', JSON.stringify(compactSheets));
+    } catch {
+      // Ignore storage quota errors
+    }
+    sheets.forEach((s) => {
+      if (s.parsedRows?.length || s.fileBase64) {
+        saveSheetPayload(s.id, {
+          parsedRows: s.parsedRows,
+          parsedHeaders: s.parsedHeaders,
+          fileBase64: s.fileBase64
+        });
+      }
+    });
   }, [sheets]);
 
   useEffect(() => {
@@ -121,13 +211,63 @@ export const App: React.FC = () => {
     localStorage.setItem('crr_quotations', JSON.stringify(quotations));
   }, [quotations]);
 
-  // Complete Onboarding Callback
-  const handleCompleteOnboarding = (data: OnboardingData) => {
+  useEffect(() => {
+    localStorage.setItem('crr_tenants', JSON.stringify(tenants));
+  }, [tenants]);
+
+  const handleRefreshTenants = async () => {
+    const remoteTenants = await fetchTenantRegistryFromSupabase();
+    if (remoteTenants && remoteTenants.length > 0) {
+      setTenants(remoteTenants);
+    }
+  };
+
+  // Complete Onboarding Callback (auto-provisions dedicated tables in Supabase!)
+  const handleCompleteOnboarding = async (data: OnboardingData) => {
+    const slug = sanitizeOrgSlug(data.orgSlug || data.orgName);
     setSheets(data.sheets);
     setN8nWebhookUrl(data.n8nWebhookUrl);
+    setOrgName(data.orgName);
+    setActiveOrgSlug(slug);
     localStorage.setItem('has_completed_crr_setup', 'true');
     localStorage.setItem('crr_n8n_webhook', data.n8nWebhookUrl);
     localStorage.setItem('crr_org_name', data.orgName);
+    localStorage.setItem('crr_org_slug', slug);
+
+    // Provision dedicated org tables (orders, predictions, outreach) + save sheets to crr_sheets_config
+    const res = await provisionOrgTablesInSupabase({
+      orgName: data.orgName,
+      orgSlug: slug,
+      industry: data.industry,
+      currency: data.currency,
+      predictionWindowDays: data.predictionWindowDays,
+      salesRep: data.primarySalesContact,
+      salesEmail: data.salesEmail,
+      n8nWebhookUrl: data.n8nWebhookUrl,
+      sheets: data.sheets
+    });
+
+    setTenants(prev => {
+      const exists = prev.some(t => t.orgSlug === res.tenant.orgSlug);
+      if (exists) {
+        return prev.map(t => t.orgSlug === res.tenant.orgSlug ? res.tenant : t);
+      }
+      return [res.tenant, ...prev];
+    });
+
+    // If user uploaded files or pasted sheet URLs, ingest them directly to Supabase now
+    if (data.sheets.length > 0 && res.tenant.provisionedInSupabase) {
+      const ingestRes = await handleTriggerSheetSync(undefined, res.tenant.id, slug, data.orgName, data.sheets);
+      setPredictionBanner(ingestRes);
+      setActiveTab(ingestRes.success ? 'customers' : 'sheets');
+    } else {
+      setPredictionBanner({
+        success: res.success,
+        message: res.message
+      });
+      setActiveTab('sheets');
+    }
+
     setIsOnboardingOpen(false);
   };
 
@@ -254,31 +394,111 @@ export const App: React.FC = () => {
     setActiveTab('pipeline');
   };
 
-  // Google Sheets Sync via n8n
-  const handleTriggerSheetSync = async (sheetId?: string) => {
+  // Step 1: Ingest & Normalize Google Sheets / CSV / Excel / PDF into Supabase
+  const handleTriggerSheetSync = async (
+    sheetId?: string,
+    overrideOrgId?: string,
+    overrideOrgSlug?: string,
+    overrideOrgName?: string,
+    overrideSheets?: SheetConfig[]
+  ): Promise<{ success: boolean; message: string }> => {
     setIsSyncing(true);
     try {
-      // If live webhook URL exists and valid, we could POST to it
-      if (n8nWebhookUrl && n8nWebhookUrl.startsWith('http')) {
-        try {
-          await fetch(n8nWebhookUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              action: 'sync_sheets',
-              sheet_id: sheetId || 'all',
-              timestamp: new Date().toISOString()
-            })
-          });
-        } catch (e) {
-          // Fallback gracefully for demo/mock
+      const targetSlug = overrideOrgSlug || activeOrgSlug;
+      const activeTenant = tenants.find(t => t.orgSlug === targetSlug);
+      const sourceSheets = overrideSheets || sheets;
+      const targetSheets = sheetId ? sourceSheets.filter(s => s.id === sheetId) : sourceSheets;
+
+      const result = await triggerDirectCrrIngest({
+        orgId: overrideOrgId || activeTenant?.id || '',
+        orgSlug: targetSlug,
+        orgName: overrideOrgName || orgName,
+        industry: activeTenant?.industry || '',
+        sheets: targetSheets
+      });
+
+      if (result.success) {
+        setSheets(prev =>
+          prev.map(s =>
+            !sheetId || s.id === sheetId
+              ? { ...s, status: 'connected', lastSyncedAt: 'Synced to Supabase' }
+              : s
+          )
+        );
+        const resolvedId = overrideOrgId || activeTenant?.id;
+        if (resolvedId) {
+          const live = await fetchOrgLiveDashboardData(resolvedId, targetSlug);
+          if (live) {
+            setCustomers(live.customers);
+            setReorderCycles(live.predictions);
+            setOrdersInDbCount(live.ordersCount);
+            setOrdersPreview(live.ordersPreview);
+          }
+        } else {
+          setOrdersInDbCount(result.ordersUpserted || 0);
         }
+        return {
+          success: true,
+          message: `Synced ${result.ordersUpserted || 0} orders & ${result.customersCount || 0} customers into Supabase! Now click "2. Start Prediction".`
+        };
       }
+
+      return {
+        success: false,
+        message: result.error || 'Ingest failed. Check file/sheet sharing and ANTHROPIC_API_KEY.'
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        message: err?.message || 'Unexpected error during ingest.'
+      };
     } finally {
-      setTimeout(() => {
-        setIsSyncing(false);
-        setSheets(prev => prev.map(s => (!sheetId || s.id === sheetId ? { ...s, lastSyncedAt: 'Just now', rowCount: (s.rowCount || 100) + Math.floor(Math.random() * 5) } : s)));
-      }, 1000);
+      setIsSyncing(false);
+    }
+  };
+
+  // Step 2: Universal Claude AI Prediction (All Customers or Single Customer)
+  const handleRunPrediction = async (customerId?: string) => {
+    setIsPredicting(true);
+    setPredictionBanner(null);
+    try {
+      const activeTenant = tenants.find(t => t.orgSlug === activeOrgSlug);
+      const result = await triggerDirectCrrPredict({
+        orgId: activeTenant?.id || '',
+        orgSlug: activeOrgSlug,
+        orgName,
+        industry: activeTenant?.industry || '',
+        predictionWindowDays: 7,
+        customerId
+      });
+
+      if (result.success) {
+        if (activeTenant?.id) {
+          const live = await fetchOrgLiveDashboardData(activeTenant.id, activeOrgSlug);
+          if (live) {
+            if (live.customers.length > 0) setCustomers(live.customers);
+            if (live.predictions.length > 0) setReorderCycles(live.predictions);
+          }
+        }
+        setPredictionBanner({
+          success: true,
+          message: `Claude AI generated ${result.predictionsUpserted || 0} order & quantity prediction(s) in org_${activeOrgSlug}_predictions!`
+        });
+        setActiveTab('pipeline');
+      } else {
+        setPredictionBanner({
+          success: false,
+          message: result.error || 'Prediction failed.'
+        });
+      }
+    } catch (err: any) {
+      setPredictionBanner({
+        success: false,
+        message: err?.message || 'Unexpected error during prediction.'
+      });
+    } finally {
+      setIsPredicting(false);
+      setTimeout(() => setPredictionBanner(null), 7000);
     }
   };
 
@@ -302,6 +522,28 @@ export const App: React.FC = () => {
         onOpenIntegrations={() => setIsIntegrationsOpen(true)}
         supabaseConnected={supabaseConnected}
         n8nConnected={n8nConnected}
+        onToggleSidebar={() => setIsSidebarOpen(prev => !prev)}
+        isSidebarOpen={isSidebarOpen}
+      />
+
+      {/* Sliding Liquid Glass Sidebar */}
+      <Sidebar
+        isOpen={isSidebarOpen}
+        onClose={() => setIsSidebarOpen(false)}
+        activeTab={activeTab}
+        onTabSelect={setActiveTab}
+        activeModule={activeModule}
+        onModuleSelect={setActiveModule}
+        plan={plan}
+        onPlanChange={setPlan}
+        onOpenOnboarding={() => setIsOnboardingOpen(true)}
+        onOpenIntegrations={() => setIsIntegrationsOpen(true)}
+        reorderCount={reorderCycles.length}
+        customerCount={customers.length}
+        sheetsCount={sheets.length}
+        quoteCount={quotations.length}
+        tenantCount={tenants.length}
+        orgName={orgName}
       />
 
       {/* Main Content Area */}
@@ -311,6 +553,13 @@ export const App: React.FC = () => {
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 liquid-glass p-5 rounded-3xl border border-white/10 shadow-glass">
           <div className="space-y-1">
             <div className="flex items-center gap-2">
+              <button
+                onClick={() => setIsSidebarOpen(true)}
+                className="lg:hidden p-1.5 rounded-lg liquid-glass-interactive text-cyan-300 mr-1"
+                title="Open Sidebar"
+              >
+                <Menu className="w-4 h-4" />
+              </button>
               <span className="font-mono text-xs font-bold px-2 py-0.5 rounded-md bg-cyan-400/20 text-cyan-300 border border-cyan-400/30">
                 MODULE 1 • P1
               </span>
@@ -324,17 +573,105 @@ export const App: React.FC = () => {
           </div>
 
           {/* Quick Setup / Reconfigure Action Button */}
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5">
+            <button
+              onClick={() => setIsSidebarOpen(true)}
+              className="hidden sm:flex items-center gap-2 px-3.5 py-2 rounded-2xl text-xs font-semibold liquid-glass-interactive text-slate-300 border border-white/15 hover:text-white"
+              title="Open Navigation Sidebar (Ctrl+B)"
+            >
+              <Menu className="w-3.5 h-3.5 text-cyan-400" />
+              <span>Sidebar Navigator</span>
+              <kbd className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/10 text-slate-400 border border-white/10">Ctrl+B</kbd>
+            </button>
+
             <button
               onClick={() => setIsOnboardingOpen(true)}
-              className="flex items-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-semibold liquid-glass-interactive text-cyan-300 border border-cyan-400/30 hover:bg-cyan-500/10"
+              className="flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-semibold glass-btn-primary"
               title="First time setup wizard for Google Sheets & Column descriptions"
             >
-              <FileSpreadsheet className="w-4 h-4 text-cyan-400" />
-              <span>Google Sheets & Columns Setup</span>
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>Google Sheets & Columns</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
+        </div>
+
+        {/* Step-by-Step Guided User Journey Bar */}
+        <div className="p-4 rounded-2xl liquid-glass border border-white/10 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {/* Step 1: Org */}
+          <div
+            onClick={() => setIsOnboardingOpen(true)}
+            className="cursor-pointer p-3 rounded-xl bg-white/[0.03] border border-white/10 hover:border-cyan-400/40 transition-all flex items-center gap-3"
+          >
+            <div className={`w-7 h-7 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 ${
+              activeOrgSlug ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40' : 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+            }`}>
+              {activeOrgSlug ? <CheckCircle2 className="w-4 h-4" /> : '1'}
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-white truncate">1. Organization Setup</p>
+              <p className="text-[11px] text-slate-400 truncate">{orgName || 'Click to set up company'}</p>
+            </div>
+          </div>
+
+          {/* Step 2: Upload / Connect Data */}
+          <div
+            onClick={() => setActiveTab('sheets')}
+            className="cursor-pointer p-3 rounded-xl bg-white/[0.03] border border-white/10 hover:border-cyan-400/40 transition-all flex items-center gap-3"
+          >
+            <div className={`w-7 h-7 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 ${
+              sheets.length > 0 ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40' : 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+            }`}>
+              {sheets.length > 0 ? <CheckCircle2 className="w-4 h-4" /> : '2'}
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-white truncate">2. Upload Data Sources</p>
+              <p className="text-[11px] text-slate-400 truncate">{sheets.length} sheet(s) / file(s) added</p>
+            </div>
+          </div>
+
+          {/* Step 3: Sync to Supabase */}
+          <button
+            onClick={async () => {
+              setActiveTab('sheets');
+              const res = await handleTriggerSheetSync();
+              setPredictionBanner(res);
+              setTimeout(() => setPredictionBanner(null), 6000);
+            }}
+            disabled={isSyncing || sheets.length === 0}
+            className="text-left p-3 rounded-xl bg-white/[0.03] border border-white/10 hover:border-cyan-400/40 transition-all flex items-center gap-3 disabled:opacity-50"
+          >
+            <div className={`w-7 h-7 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 ${
+              ordersInDbCount > 0 ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40' : 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+            }`}>
+              {isSyncing ? <RefreshCw className="w-4 h-4 animate-spin" /> : ordersInDbCount > 0 ? <CheckCircle2 className="w-4 h-4" /> : '3'}
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-white truncate">3. Sync to Supabase</p>
+              <p className="text-[11px] text-cyan-300 truncate">
+                {isSyncing ? 'Syncing via Claude...' : ordersInDbCount > 0 ? `${ordersInDbCount} orders in Supabase ✓` : 'Click to sync uploaded data'}
+              </p>
+            </div>
+          </button>
+
+          {/* Step 4: Start Prediction */}
+          <button
+            onClick={() => handleRunPrediction()}
+            disabled={isPredicting || ordersInDbCount === 0}
+            className="text-left p-3 rounded-xl bg-gradient-to-r from-cyan-500/15 to-purple-500/15 border border-cyan-400/30 hover:border-cyan-400/60 transition-all flex items-center gap-3 disabled:opacity-50"
+          >
+            <div className={`w-7 h-7 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 ${
+              reorderCycles.length > 0 ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40' : 'bg-purple-500/20 text-purple-300 border border-purple-500/40'
+            }`}>
+              {isPredicting ? <Sparkles className="w-4 h-4 animate-spin" /> : reorderCycles.length > 0 ? <CheckCircle2 className="w-4 h-4" /> : '4'}
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-white truncate">4. Start AI Prediction</p>
+              <p className="text-[11px] text-purple-300 truncate">
+                {isPredicting ? 'Predicting patterns...' : reorderCycles.length > 0 ? `${reorderCycles.length} predictions ready ✓` : 'Click to predict orders & qty'}
+              </p>
+            </div>
+          </button>
         </div>
 
         {/* Header Metric Cards */}
@@ -403,7 +740,34 @@ export const App: React.FC = () => {
               {quotations.length}
             </span>
           </button>
+
+          <button
+            onClick={() => setActiveTab('tenants')}
+            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+              activeTab === 'tenants'
+                ? 'bg-gradient-to-r from-purple-500/20 to-cyan-500/20 text-cyan-300 border border-cyan-400/40 shadow-glass-inset'
+                : 'text-slate-400 hover:text-white hover:bg-white/5'
+            }`}
+          >
+            <Building2 className="w-3.5 h-3.5 text-cyan-400" />
+            <span>Organizations</span>
+            <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-cyan-400/20 text-cyan-300 font-bold">
+              {tenants.length}
+            </span>
+          </button>
         </div>
+
+        {/* Prediction Status Banner */}
+        {predictionBanner && (
+          <div className={`p-3.5 rounded-2xl border text-xs flex items-center justify-between gap-3 animate-in fade-in ${
+            predictionBanner.success
+              ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+              : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+          }`}>
+            <span className="font-medium">{predictionBanner.message}</span>
+            <button onClick={() => setPredictionBanner(null)} className="text-xs opacity-70 hover:opacity-100">✕</button>
+          </div>
+        )}
 
         {/* Tab Views */}
         {activeTab === 'pipeline' && (
@@ -412,6 +776,8 @@ export const App: React.FC = () => {
             onOpenRateModal={setRateModalItem}
             onSimulateOutreach={handleSimulateOutreach}
             onAdvanceStage={handleAdvanceStage}
+            onRunPrediction={handleRunPrediction}
+            isPredicting={isPredicting}
           />
         )}
 
@@ -419,6 +785,8 @@ export const App: React.FC = () => {
           <CustomerDirectoryView
             customers={customers}
             onTriggerReorderForCustomer={handleTriggerReorderForCustomer}
+            onPredictCustomer={(cid) => handleRunPrediction(cid)}
+            isPredicting={isPredicting}
           />
         )}
 
@@ -428,11 +796,24 @@ export const App: React.FC = () => {
             onUpdateSheet={(id, updates) => {
               setSheets(prev => prev.map(s => s.id === id ? { ...s, ...updates } : s));
             }}
-            onAddSheet={(newSheet) => setSheets(prev => [...prev, newSheet])}
-            onDeleteSheet={(id) => setSheets(prev => prev.filter(s => s.id !== id))}
+            onAddSheet={(newSheet) => {
+              setSheets(prev => [...prev.filter(s => s.name !== newSheet.name), newSheet]);
+            }}
+            onDeleteSheet={(id) => {
+              deleteSheetPayload(id);
+              setSheets(prev => prev.filter(s => s.id !== id));
+            }}
             onTriggerSync={handleTriggerSheetSync}
+            onAutoIngest={(newFiles) => handleTriggerSheetSync(undefined, undefined, undefined, undefined, newFiles)}
+            onStartPrediction={() => handleRunPrediction()}
             isSyncing={isSyncing}
+            isPredicting={isPredicting}
             n8nWebhookUrl={n8nWebhookUrl}
+            orgSlug={activeOrgSlug}
+            ordersInDbCount={ordersInDbCount}
+            customersInDbCount={customers.length}
+            predictionsInDbCount={reorderCycles.length}
+            ordersPreview={ordersPreview}
           />
         )}
 
@@ -442,6 +823,44 @@ export const App: React.FC = () => {
             onUpdateStatus={(id, status) => {
               setQuotations(prev => prev.map(q => q.id === id ? { ...q, status } : q));
             }}
+          />
+        )}
+
+        {activeTab === 'tenants' && (
+          <TenantTablesManager
+            tenants={tenants}
+            activeOrgSlug={activeOrgSlug}
+            onSelectTenant={async (tenant) => {
+              setOrgName(tenant.orgName);
+              setActiveOrgSlug(tenant.orgSlug);
+              localStorage.setItem('crr_org_name', tenant.orgName);
+              localStorage.setItem('crr_org_slug', tenant.orgSlug);
+              setCustomers([]);
+              setReorderCycles([]);
+              setOrdersInDbCount(0);
+              const live = await fetchOrgLiveDashboardData(tenant.id, tenant.orgSlug);
+              if (live) {
+                setCustomers(live.customers);
+                setReorderCycles(live.predictions);
+                setOrdersInDbCount(live.ordersCount);
+                setSheets(live.sheets);
+              }
+            }}
+            onTenantProvisioned={(tenant) => {
+              setTenants(prev => {
+                const exists = prev.some(t => t.orgSlug === tenant.orgSlug);
+                if (exists) {
+                  return prev.map(t => t.orgSlug === tenant.orgSlug ? tenant : t);
+                }
+                return [tenant, ...prev];
+              });
+              setOrgName(tenant.orgName);
+              setActiveOrgSlug(tenant.orgSlug);
+              localStorage.setItem('crr_org_name', tenant.orgName);
+              localStorage.setItem('crr_org_slug', tenant.orgSlug);
+            }}
+            onRefreshFromSupabase={handleRefreshTenants}
+            onOpenIntegrations={() => setIsIntegrationsOpen(true)}
           />
         )}
 

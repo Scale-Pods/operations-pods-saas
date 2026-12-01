@@ -10,18 +10,29 @@ import {
   Workflow, 
   Code2, 
   CheckCircle2, 
-  AlertCircle 
+  AlertCircle,
+  Sparkles
 } from 'lucide-react';
 import { SheetConfig } from '../types';
+import { OrderPreviewRow } from '../lib/supabase';
+import { FileDropZone } from './FileDropZone';
 
 interface GoogleSheetsManagerProps {
   sheets: SheetConfig[];
   onUpdateSheet: (id: string, updates: Partial<SheetConfig>) => void;
   onAddSheet: (sheet: SheetConfig) => void;
   onDeleteSheet: (id: string) => void;
-  onTriggerSync: (sheetId?: string) => Promise<void>;
+  onTriggerSync: (sheetId?: string) => Promise<{ success: boolean; message: string }>;
+  onAutoIngest: (newFiles: SheetConfig[]) => Promise<{ success: boolean; message: string }>;
+  onStartPrediction: () => Promise<void>;
   isSyncing: boolean;
+  isPredicting: boolean;
   n8nWebhookUrl: string;
+  orgSlug: string;
+  ordersInDbCount: number;
+  customersInDbCount: number;
+  predictionsInDbCount: number;
+  ordersPreview: OrderPreviewRow[];
 }
 
 export const GoogleSheetsManager: React.FC<GoogleSheetsManagerProps> = ({
@@ -30,11 +41,19 @@ export const GoogleSheetsManager: React.FC<GoogleSheetsManagerProps> = ({
   onAddSheet,
   onDeleteSheet,
   onTriggerSync,
+  onAutoIngest,
+  onStartPrediction,
   isSyncing,
-  n8nWebhookUrl
+  isPredicting,
+  n8nWebhookUrl,
+  orgSlug,
+  ordersInDbCount,
+  customersInDbCount,
+  predictionsInDbCount,
+  ordersPreview
 }) => {
   const [editingSheetId, setEditingSheetId] = useState<string | null>(null);
-  const [syncFeedback, setSyncFeedback] = useState<string | null>(null);
+  const [syncFeedback, setSyncFeedback] = useState<{ success: boolean; message: string } | null>(null);
 
   // Form state for editing
   const [editUrl, setEditUrl] = useState('');
@@ -62,9 +81,9 @@ export const GoogleSheetsManager: React.FC<GoogleSheetsManagerProps> = ({
   };
 
   const handleTriggerAll = async () => {
-    await onTriggerSync();
-    setSyncFeedback('n8n Sheet synchronization triggered successfully!');
-    setTimeout(() => setSyncFeedback(null), 4000);
+    const res = await onTriggerSync();
+    setSyncFeedback(res);
+    setTimeout(() => setSyncFeedback(null), 6000);
   };
 
   return (
@@ -85,24 +104,85 @@ export const GoogleSheetsManager: React.FC<GoogleSheetsManagerProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 w-full md:w-auto">
+        <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
           <button
             onClick={handleTriggerAll}
             disabled={isSyncing}
             className="flex-1 md:flex-none flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-xs font-bold bg-cyan-500 hover:bg-cyan-400 text-slate-950 transition-all shadow-glass"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
-            <span>{isSyncing ? 'Syncing via n8n...' : 'Trigger n8n Resync'}</span>
+            <span>{isSyncing ? 'Ingesting Data...' : '1. Ingest Data to Supabase'}</span>
+          </button>
+
+          <button
+            onClick={onStartPrediction}
+            disabled={isPredicting}
+            className="flex-1 md:flex-none flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-xs font-bold glass-btn-primary"
+          >
+            <Sparkles className={`w-3.5 h-3.5 ${isPredicting ? 'animate-spin' : ''}`} />
+            <span>{isPredicting ? 'Predicting...' : '2. Start Prediction'}</span>
           </button>
         </div>
       </div>
 
+      {/* Live Supabase Sync Visibility Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="p-3.5 rounded-2xl liquid-glass-card border border-white/10 flex items-center justify-between">
+          <div>
+            <span className="text-[11px] text-slate-400 block">Customers in Supabase</span>
+            <span className="text-lg font-black text-white">{customersInDbCount}</span>
+          </div>
+          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30">
+            crr_customers
+          </span>
+        </div>
+        <div className="p-3.5 rounded-2xl liquid-glass-card border border-white/10 flex items-center justify-between">
+          <div>
+            <span className="text-[11px] text-slate-400 block">Orders Synced in Supabase</span>
+            <span className="text-lg font-black text-cyan-300">{ordersInDbCount}</span>
+          </div>
+          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 truncate max-w-[140px]">
+            org_{orgSlug}_orders
+          </span>
+        </div>
+        <div className="p-3.5 rounded-2xl liquid-glass-card border border-white/10 flex items-center justify-between">
+          <div>
+            <span className="text-[11px] text-slate-400 block">AI Predictions Generated</span>
+            <span className="text-lg font-black text-emerald-300">{predictionsInDbCount}</span>
+          </div>
+          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 truncate max-w-[140px]">
+            org_{orgSlug}_predictions
+          </span>
+        </div>
+      </div>
+
       {syncFeedback && (
-        <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2 animate-in fade-in">
-          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span>{syncFeedback}</span>
+        <div className={`p-3 rounded-xl border text-xs flex items-center gap-2 animate-in fade-in ${
+          syncFeedback.success
+            ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+            : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+        }`}>
+          {syncFeedback.success ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          ) : (
+            <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+          )}
+          <span>{syncFeedback.message}</span>
         </div>
       )}
+
+      {/* Drag & Drop CSV / Excel / PDF Upload */}
+      <div className="p-4 rounded-2xl liquid-glass border border-white/10">
+        <FileDropZone
+          compact
+          onFilesParsed={async (newFiles) => {
+            setSyncFeedback(null);
+            newFiles.forEach((f) => onAddSheet(f));
+            const res = await onAutoIngest(newFiles);
+            setSyncFeedback(res);
+          }}
+        />
+      </div>
 
       {/* Sheet Cards */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -252,14 +332,68 @@ export const GoogleSheetsManager: React.FC<GoogleSheetsManagerProps> = ({
               {/* Card Footer Status */}
               <div className="pt-3 border-t border-white/10 flex items-center justify-between text-[11px] text-slate-400">
                 <div className="flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                  <span className={`w-2 h-2 rounded-full ${sheet.status === 'connected' ? 'bg-emerald-400' : 'bg-amber-400 animate-pulse'}`} />
                   <span>Rows: <strong className="text-slate-200">{sheet.rowCount || 0}</strong></span>
                 </div>
-                <span>Last sync: {sheet.lastSyncedAt || 'Active'}</span>
+                <span className={sheet.status === 'connected' ? 'text-emerald-300 font-medium' : 'text-amber-300 font-medium'}>
+                  {sheet.status === 'connected' ? `Synced ✓ (${sheet.lastSyncedAt || 'Live'})` : 'Pending Sync — Click Step 1 above'}
+                </span>
               </div>
             </div>
           );
         })}
+      </div>
+
+      {/* Live Supabase Orders Data Preview */}
+      <div className="p-5 rounded-2xl liquid-glass border border-white/10 space-y-3">
+        <div className="flex items-center justify-between">
+          <div>
+            <h3 className="text-sm font-bold text-white">
+              Live Data in Supabase (<code className="text-cyan-300">org_{orgSlug}_orders</code>)
+            </h3>
+            <p className="text-xs text-slate-400">
+              Showing {ordersPreview.length} most recent records out of {ordersInDbCount} synced orders
+            </p>
+          </div>
+          <span className="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+            {ordersInDbCount} Total Rows
+          </span>
+        </div>
+
+        {ordersPreview.length === 0 ? (
+          <div className="p-6 rounded-xl border border-dashed border-white/10 text-center text-xs text-slate-400">
+            No orders synced to Supabase yet for <strong>org_{orgSlug}_orders</strong>. Drop a CSV/Excel/PDF file above or click <strong>1. Ingest Data to Supabase</strong>.
+          </div>
+        ) : (
+          <div className="overflow-x-auto rounded-xl border border-white/10">
+            <table className="w-full text-left text-xs text-slate-300">
+              <thead className="bg-white/[0.04] text-[11px] uppercase tracking-wider text-slate-400 border-b border-white/10">
+                <tr>
+                  <th className="py-2.5 px-3">Customer / Party</th>
+                  <th className="py-2.5 px-3">Order Date</th>
+                  <th className="py-2.5 px-3">Product / Source</th>
+                  <th className="py-2.5 px-3 text-right">Quantity</th>
+                  <th className="py-2.5 px-3 text-right">Amount</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/5">
+                {ordersPreview.map((row) => (
+                  <tr key={row.id} className="hover:bg-white/[0.03]">
+                    <td className="py-2 px-3 font-medium text-white">{row.customerName}</td>
+                    <td className="py-2 px-3 font-mono text-cyan-300">{row.orderDate}</td>
+                    <td className="py-2 px-3 text-slate-300 truncate max-w-[220px]">{row.productName}</td>
+                    <td className="py-2 px-3 text-right font-semibold text-emerald-300">
+                      {row.quantity} {row.quantityUnit}
+                    </td>
+                    <td className="py-2 px-3 text-right text-slate-300">
+                      {row.totalAmount > 0 ? row.totalAmount.toLocaleString() : '-'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
     </div>
   );

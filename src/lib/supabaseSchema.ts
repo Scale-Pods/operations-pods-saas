@@ -1,111 +1,281 @@
-export const SUPABASE_SQL_SCHEMA = `-- Operations Pod SaaS - Customer Reorder & Quotation Engine (CRR)
--- Supabase SQL Schema for Sheets, Customers, Reorder Cycles, and Quotes
+export const SUPABASE_SQL_SCHEMA = `-- Operations Pod SaaS - Hybrid Multi-Org Provisioning RPC
+-- Uses your existing shared tables:
+--   crr_organizations, crr_sheets_config, crr_customers, crr_contacts, crr_quotations
+-- And creates 3 dedicated per-org tables for every new organization:
+--   org_<slug>_orders
+--   org_<slug>_predictions
+--   org_<slug>_outreach
 
--- 1. Organizations & Settings
-CREATE TABLE IF NOT EXISTS crr_organizations (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    name TEXT NOT NULL,
-    industry TEXT,
-    currency TEXT DEFAULT 'USD',
-    prediction_window_days INT DEFAULT 7,
-    sales_rep_name TEXT,
-    sales_rep_email TEXT,
-    n8n_webhook_url TEXT,
-    created_at TIMESTAMPTZ DEFAULT NOW(),
-    updated_at TIMESTAMPTZ DEFAULT NOW()
-);
+-- Ensure at least one system owner user exists in auth.users so
+-- crr_organizations.created_by and crr_organization_members.user_id always have a valid UUID
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM auth.users LIMIT 1) THEN
+        INSERT INTO auth.users (
+            id,
+            instance_id,
+            aud,
+            role,
+            email,
+            encrypted_password,
+            email_confirmed_at,
+            created_at,
+            updated_at
+        )
+        VALUES (
+            '00000000-0000-0000-0000-000000000001'::uuid,
+            '00000000-0000-0000-0000-000000000000'::uuid,
+            'authenticated',
+            'authenticated',
+            'admin@operationspod.local',
+            '',
+            NOW(),
+            NOW(),
+            NOW()
+        )
+        ON CONFLICT (id) DO NOTHING;
+    END IF;
+END $$;
 
--- 2. Connected Google Sheets Configurations
-CREATE TABLE IF NOT EXISTS crr_sheets_config (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    org_id UUID REFERENCES crr_organizations(id) ON DELETE CASCADE,
-    sheet_type TEXT NOT NULL, -- 'previous_orders', 'customer_contacts', 'custom'
-    sheet_name TEXT NOT NULL,
-    sheet_url TEXT NOT NULL,
-    tab_name TEXT DEFAULT 'Sheet1',
-    description TEXT,
-    column_details TEXT,
-    row_count INT DEFAULT 0,
-    sync_status TEXT DEFAULT 'pending', -- 'connected', 'syncing', 'error', 'pending'
-    last_synced_at TIMESTAMPTZ,
-    created_at TIMESTAMPTZ DEFAULT NOW(),
-    updated_at TIMESTAMPTZ DEFAULT NOW()
-);
+CREATE OR REPLACE FUNCTION provision_org_tables(
+    p_org_name TEXT,
+    p_org_slug TEXT,
+    p_industry TEXT DEFAULT '',
+    p_currency TEXT DEFAULT 'USD',
+    p_prediction_window_days INT DEFAULT 7,
+    p_sales_contact TEXT DEFAULT '',
+    p_n8n_webhook TEXT DEFAULT ''
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_slug TEXT;
+    v_org_id UUID;
+    v_created_by UUID;
+    t_orders TEXT;
+    t_predictions TEXT;
+    t_outreach TEXT;
+    v_tables JSONB;
+    v_tbl TEXT;
+BEGIN
+    SELECT COALESCE(
+        auth.uid(),
+        (SELECT id FROM auth.users ORDER BY created_at ASC LIMIT 1)
+    ) INTO v_created_by;
+    -- Strictly sanitize slug to lowercase alphanumeric + underscores
+    v_slug := lower(regexp_replace(trim(p_org_slug), '[^a-zA-Z0-9_]+', '_', 'g'));
+    v_slug := regexp_replace(v_slug, '^_+|_+$', '', 'g');
+    IF length(v_slug) < 2 THEN
+        RAISE EXCEPTION 'Organization slug must be at least 2 alphanumeric characters';
+    END IF;
+    v_slug := left(v_slug, 32);
 
--- 3. Customers & Reorder History
-CREATE TABLE IF NOT EXISTS crr_customers (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    org_id UUID REFERENCES crr_organizations(id) ON DELETE CASCADE,
-    customer_code TEXT,
-    customer_name TEXT NOT NULL,
-    contact_person TEXT,
-    phone TEXT,
-    email TEXT,
-    city TEXT,
-    sales_rep TEXT,
-    avg_cycle_days INT DEFAULT 30,
-    total_orders_count INT DEFAULT 0,
-    lifetime_value NUMERIC(15, 2) DEFAULT 0,
-    preferred_products TEXT[],
-    last_order_date DATE,
-    next_predicted_date DATE,
-    health_score TEXT DEFAULT 'healthy', -- 'healthy', 'at_risk', 'dormant'
-    created_at TIMESTAMPTZ DEFAULT NOW(),
-    updated_at TIMESTAMPTZ DEFAULT NOW()
-);
+    t_orders      := format('org_%s_orders', v_slug);
+    t_predictions := format('org_%s_predictions', v_slug);
+    t_outreach    := format('org_%s_outreach', v_slug);
 
--- 4. Reorder Cycles & Outreach Tracking
-CREATE TABLE IF NOT EXISTS crr_reorder_cycles (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    org_id UUID REFERENCES crr_organizations(id) ON DELETE CASCADE,
-    customer_id UUID REFERENCES crr_customers(id) ON DELETE CASCADE,
-    stage TEXT NOT NULL DEFAULT 'prediction_due', 
-    -- 'prediction_due', 'day0_outreach', 'interest_captured', 'rate_requested', 'quote_sent', 'order_confirmed', 'dormant'
-    current_touchpoint TEXT,
-    next_scheduled_touchpoint TEXT,
-    predicted_reorder_date DATE NOT NULL,
-    reorder_probability INT DEFAULT 85,
-    product_preference TEXT,
-    last_quantity TEXT,
-    last_order_value NUMERIC(15, 2),
-    interest_captured_note TEXT,
-    rate_status TEXT DEFAULT 'not_requested', -- 'pending_salesperson', 'rates_confirmed', 'quote_dispatched'
-    suggested_unit_rate NUMERIC(12, 2),
-    confirmed_unit_rate NUMERIC(12, 2),
-    created_at TIMESTAMPTZ DEFAULT NOW(),
-    updated_at TIMESTAMPTZ DEFAULT NOW()
-);
+    v_tables := jsonb_build_object(
+        'orders', t_orders,
+        'predictions', t_predictions,
+        'outreach', t_outreach
+    );
 
--- 5. Quotations
-CREATE TABLE IF NOT EXISTS crr_quotations (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    org_id UUID REFERENCES crr_organizations(id) ON DELETE CASCADE,
-    reorder_cycle_id UUID REFERENCES crr_reorder_cycles(id) ON DELETE SET NULL,
-    quote_number TEXT NOT NULL UNIQUE,
-    customer_name TEXT NOT NULL,
-    contact_person TEXT,
-    sales_rep TEXT,
-    items JSONB DEFAULT '[]'::jsonb,
-    subtotal NUMERIC(15, 2) NOT NULL DEFAULT 0,
-    tax NUMERIC(15, 2) NOT NULL DEFAULT 0,
-    total NUMERIC(15, 2) NOT NULL DEFAULT 0,
-    status TEXT DEFAULT 'draft', -- 'draft', 'pending_approval', 'delivered', 'accepted', 'expired'
-    channel_delivered TEXT DEFAULT 'whatsapp',
-    valid_until DATE,
-    created_at TIMESTAMPTZ DEFAULT NOW()
-);
+    -- 1. Insert or update organization in existing crr_organizations table
+    SELECT id INTO v_org_id
+    FROM crr_organizations
+    WHERE settings->>'org_slug' = v_slug
+    LIMIT 1;
 
--- Enable Row Level Security (RLS)
-ALTER TABLE crr_organizations ENABLE ROW LEVEL SECURITY;
-ALTER TABLE crr_sheets_config ENABLE ROW LEVEL SECURITY;
-ALTER TABLE crr_customers ENABLE ROW LEVEL SECURITY;
-ALTER TABLE crr_reorder_cycles ENABLE ROW LEVEL SECURITY;
-ALTER TABLE crr_quotations ENABLE ROW LEVEL SECURITY;
+    IF v_org_id IS NULL THEN
+        INSERT INTO crr_organizations (
+            organization_name,
+            legal_entity_name,
+            industry_vertical,
+            currency,
+            prediction_window_days,
+            salesperson_notification_contact,
+            created_by,
+            settings
+        )
+        VALUES (
+            p_org_name,
+            p_org_name,
+            p_industry,
+            p_currency,
+            p_prediction_window_days,
+            p_sales_contact,
+            v_created_by,
+            jsonb_build_object(
+                'org_slug', v_slug,
+                'n8n_webhook_url', p_n8n_webhook,
+                'tables', v_tables
+            )
+        )
+        RETURNING id INTO v_org_id;
+    ELSE
+        UPDATE crr_organizations
+        SET organization_name = p_org_name,
+            industry_vertical = p_industry,
+            currency = p_currency,
+            prediction_window_days = p_prediction_window_days,
+            salesperson_notification_contact = p_sales_contact,
+            settings = COALESCE(settings, '{}'::jsonb) || jsonb_build_object(
+                'org_slug', v_slug,
+                'n8n_webhook_url', p_n8n_webhook,
+                'tables', v_tables
+            ),
+            updated_at = NOW()
+        WHERE id = v_org_id;
+    END IF;
 
--- Default public access policy (customizable for multi-tenant auth)
-CREATE POLICY "Allow authenticated read/write on crr_organizations" ON crr_organizations FOR ALL USING (true);
-CREATE POLICY "Allow authenticated read/write on crr_sheets_config" ON crr_sheets_config FOR ALL USING (true);
-CREATE POLICY "Allow authenticated read/write on crr_customers" ON crr_customers FOR ALL USING (true);
-CREATE POLICY "Allow authenticated read/write on crr_reorder_cycles" ON crr_reorder_cycles FOR ALL USING (true);
-CREATE POLICY "Allow authenticated read/write on crr_quotations" ON crr_quotations FOR ALL USING (true);
+    -- 2. Create org_<slug>_orders (matches crr_orders schema)
+    EXECUTE format('
+        CREATE TABLE IF NOT EXISTS %I (
+            id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+            organisation_id UUID NOT NULL DEFAULT %L::uuid,
+            customer_id UUID REFERENCES crr_customers(id) ON DELETE CASCADE,
+            order_number TEXT,
+            order_line_number INT DEFAULT 1,
+            order_date DATE,
+            product_name TEXT,
+            product_code TEXT,
+            quantity NUMERIC,
+            quantity_unit TEXT,
+            unit_price NUMERIC,
+            total_amount NUMERIC,
+            currency TEXT DEFAULT ''USD'',
+            order_status TEXT DEFAULT ''completed'',
+            source_record_id TEXT,
+            source_data JSONB DEFAULT ''{}''::jsonb,
+            custom_fields JSONB DEFAULT ''{}''::jsonb,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW(),
+            UNIQUE (source_record_id)
+        )', t_orders, v_org_id);
+
+    -- 3. Create org_<slug>_predictions (matches crr_predictions schema)
+    EXECUTE format('
+        CREATE TABLE IF NOT EXISTS %I (
+            id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+            organisation_id UUID NOT NULL DEFAULT %L::uuid,
+            customer_id UUID REFERENCES crr_customers(id) ON DELETE CASCADE,
+            prediction_date DATE DEFAULT CURRENT_DATE,
+            last_order_date DATE,
+            last_order_quantity NUMERIC,
+            average_order_quantity NUMERIC,
+            average_order_interval_days INT,
+            predicted_next_order_date DATE,
+            predicted_order_quantity NUMERIC,
+            quantity_unit TEXT,
+            cadence TEXT,
+            trend TEXT,
+            confidence_score NUMERIC,
+            alert_type TEXT,
+            tier TEXT,
+            reasoning TEXT,
+            action_message TEXT,
+            prediction_status TEXT DEFAULT ''active'',
+            pipeline_stage TEXT DEFAULT ''prediction_due'',
+            customer_interest TEXT,
+            interest_notes TEXT,
+            assigned_salesperson TEXT,
+            salesperson_rate NUMERIC,
+            rate_currency TEXT DEFAULT ''USD'',
+            product_data JSONB DEFAULT ''{}''::jsonb,
+            custom_fields JSONB DEFAULT ''{}''::jsonb,
+            processed_at TIMESTAMPTZ,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW(),
+            UNIQUE (customer_id)
+        )', t_predictions, v_org_id);
+
+    -- 4. Create org_<slug>_outreach (matches crr_outreach schema)
+    EXECUTE format('
+        CREATE TABLE IF NOT EXISTS %I (
+            id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+            organisation_id UUID NOT NULL DEFAULT %L::uuid,
+            customer_id UUID REFERENCES crr_customers(id) ON DELETE CASCADE,
+            prediction_id UUID,
+            channel TEXT NOT NULL,
+            direction TEXT DEFAULT ''outbound'',
+            touchpoint_number INT DEFAULT 0,
+            outreach_type TEXT,
+            outreach_status TEXT DEFAULT ''scheduled'',
+            message_content TEXT,
+            response_message TEXT,
+            sentiment TEXT,
+            provider_message_id TEXT,
+            contacted_at TIMESTAMPTZ,
+            responded_at TIMESTAMPTZ,
+            stop_outreach BOOLEAN DEFAULT false,
+            metadata JSONB DEFAULT ''{}''::jsonb,
+            created_at TIMESTAMPTZ DEFAULT NOW(),
+            updated_at TIMESTAMPTZ DEFAULT NOW()
+        )', t_outreach, v_org_id);
+
+    -- 5. Enable RLS & policies on the 3 org tables
+    FOREACH v_tbl IN ARRAY ARRAY[t_orders, t_predictions, t_outreach]
+    LOOP
+        EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', v_tbl);
+        EXECUTE format('DROP POLICY IF EXISTS "Allow org access" ON %I', v_tbl);
+        EXECUTE format('CREATE POLICY "Allow org access" ON %I FOR ALL USING (true) WITH CHECK (true)', v_tbl);
+    END LOOP;
+
+    RETURN jsonb_build_object(
+        'success', true,
+        'org_id', v_org_id,
+        'org_slug', v_slug,
+        'tables', v_tables
+    );
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION provision_org_tables(TEXT, TEXT, TEXT, TEXT, INT, TEXT, TEXT) TO anon, authenticated, service_role;
+
+-- Dynamic AI Column Extension RPC: allows Claude AI to add domain-specific columns
+-- to org_<slug>_orders or org_<slug>_predictions when needed by the uploaded dataset.
+CREATE OR REPLACE FUNCTION ensure_org_columns(
+    p_table_name TEXT,
+    p_columns JSONB
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_col RECORD;
+    v_col_name TEXT;
+    v_col_type TEXT;
+    v_added TEXT[] := ARRAY[]::TEXT[];
+BEGIN
+    IF p_table_name !~ '^org_[a-z0-9_]{2,32}_(orders|predictions)$' THEN
+        RAISE EXCEPTION 'Invalid target table name: %', p_table_name;
+    END IF;
+
+    FOR v_col IN SELECT * FROM jsonb_array_elements(p_columns)
+    LOOP
+        v_col_name := lower(regexp_replace(trim(v_col.value->>'name'), '[^a-zA-Z0-9_]+', '_', 'g'));
+        v_col_type := upper(trim(COALESCE(v_col.value->>'type', 'TEXT')));
+
+        IF v_col_name !~ '^[a-z][a-z0-9_]{1,40}$' THEN
+            CONTINUE;
+        END IF;
+
+        IF v_col_type NOT IN ('TEXT', 'NUMERIC', 'INT', 'BOOLEAN', 'DATE') THEN
+            v_col_type := 'TEXT';
+        END IF;
+
+        EXECUTE format('ALTER TABLE %I ADD COLUMN IF NOT EXISTS %I %s', p_table_name, v_col_name, v_col_type);
+        v_added := array_append(v_added, v_col_name);
+    END LOOP;
+
+    RETURN jsonb_build_object('success', true, 'table', p_table_name, 'columns_ensured', v_added);
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION ensure_org_columns(TEXT, JSONB) TO anon, authenticated, service_role;
 `;

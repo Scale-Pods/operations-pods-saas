@@ -20,6 +20,8 @@ interface ReorderPipelineViewProps {
   onOpenRateModal: (item: ReorderCycleItem) => void;
   onSimulateOutreach: (id: string) => void;
   onAdvanceStage: (id: string, nextStage: OutreachStage) => void;
+  onRunPrediction: (customerId?: string) => Promise<void>;
+  isPredicting: boolean;
 }
 
 const STAGES: { key: OutreachStage; title: string; countColor: string; bgBadge: string }[] = [
@@ -34,7 +36,9 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
   items,
   onOpenRateModal,
   onSimulateOutreach,
-  onAdvanceStage
+  onAdvanceStage,
+  onRunPrediction,
+  isPredicting
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [salesRepFilter, setSalesRepFilter] = useState('all');
@@ -66,7 +70,7 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
           />
         </div>
 
-        <div className="flex items-center gap-2 w-full sm:w-auto">
+        <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
           <div className="flex items-center gap-1.5 text-xs text-slate-400">
             <Filter className="w-3.5 h-3.5" />
             <span>Sales Rep:</span>
@@ -81,6 +85,16 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
               <option key={rep} value={rep}>{rep}</option>
             ))}
           </select>
+
+          <button
+            onClick={() => onRunPrediction()}
+            disabled={isPredicting}
+            className="px-4 py-2 rounded-xl text-xs font-bold glass-btn-primary flex items-center gap-1.5"
+            title="Run Claude AI Prediction across all ingested customer orders"
+          >
+            <Sparkles className={`w-3.5 h-3.5 ${isPredicting ? 'animate-spin' : ''}`} />
+            <span>{isPredicting ? 'Predicting Orders...' : 'Start Prediction'}</span>
+          </button>
         </div>
       </div>
 
@@ -130,16 +144,34 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
                         </span>
                       </div>
 
-                      {/* Product Preference & Last Order */}
+                      {/* Product Preference, Predicted Quantity & Last Order */}
                       <div className="p-2 rounded-lg bg-black/20 text-[11px] text-slate-300 border border-white/5 space-y-1">
                         <div className="text-cyan-200/90 font-medium line-clamp-1">
                           {item.productPreference}
                         </div>
+                        {item.predictedOrderQuantity !== undefined && (
+                          <div className="flex items-center justify-between text-[10px] pt-0.5">
+                            <span className="text-emerald-300 font-bold">
+                              Predicted Qty: {item.predictedOrderQuantity} {item.quantityUnit || 'units'}
+                            </span>
+                            {item.trend && (
+                              <span className="px-1.5 py-0.2 rounded bg-white/10 text-slate-300 capitalize">
+                                {item.trend}
+                              </span>
+                            )}
+                          </div>
+                        )}
                         <div className="flex justify-between text-[10px] text-slate-400">
                           <span>Last: {item.lastOrderQuantity}</span>
                           <span>${item.lastOrderValue.toLocaleString()}</span>
                         </div>
                       </div>
+
+                      {item.aiReasoning && (
+                        <p className="text-[10px] text-slate-400 leading-snug line-clamp-2 italic">
+                          &ldquo;{item.aiReasoning}&rdquo;
+                        </p>
+                      )}
 
                       {/* Cadence Timing */}
                       <div className="flex items-center justify-between text-[10px] text-slate-400 pt-0.5">

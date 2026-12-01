@@ -35,10 +35,10 @@ export const N8N_WORKFLOW_TEMPLATE = {
     {
       parameters: {
         operation: "upsert",
-        table: "crr_customers",
-        updateKey: "customer_name"
+        table: "={{ $node[\"Webhook Trigger\"].json.tables.orders }}",
+        updateKey: "source_record_id"
       },
-      name: "Supabase Upsert Customers & Orders",
+      name: "Supabase Upsert Org Orders",
       type: "n8n-nodes-base.supabase",
       typeVersion: 1,
       position: [900, 300]
@@ -79,9 +79,9 @@ export const N8N_WORKFLOW_TEMPLATE = {
       main: [[{ node: "Map Sheet Columns & Intelligence", type: "main", index: 0 }]]
     },
     "Map Sheet Columns & Intelligence": {
-      main: [[{ node: "Supabase Upsert Customers & Orders", type: "main", index: 0 }]]
+      main: [[{ node: "Supabase Upsert Org Orders", type: "main", index: 0 }]]
     },
-    "Supabase Upsert Customers & Orders": {
+    "Supabase Upsert Org Orders": {
       main: [[{ node: "If Reorder Window (<= 7 Days)", type: "main", index: 0 }]]
     },
     "If Reorder Window (<= 7 Days)": {

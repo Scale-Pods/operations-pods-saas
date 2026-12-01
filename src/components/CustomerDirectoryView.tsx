@@ -5,11 +5,15 @@ import { CustomerHistory } from '../types';
 interface CustomerDirectoryViewProps {
   customers: CustomerHistory[];
   onTriggerReorderForCustomer: (customerId: string) => void;
+  onPredictCustomer: (customerId: string) => Promise<void>;
+  isPredicting: boolean;
 }
 
 export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
   customers,
-  onTriggerReorderForCustomer
+  onTriggerReorderForCustomer,
+  onPredictCustomer,
+  isPredicting
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [healthFilter, setHealthFilter] = useState<'all' | 'healthy' | 'at_risk' | 'dormant'>('all');
@@ -166,13 +170,24 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
 
                   {/* Action */}
                   <td className="py-3.5 px-4 text-right">
-                    <button
-                      onClick={() => onTriggerReorderForCustomer(c.id)}
-                      className="px-3 py-1.5 rounded-xl text-[11px] font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/25 transition-all inline-flex items-center gap-1"
-                    >
-                      <Sparkles className="w-3 h-3" />
-                      <span>Start Reorder</span>
-                    </button>
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        onClick={() => onPredictCustomer(c.id)}
+                        disabled={isPredicting}
+                        className="px-2.5 py-1.5 rounded-xl text-[11px] font-semibold bg-purple-500/15 text-purple-300 border border-purple-500/30 hover:bg-purple-500/25 transition-all inline-flex items-center gap-1"
+                        title="Run Claude AI Prediction for this customer"
+                      >
+                        <TrendingUp className="w-3 h-3" />
+                        <span>Predict</span>
+                      </button>
+                      <button
+                        onClick={() => onTriggerReorderForCustomer(c.id)}
+                        className="px-2.5 py-1.5 rounded-xl text-[11px] font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/25 transition-all inline-flex items-center gap-1"
+                      >
+                        <Sparkles className="w-3 h-3" />
+                        <span>Start Reorder</span>
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}

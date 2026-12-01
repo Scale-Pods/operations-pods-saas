@@ -10,7 +10,10 @@ import {
   PhoneCall,
   Flame,
   CheckCircle2,
-  RefreshCw
+  RefreshCw,
+  Menu,
+  PanelLeftClose,
+  PanelLeftOpen
 } from 'lucide-react';
 import { PlanTier, OperationsModule } from '../types';
 import { OPERATIONS_MODULES } from '../lib/mockData';
@@ -24,6 +27,8 @@ interface NavbarProps {
   onOpenIntegrations: () => void;
   supabaseConnected: boolean;
   n8nConnected: boolean;
+  onToggleSidebar: () => void;
+  isSidebarOpen: boolean;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -34,34 +39,48 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenOnboarding,
   onOpenIntegrations,
   supabaseConnected,
-  n8nConnected
+  n8nConnected,
+  onToggleSidebar,
+  isSidebarOpen
 }) => {
   return (
     <header className="sticky top-0 z-40 w-full liquid-glass border-b border-white/10 px-4 lg:px-8 py-3.5 transition-all">
       <div className="max-w-7xl mx-auto flex items-center justify-between gap-4">
         
-        {/* Brand & Pod Badge */}
+        {/* Left: Sidebar Toggle + Brand & Pod Badge */}
         <div className="flex items-center gap-3">
-          <div className="relative flex items-center justify-center w-10 h-10 rounded-xl bg-gradient-to-br from-cyan-400 via-blue-500 to-purple-600 shadow-glass-glow p-[1px]">
-            <div className="w-full h-full bg-[#0d121f]/90 rounded-[11px] flex items-center justify-center">
-              <Layers className="w-5 h-5 text-cyan-400 animate-pulse-glow" />
-            </div>
-            <span className="absolute -top-1 -right-1 flex h-2.5 w-2.5">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-cyan-400 opacity-75"></span>
-              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-cyan-500"></span>
-            </span>
-          </div>
+          
+          {/* Sliding Sidebar Toggle Button */}
+          <button
+            onClick={onToggleSidebar}
+            title={isSidebarOpen ? "Close Sidebar" : "Open Navigation Sidebar"}
+            className="p-2 rounded-xl liquid-glass-interactive text-slate-300 hover:text-cyan-300 border border-white/10 hover:border-cyan-400/40 transition-all flex items-center justify-center group"
+          >
+            <Menu className="w-5 h-5 text-slate-300 group-hover:text-cyan-400 transition-colors" />
+          </button>
 
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="font-extrabold text-base tracking-tight bg-gradient-to-r from-white via-slate-100 to-slate-300 bg-clip-text text-transparent">
-                OPERATIONS POD
-              </span>
-              <span className="text-[10px] font-semibold uppercase tracking-widest px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
-                P1 • CRR
+          <div className="flex items-center gap-3">
+            <div className="relative flex items-center justify-center w-10 h-10 rounded-xl bg-gradient-to-br from-cyan-400 via-blue-500 to-purple-600 shadow-glass-glow p-[1px]">
+              <div className="w-full h-full bg-[#0d121f]/90 rounded-[11px] flex items-center justify-center">
+                <Layers className="w-5 h-5 text-cyan-400 animate-pulse-glow" />
+              </div>
+              <span className="absolute -top-1 -right-1 flex h-2.5 w-2.5">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-cyan-400 opacity-75"></span>
+                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-cyan-500"></span>
               </span>
             </div>
-            <p className="text-[11px] text-slate-400 font-medium">Customer Reorder & Quotation Engine</p>
+
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="font-extrabold text-base tracking-tight bg-gradient-to-r from-white via-slate-100 to-slate-300 bg-clip-text text-transparent">
+                  OPERATIONS POD
+                </span>
+                <span className="text-[10px] font-semibold uppercase tracking-widest px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                  P1 • CRR
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-400 font-medium">Customer Reorder & Quotation Engine</p>
+            </div>
           </div>
         </div>
 
@@ -134,15 +153,15 @@ export const Navbar: React.FC<NavbarProps> = ({
             <ExternalLink className="w-3 h-3 text-amber-400/80" />
           </a>
 
-          {/* Supabase & n8n Integrations Trigger */}
+          {/* n8n Workflows Trigger */}
           <button
             onClick={onOpenIntegrations}
-            title="Configure Supabase & n8n Workflows"
+            title="Configure n8n Workflows"
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium liquid-glass-interactive text-slate-200 border border-white/15"
           >
             <Database className="w-3.5 h-3.5 text-cyan-400" />
-            <span className="hidden sm:inline">Sync & DB</span>
-            {(supabaseConnected || n8nConnected) && (
+            <span className="hidden sm:inline">n8n Sync</span>
+            {n8nConnected && (
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
             )}
           </button>

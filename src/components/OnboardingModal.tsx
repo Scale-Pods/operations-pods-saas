@@ -1,31 +1,55 @@
 import React, { useState } from 'react';
-import { 
-  FileSpreadsheet, 
-  Sparkles, 
-  Plus, 
-  Trash2, 
-  Check, 
-  ArrowRight, 
-  ArrowLeft, 
-  HelpCircle, 
-  Info, 
-  Workflow, 
-  Database, 
-  Zap, 
-  CheckCircle2, 
+import {
+  FileSpreadsheet,
+  Sparkles,
+  Plus,
+  Trash2,
+  ArrowRight,
+  ArrowLeft,
+  Info,
+  Database,
+  CheckCircle2,
   X,
-  ExternalLink,
-  TableProperties
+  Link2
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { SheetConfig, OnboardingData } from '../types';
+import { sanitizeOrgSlug, getOrgTableNames } from '../lib/supabase';
+import { FileDropZone } from './FileDropZone';
 
 interface OnboardingModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onComplete: (data: OnboardingData) => void;
+  onComplete: (data: OnboardingData) => Promise<void> | void;
   initialSheets: SheetConfig[];
 }
+
+const DEFAULT_TOUCHPOINTS = [
+  {
+    day: 'Day 0',
+    title: 'Initial Predictive Outreach',
+    channel: 'AI Voice Call / WhatsApp',
+    desc: 'Checks customer inventory status, acknowledges regular purchase cycle, and captures immediate purchase interest.'
+  },
+  {
+    day: 'Day 1',
+    title: 'Catalog & Spot Inquiries',
+    channel: 'WhatsApp / Portal Link',
+    desc: 'Delivers dynamic link for buyer to select required items/quantities, triggering an instant salesperson alert.'
+  },
+  {
+    day: 'Day 3',
+    title: 'Commercial Rate Quote Dispatch',
+    channel: 'WhatsApp PDF + Email',
+    desc: 'Once the salesperson inputs rates, system generates a branded quotation and delivers it with a price lock.'
+  },
+  {
+    day: 'Day 6',
+    title: 'Pre-Expiry Check-In & Final Touchpoint',
+    channel: 'AI Voice / WhatsApp Reminder',
+    desc: 'Follow-up before quotation expires or order window lapses to secure replenishment order.'
+  }
+];
 
 export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   isOpen,
@@ -34,143 +58,127 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   initialSheets
 }) => {
   const [currentStep, setCurrentStep] = useState<number>(1);
-  
-  // Organization profile state
-  const [orgName, setOrgName] = useState('Apex Steel & Tubes Ltd.');
-  const [industry, setIndustry] = useState('Steel & Metal Pipes Manufacturing');
+  const [isLaunching, setIsLaunching] = useState(false);
+
+  // Step 1: Organization profile state
+  const [orgName, setOrgName] = useState('');
+  const [customSlug, setCustomSlug] = useState('');
+  const [industry, setIndustry] = useState('');
   const [currency, setCurrency] = useState('USD ($)');
   const [predictionWindowDays, setPredictionWindowDays] = useState(7);
-  const [primarySalesContact, setPrimarySalesContact] = useState('Vikram Sharma');
-  const [salesEmail, setSalesEmail] = useState('sales.rates@apexsteel.com');
-
-  // Channels state
+  const [primarySalesContact, setPrimarySalesContact] = useState('');
+  const [salesEmail, setSalesEmail] = useState('');
   const [channels, setChannels] = useState({
     email: true,
     whatsapp: true,
     voice: true
   });
 
-  // Google Sheets state
-  const [previousOrdersSheet, setPreviousOrdersSheet] = useState<SheetConfig>(
-    initialSheets.find(s => s.type === 'previous_orders') || {
-      id: 'sheet-orders',
-      type: 'previous_orders',
-      name: 'Previous Orders Sheet',
-      url: 'https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit#gid=0',
-      tabName: 'Orders_History',
-      description: 'Historical records of customer orders to calculate run rates, order frequency cycles, and SKU preferences.',
-      columnDetails: `Order_ID, Customer_Name, Order_Date, SKU_Category, Quantity_MT, Unit_Rate_USD, Total_Value, Payment_Terms, Delivery_Site`,
-      status: 'pending'
-    }
-  );
+  const effectiveOrgSlug = sanitizeOrgSlug(customSlug || orgName || 'my_company');
+  const previewTables = getOrgTableNames(effectiveOrgSlug);
 
-  const [customerContactsSheet, setCustomerContactsSheet] = useState<SheetConfig>(
-    initialSheets.find(s => s.type === 'customer_contacts') || {
-      id: 'sheet-contacts',
-      type: 'customer_contacts',
-      name: 'Customer Contacts & Directory Sheet',
-      url: 'https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit#gid=142',
-      tabName: 'Client_Directory',
-      description: 'Customer contact directory containing WhatsApp phone numbers, buyer emails, assigned sales reps, and typical reorder frequency.',
-      columnDetails: `Customer_ID, Company_Name, Primary_Contact_Person, WhatsApp_Number, Official_Email, Assigned_Sales_Rep, Typical_Cycle_Days, Preferred_Grades, Opt_In_Status`,
-      status: 'pending'
-    }
-  );
+  // Step 2: Multiple uploaded files & optional Google Sheet URLs
+  const [uploadedSources, setUploadedSources] = useState<SheetConfig[]>(initialSheets || []);
+  const [showGoogleSheetAdd, setShowGoogleSheetAdd] = useState(false);
+  const [gsName, setGsName] = useState('');
+  const [gsUrl, setGsUrl] = useState('');
+  const [gsTab, setGsTab] = useState('Sheet1');
+  const [gsType, setGsType] = useState<'previous_orders' | 'customer_contacts' | 'custom'>('previous_orders');
+  const [gsDesc, setGsDesc] = useState('');
 
-  const [extraSheets, setExtraSheets] = useState<SheetConfig[]>(
-    initialSheets.filter(s => s.type === 'custom').length > 0
-      ? initialSheets.filter(s => s.type === 'custom')
-      : [
-          {
-            id: 'sheet-extra-1',
-            type: 'custom',
-            name: 'Product Catalog & Base Rates Matrix',
-            url: 'https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit#gid=889',
-            tabName: 'Daily_Price_Matrix',
-            description: 'Item Master containing SKU list, standard specifications, and baseline market spot prices.',
-            columnDetails: `Item_Code, Description, Baseline_Rate_MT, MOQ, Available_Stock`,
-            status: 'pending'
-          }
-        ]
-  );
-
-  // n8n & Supabase connection
-  const [n8nWebhookUrl, setN8nWebhookUrl] = useState('https://automation.yourdomain.com/webhook/crr-sync-sheets');
-  const [supabaseUrl, setSupabaseUrl] = useState('');
-  const [supabaseAnonKey, setSupabaseAnonKey] = useState('');
-  const [testSyncing, setTestSyncing] = useState(false);
-  const [testSyncSuccess, setTestSyncSuccess] = useState(false);
+  // Step 3: Editable touchpoints
+  const [touchpoints, setTouchpoints] = useState(DEFAULT_TOUCHPOINTS);
 
   if (!isOpen) return null;
 
-  const handleAddExtraSheet = () => {
+  const handleUpdateSource = (id: string, updates: Partial<SheetConfig>) => {
+    setUploadedSources(prev => prev.map(s => (s.id === id ? { ...s, ...updates } : s)));
+  };
+
+  const handleRemoveSource = (id: string) => {
+    setUploadedSources(prev => prev.filter(s => s.id !== id));
+  };
+
+  const handleAddGoogleSheet = () => {
+    if (!gsUrl.trim()) return;
     const newSheet: SheetConfig = {
-      id: `sheet-extra-${Date.now()}`,
-      type: 'custom',
-      name: `Custom Sheet #${extraSheets.length + 1}`,
-      url: '',
-      tabName: 'Sheet1',
-      description: 'Additional business dataset (e.g. Sales rep routing, warehouse inventory, pricing tiers).',
-      columnDetails: 'Column_A, Column_B, Column_C, ...',
+      id: `gs-${Date.now()}`,
+      type: gsType,
+      sourceKind: 'google_sheet',
+      name: gsName.trim() || 'Google Sheet Source',
+      url: gsUrl.trim(),
+      tabName: gsTab.trim() || 'Sheet1',
+      description: gsDesc.trim(),
+      columnDetails: 'Auto-detected by Claude AI',
       status: 'pending'
     };
-    setExtraSheets([...extraSheets, newSheet]);
+    setUploadedSources(prev => [...prev, newSheet]);
+    setGsName('');
+    setGsUrl('');
+    setGsTab('Sheet1');
+    setGsDesc('');
+    setShowGoogleSheetAdd(false);
   };
 
-  const handleRemoveExtraSheet = (id: string) => {
-    setExtraSheets(extraSheets.filter(s => s.id !== id));
+  const handleUpdateTouchpoint = (idx: number, field: string, value: string) => {
+    setTouchpoints(prev => prev.map((tp, i) => (i === idx ? { ...tp, [field]: value } : tp)));
   };
 
-  const handleUpdateExtraSheet = (id: string, updates: Partial<SheetConfig>) => {
-    setExtraSheets(extraSheets.map(s => s.id === id ? { ...s, ...updates } : s));
+  const handleAddTouchpoint = () => {
+    setTouchpoints(prev => [
+      ...prev,
+      {
+        day: `Day ${prev.length * 2 + 1}`,
+        title: 'Custom Follow-Up',
+        channel: 'WhatsApp / Email',
+        desc: 'Automated follow-up touchpoint.'
+      }
+    ]);
   };
 
-  const handleTestN8nWebhook = () => {
-    setTestSyncing(true);
-    setTimeout(() => {
-      setTestSyncing(false);
-      setTestSyncSuccess(true);
-      setTimeout(() => setTestSyncSuccess(false), 5000);
-    }, 1200);
+  const handleRemoveTouchpoint = (idx: number) => {
+    setTouchpoints(prev => prev.filter((_, i) => i !== idx));
   };
 
-  const handleFinish = () => {
-    // Launch celebratory confetti
+  const handleFinish = async () => {
+    setIsLaunching(true);
     try {
-      confetti({
-        particleCount: 100,
-        spread: 70,
-        origin: { y: 0.6 }
-      });
-    } catch (e) {
-      // safe fallback
+      try {
+        confetti({
+          particleCount: 90,
+          spread: 70,
+          origin: { y: 0.6 }
+        });
+      } catch {
+        // safe fallback
+      }
+
+      const compiledData: OnboardingData = {
+        orgName: orgName.trim() || 'My Organization',
+        orgSlug: effectiveOrgSlug,
+        industry,
+        currency,
+        predictionWindowDays,
+        primarySalesContact,
+        salesEmail,
+        sheets: uploadedSources,
+        n8nWebhookUrl: '',
+        supabaseUrl: '',
+        supabaseAnonKey: '',
+        channels,
+        touchpoints
+      };
+
+      await onComplete(compiledData);
+    } finally {
+      setIsLaunching(false);
     }
-
-    const compiledData: OnboardingData = {
-      orgName,
-      industry,
-      currency,
-      predictionWindowDays,
-      primarySalesContact,
-      salesEmail,
-      sheets: [
-        { ...previousOrdersSheet, status: 'connected' },
-        { ...customerContactsSheet, status: 'connected' },
-        ...extraSheets.map(s => ({ ...s, status: 'connected' as const }))
-      ],
-      n8nWebhookUrl,
-      supabaseUrl,
-      supabaseAnonKey,
-      channels
-    };
-
-    onComplete(compiledData);
   };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md overflow-y-auto">
       <div className="relative w-full max-w-4xl my-8 liquid-glass rounded-2xl border border-white/20 shadow-glass-lg overflow-hidden flex flex-col max-h-[92vh]">
-        
+
         {/* Iridescent Top Accent Strip */}
         <div className="h-1.5 w-full bg-gradient-to-r from-cyan-400 via-blue-500 to-purple-600" />
 
@@ -182,18 +190,18 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h2 className="text-lg font-bold text-white">CRR Engine First-Time Setup Wizard</h2>
+                <h2 className="text-lg font-bold text-white">CRR Engine Setup Wizard</h2>
                 <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-cyan-400/20 text-cyan-300 border border-cyan-400/30">
-                  Step {currentStep} of 4
+                  Step {currentStep} of 3
                 </span>
               </div>
               <p className="text-xs text-slate-400">
-                Configure your Google Sheets, data column schemas, n8n workflows, and reorder parameters
+                Set up your organization, drop your files for AI analysis, and customize outreach touchpoints
               </p>
             </div>
           </div>
 
-          <button 
+          <button
             onClick={onClose}
             className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors"
           >
@@ -201,15 +209,14 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           </button>
         </div>
 
-        {/* Stepper Progress Bar */}
-        <div className="px-6 py-3 border-b border-white/10 bg-[#0d1322]/60 grid grid-cols-4 gap-2 text-xs">
+        {/* 3-Step Progress Bar */}
+        <div className="px-6 py-3 border-b border-white/10 bg-[#0d1322]/60 grid grid-cols-3 gap-2 text-xs">
           {[
             { step: 1, label: '1. Org Baseline' },
-            { step: 2, label: '2. Google Sheets Mapping' },
-            { step: 3, label: '3. Reorder Cadence' },
-            { step: 4, label: '4. n8n & Supabase' },
+            { step: 2, label: '2. Upload Data (AI)' },
+            { step: 3, label: '3. Touchpoints & Launch' }
           ].map((item) => (
-            <div 
+            <div
               key={item.step}
               onClick={() => setCurrentStep(item.step)}
               className={`cursor-pointer pb-1 text-center font-medium border-b-2 transition-all flex items-center justify-center gap-1.5 ${
@@ -232,18 +239,18 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           ))}
         </div>
 
-        {/* Modal Content Body */}
+        {/* Modal Body */}
         <div className="p-6 overflow-y-auto space-y-6 flex-1 text-slate-200">
-          
-          {/* STEP 1: ORGANIZATION & CRR BASELINE */}
+
+          {/* STEP 1: ORGANIZATION & BASELINE */}
           {currentStep === 1 && (
             <div className="space-y-5 animate-in fade-in duration-300">
               <div className="p-4 rounded-xl liquid-glass-card border border-cyan-500/20 bg-cyan-500/5 flex items-start gap-3">
                 <Info className="w-5 h-5 text-cyan-400 shrink-0 mt-0.5" />
                 <div className="text-xs text-slate-300 space-y-1">
-                  <p className="font-semibold text-white">Customer Reorder & Quotation Engine (P1) Baseline</p>
+                  <p className="font-semibold text-white">Universal Customer Reorder & Prediction Engine</p>
                   <p>
-                    Based on the proven ZV Steels and Sambhav Pipes frameworks, CRR continuously predicts replenishment cycles, automates multi-channel reorder outreach, alerts sales reps for spot rate input, and generates instant delivery-ready quotes.
+                    Works for any industry. Enter your organization details below—your isolated workspace tables will be created automatically in Supabase.
                   </p>
                 </div>
               </div>
@@ -251,14 +258,27 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                    Organization / Trading Entity Name *
+                    Organization / Company Name *
                   </label>
                   <input
                     type="text"
                     value={orgName}
                     onChange={(e) => setOrgName(e.target.value)}
-                    placeholder="e.g., Prime Horizon, ZV Steels Ltd."
+                    placeholder="e.g., Acme Distribution Ltd."
                     className="w-full px-3.5 py-2.5 rounded-xl liquid-glass-input text-xs"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                    Organization Workspace ID (auto-generated)
+                  </label>
+                  <input
+                    type="text"
+                    value={customSlug}
+                    onChange={(e) => setCustomSlug(e.target.value)}
+                    placeholder={sanitizeOrgSlug(orgName || 'my_company')}
+                    className="w-full px-3.5 py-2.5 rounded-xl liquid-glass-input text-xs font-mono"
                   />
                 </div>
 
@@ -270,7 +290,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                     type="text"
                     value={industry}
                     onChange={(e) => setIndustry(e.target.value)}
-                    placeholder="e.g., Structural Steel, Pipes & Fittings, Distribution"
+                    placeholder="e.g., Steel, FMCG, Retail, Pharma, Wholesale"
                     className="w-full px-3.5 py-2.5 rounded-xl liquid-glass-input text-xs"
                   />
                 </div>
@@ -285,7 +305,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                     className="w-full px-3.5 py-2.5 rounded-xl liquid-glass-input text-xs"
                   >
                     <option value="USD ($)">USD ($) - US Dollar</option>
-                    <option value="INR (₹)">INR (₹) - Indian Rupee (GST Ready)</option>
+                    <option value="INR (₹)">INR (₹) - Indian Rupee</option>
                     <option value="EUR (€)">EUR (€) - Euro</option>
                     <option value="AED (د.إ)">AED (د.إ) - UAE Dirham</option>
                   </select>
@@ -293,7 +313,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                    CRR Outreach Prediction Window (Days)
+                    Prediction Alert Window (Days)
                   </label>
                   <div className="flex items-center gap-2">
                     <input
@@ -305,530 +325,274 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                       className="w-24 px-3.5 py-2.5 rounded-xl liquid-glass-input text-xs"
                     />
                     <span className="text-xs text-slate-400">
-                      Days before expected reorder to initiate Day 0 sequence (7 days is standard)
+                      Days before predicted reorder to alert & trigger outreach
                     </span>
                   </div>
                 </div>
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                    Primary Sales Rep (Rate Owner)
-                  </label>
-                  <input
-                    type="text"
-                    value={primarySalesContact}
-                    onChange={(e) => setPrimarySalesContact(e.target.value)}
-                    placeholder="e.g., Vikram Sharma"
-                    className="w-full px-3.5 py-2.5 rounded-xl liquid-glass-input text-xs"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                    Sales Rate Notification Email
+                    Primary Sales Rep / Notification Email
                   </label>
                   <input
                     type="email"
                     value={salesEmail}
                     onChange={(e) => setSalesEmail(e.target.value)}
-                    placeholder="rates@yourdomain.com"
+                    placeholder="sales@yourcompany.com"
                     className="w-full px-3.5 py-2.5 rounded-xl liquid-glass-input text-xs"
                   />
                 </div>
               </div>
 
-              {/* Outreach Channels toggle */}
-              <div className="pt-2">
-                <label className="block text-xs font-semibold text-slate-300 mb-2">
-                  Active CRR Outreach Channels (as per Plan allowance)
-                </label>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <label className="flex items-center gap-2.5 p-3 rounded-xl liquid-glass-card cursor-pointer border border-white/10 hover:border-cyan-400/30">
-                    <input
-                      type="checkbox"
-                      checked={channels.email}
-                      onChange={(e) => setChannels({ ...channels, email: e.target.checked })}
-                      className="rounded accent-cyan-400"
-                    />
-                    <span className="text-xs font-medium">Email Dispatch</span>
-                  </label>
-                  <label className="flex items-center gap-2.5 p-3 rounded-xl liquid-glass-card cursor-pointer border border-white/10 hover:border-cyan-400/30">
-                    <input
-                      type="checkbox"
-                      checked={channels.whatsapp}
-                      onChange={(e) => setChannels({ ...channels, whatsapp: e.target.checked })}
-                      className="rounded accent-cyan-400"
-                    />
-                    <span className="text-xs font-medium">WhatsApp Business</span>
-                  </label>
-                  <label className="flex items-center gap-2.5 p-3 rounded-xl liquid-glass-card cursor-pointer border border-white/10 hover:border-cyan-400/30">
-                    <input
-                      type="checkbox"
-                      checked={channels.voice}
-                      onChange={(e) => setChannels({ ...channels, voice: e.target.checked })}
-                      className="rounded accent-cyan-400"
-                    />
-                    <span className="text-xs font-medium">AI Voice Calls (Growth+)</span>
-                  </label>
+              {/* Isolated Tables Preview */}
+              <div className="p-3.5 rounded-xl bg-black/30 border border-cyan-500/20 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-cyan-300 flex items-center gap-1.5">
+                    <Database className="w-3.5 h-3.5" />
+                    Isolated Organization Data Tables
+                  </span>
+                  <span className="text-[10px] text-slate-400 font-mono">prefix: org_{effectiveOrgSlug}_*</span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {Object.values(previewTables).map(tbl => (
+                    <span key={tbl} className="px-2 py-0.5 rounded-md bg-cyan-500/10 border border-cyan-500/25 font-mono text-[10px] text-cyan-200">
+                      {tbl}
+                    </span>
+                  ))}
                 </div>
               </div>
             </div>
           )}
 
-          {/* STEP 2: GOOGLE SHEETS & COLUMN DESCRIPTIONS (CORE SPEC) */}
+          {/* STEP 2: MULTI-FILE DRAG & DROP + OPTIONAL DESCRIPTION (NO MANUAL TABLES/COLUMNS) */}
           {currentStep === 2 && (
-            <div className="space-y-6 animate-in fade-in duration-300">
-              
-              {/* Guidance Notice */}
-              <div className="p-4 rounded-xl liquid-glass-card border border-purple-500/25 bg-purple-500/5 flex items-start gap-3">
-                <TableProperties className="w-5 h-5 text-purple-400 shrink-0 mt-0.5" />
+            <div className="space-y-5 animate-in fade-in duration-300">
+              <div className="p-4 rounded-xl liquid-glass-card border border-purple-500/25 bg-purple-500/5 flex items-start justify-between gap-3">
                 <div className="text-xs text-slate-300 space-y-1">
-                  <p className="font-semibold text-white">Google Sheet Links & Column Data Schema</p>
+                  <p className="font-semibold text-white">Drop Your Files — AI Automatically Analyzes Columns & Data</p>
                   <p>
-                    Provide your Google Sheet URLs and accurately describe the columns/data they contain. Our n8n workflow and Supabase database use this description to parse, clean, and map your transaction records into the CRR prediction engine.
-                  </p>
-                  <p className="text-[11px] text-cyan-300 font-medium">
-                    Tip: Ensure Google Sheets link sharing is set to "Anyone with the link can view" or shared with your automation service account.
+                    Drag and drop multiple <strong>CSV, Excel (.xlsx/.xls), or PDF</strong> files (such as your past orders and customer contacts). No manual column mapping needed.
                   </p>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setShowGoogleSheetAdd(prev => !prev)}
+                  className="shrink-0 px-3 py-1.5 rounded-xl text-[11px] font-semibold liquid-glass-interactive text-cyan-300 border border-cyan-400/30 flex items-center gap-1.5"
+                >
+                  <Link2 className="w-3.5 h-3.5" />
+                  <span>+ Google Sheet Link</span>
+                </button>
               </div>
 
-              {/* FIELD 1: PREVIOUS ORDERS SHEET */}
-              <div className="p-5 rounded-2xl liquid-glass-card border border-cyan-500/30 bg-gradient-to-br from-cyan-950/20 to-transparent space-y-4">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <span className="w-6 h-6 rounded-lg bg-cyan-400/20 text-cyan-300 flex items-center justify-center text-xs font-bold border border-cyan-400/40">
-                      1
-                    </span>
-                    <div>
-                      <h3 className="text-sm font-bold text-white flex items-center gap-1.5">
-                        Previous Orders Sheet
-                        <span className="text-[10px] uppercase font-semibold text-cyan-400 px-1.5 py-0.2 rounded bg-cyan-400/10 border border-cyan-400/30">
-                          Required
-                        </span>
-                      </h3>
-                      <p className="text-[11px] text-slate-400">Stores historical sales orders, quantities, rates, and purchase dates</p>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPreviousOrdersSheet({
-                        ...previousOrdersSheet,
-                        columnDetails: `Order_ID, Customer_Name, Order_Date (YYYY-MM-DD), SKU_Category, Quantity_MT, Unit_Rate_USD, Total_Value, Payment_Terms, Delivery_Site`
-                      });
-                    }}
-                    className="text-[11px] text-cyan-400 hover:text-cyan-300 font-medium underline"
-                  >
-                    Reset Recommended Schema
-                  </button>
-                </div>
+              {/* Multi-file Drag & Drop Box */}
+              <div className="p-5 rounded-2xl liquid-glass-card border border-cyan-500/25 bg-white/[0.02]">
+                <FileDropZone
+                  onFilesParsed={(newFiles) => {
+                    setUploadedSources(prev => [...prev, ...newFiles]);
+                  }}
+                />
+              </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                  <div className="md:col-span-2">
-                    <label className="block text-xs font-semibold text-slate-300 mb-1">
-                      Google Sheet URL *
-                    </label>
+              {/* Optional Google Sheet URL Adder */}
+              {showGoogleSheetAdd && (
+                <div className="p-4 rounded-2xl liquid-glass-card border border-cyan-500/30 space-y-3 bg-cyan-950/15 animate-in fade-in">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-white flex items-center gap-1.5">
+                      <FileSpreadsheet className="w-4 h-4 text-cyan-400" />
+                      Add Google Sheet URL
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowGoogleSheetAdd(false)}
+                      className="text-xs text-slate-400 hover:text-white"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs">
                     <input
                       type="url"
-                      value={previousOrdersSheet.url}
-                      onChange={(e) => setPreviousOrdersSheet({ ...previousOrdersSheet, url: e.target.value })}
-                      placeholder="https://docs.google.com/spreadsheets/d/your-orders-sheet-id/edit"
-                      className="w-full px-3.5 py-2.5 rounded-xl liquid-glass-input text-xs font-mono"
+                      value={gsUrl}
+                      onChange={(e) => setGsUrl(e.target.value)}
+                      placeholder="https://docs.google.com/spreadsheets/d/..."
+                      className="md:col-span-2 px-3 py-2 rounded-xl liquid-glass-input font-mono"
                     />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-300 mb-1">
-                      Tab / Sheet Name *
-                    </label>
+                    <select
+                      value={gsType}
+                      onChange={(e) => setGsType(e.target.value as any)}
+                      className="px-3 py-2 rounded-xl liquid-glass-input"
+                    >
+                      <option value="previous_orders">Previous Orders</option>
+                      <option value="customer_contacts">Customer Contacts</option>
+                      <option value="custom">Other / Catalog</option>
+                    </select>
                     <input
                       type="text"
-                      value={previousOrdersSheet.tabName}
-                      onChange={(e) => setPreviousOrdersSheet({ ...previousOrdersSheet, tabName: e.target.value })}
-                      placeholder="e.g. Orders_History or Sheet1"
-                      className="w-full px-3.5 py-2.5 rounded-xl liquid-glass-input text-xs"
+                      value={gsName}
+                      onChange={(e) => setGsName(e.target.value)}
+                      placeholder="Sheet Name (optional)"
+                      className="px-3 py-2 rounded-xl liquid-glass-input"
                     />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1">
-                    Sheet Purpose & Context Description
-                  </label>
-                  <input
-                    type="text"
-                    value={previousOrdersSheet.description}
-                    onChange={(e) => setPreviousOrdersSheet({ ...previousOrdersSheet, description: e.target.value })}
-                    placeholder="Short description of this dataset"
-                    className="w-full px-3.5 py-2 rounded-xl liquid-glass-input text-xs"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1">
-                    Columns & Data Contained (Detailed Breakdown for n8n/AI parsing) *
-                  </label>
-                  <textarea
-                    rows={3}
-                    value={previousOrdersSheet.columnDetails}
-                    onChange={(e) => setPreviousOrdersSheet({ ...previousOrdersSheet, columnDetails: e.target.value })}
-                    placeholder="Specify column names and what data they contain, e.g.:&#10;Order_ID, Customer_Name, Order_Date, SKU_Category, Quantity_MT, Unit_Rate_USD, Total_Value..."
-                    className="w-full px-3.5 py-2.5 rounded-xl liquid-glass-input text-xs font-mono leading-relaxed"
-                  />
-                  <p className="text-[10px] text-slate-400 mt-1">
-                    The n8n synchronization workflow uses these column headers to automatically map records into the Supabase database.
-                  </p>
-                </div>
-              </div>
-
-              {/* FIELD 2: CUSTOMER CONTACTS SHEET */}
-              <div className="p-5 rounded-2xl liquid-glass-card border border-purple-500/30 bg-gradient-to-br from-purple-950/20 to-transparent space-y-4">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <span className="w-6 h-6 rounded-lg bg-purple-400/20 text-purple-300 flex items-center justify-center text-xs font-bold border border-purple-400/40">
-                      2
-                    </span>
-                    <div>
-                      <h3 className="text-sm font-bold text-white flex items-center gap-1.5">
-                        Customer Contacts Sheet
-                        <span className="text-[10px] uppercase font-semibold text-purple-400 px-1.5 py-0.2 rounded bg-purple-400/10 border border-purple-400/30">
-                          Required
-                        </span>
-                      </h3>
-                      <p className="text-[11px] text-slate-400">Stores customer phone numbers, emails, assigned sales reps, and opt-in consent</p>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCustomerContactsSheet({
-                        ...customerContactsSheet,
-                        columnDetails: `Customer_ID, Company_Name, Primary_Contact_Person, WhatsApp_Number, Official_Email, Assigned_Sales_Rep, Typical_Cycle_Days, Preferred_Grades, Opt_In_Status`
-                      });
-                    }}
-                    className="text-[11px] text-purple-400 hover:text-purple-300 font-medium underline"
-                  >
-                    Reset Recommended Schema
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                  <div className="md:col-span-2">
-                    <label className="block text-xs font-semibold text-slate-300 mb-1">
-                      Google Sheet URL *
-                    </label>
-                    <input
-                      type="url"
-                      value={customerContactsSheet.url}
-                      onChange={(e) => setCustomerContactsSheet({ ...customerContactsSheet, url: e.target.value })}
-                      placeholder="https://docs.google.com/spreadsheets/d/your-contacts-sheet-id/edit"
-                      className="w-full px-3.5 py-2.5 rounded-xl liquid-glass-input text-xs font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-300 mb-1">
-                      Tab / Sheet Name *
-                    </label>
                     <input
                       type="text"
-                      value={customerContactsSheet.tabName}
-                      onChange={(e) => setCustomerContactsSheet({ ...customerContactsSheet, tabName: e.target.value })}
-                      placeholder="e.g. Master_Clients or Contacts"
-                      className="w-full px-3.5 py-2.5 rounded-xl liquid-glass-input text-xs"
+                      value={gsTab}
+                      onChange={(e) => setGsTab(e.target.value)}
+                      placeholder="Tab Name (e.g. Sheet1)"
+                      className="px-3 py-2 rounded-xl liquid-glass-input"
                     />
+                    <button
+                      type="button"
+                      onClick={handleAddGoogleSheet}
+                      className="px-4 py-2 rounded-xl text-xs font-bold glass-btn-primary"
+                    >
+                      Add Sheet
+                    </button>
                   </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1">
-                    Sheet Purpose & Context Description
-                  </label>
                   <input
                     type="text"
-                    value={customerContactsSheet.description}
-                    onChange={(e) => setCustomerContactsSheet({ ...customerContactsSheet, description: e.target.value })}
-                    placeholder="Short description of client directory data"
-                    className="w-full px-3.5 py-2 rounded-xl liquid-glass-input text-xs"
+                    value={gsDesc}
+                    onChange={(e) => setGsDesc(e.target.value)}
+                    placeholder="Optional short description of what this sheet contains..."
+                    className="w-full px-3 py-2 rounded-xl liquid-glass-input text-xs"
                   />
                 </div>
+              )}
 
-                <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1">
-                    Columns & Data Contained *
-                  </label>
-                  <textarea
-                    rows={3}
-                    value={customerContactsSheet.columnDetails}
-                    onChange={(e) => setCustomerContactsSheet({ ...customerContactsSheet, columnDetails: e.target.value })}
-                    placeholder="Specify column names, e.g.:&#10;Customer_ID, Company_Name, Primary_Contact_Person, WhatsApp_Number, Official_Email, Assigned_Sales_Rep..."
-                    className="w-full px-3.5 py-2.5 rounded-xl liquid-glass-input text-xs font-mono leading-relaxed"
-                  />
-                </div>
-              </div>
+              {/* Uploaded Files List with Optional Short Description Box */}
+              {uploadedSources.length > 0 && (
+                <div className="space-y-3">
+                  <span className="text-xs font-bold text-white block">
+                    Queued Files & Sources ({uploadedSources.length})
+                  </span>
 
-              {/* DYNAMIC EXTRA SHEETS FIELDS */}
-              <div className="space-y-4 pt-2">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                      Extra Google Sheets
-                      <span className="text-xs text-slate-400 font-normal">
-                        ({extraSheets.length} connected)
-                      </span>
-                    </h3>
-                    <p className="text-xs text-slate-400">
-                      Connect other sheets such as Product Catalogs, Price Benchmarks, Inventory, or Representative Lists
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleAddExtraSheet}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-white/10 hover:bg-white/15 text-cyan-300 border border-cyan-400/30 transition-all"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Add Extra Sheet</span>
-                  </button>
-                </div>
+                  {uploadedSources.map((src) => (
+                    <div
+                      key={src.id}
+                      className="p-4 rounded-2xl liquid-glass-card border border-white/15 space-y-3 bg-white/[0.02]"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5">
+                          <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
+                            {src.sourceKind || 'sheet'}
+                          </span>
+                          <span className="text-xs font-bold text-white">
+                            {src.fileName || src.name}
+                          </span>
+                          {src.rowCount ? (
+                            <span className="text-[11px] text-emerald-300 font-medium">
+                              ({src.rowCount} rows)
+                            </span>
+                          ) : null}
+                        </div>
 
-                {extraSheets.map((sheet, index) => (
-                  <div 
-                    key={sheet.id}
-                    className="p-5 rounded-2xl liquid-glass-card border border-white/15 space-y-3.5 bg-white/[0.02]"
-                  >
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <span className="w-6 h-6 rounded-lg bg-emerald-400/20 text-emerald-300 flex items-center justify-center text-xs font-bold border border-emerald-400/40">
-                          {index + 3}
-                        </span>
-                        <input
-                          type="text"
-                          value={sheet.name}
-                          onChange={(e) => handleUpdateExtraSheet(sheet.id, { name: e.target.value })}
-                          className="font-bold text-sm bg-transparent text-white border-b border-transparent hover:border-white/20 focus:border-cyan-400 focus:outline-none px-1"
-                        />
+                        <div className="flex items-center gap-2">
+                          <select
+                            value={src.type}
+                            onChange={(e) => handleUpdateSource(src.id, { type: e.target.value as any })}
+                            className="liquid-glass-input px-2.5 py-1 rounded-lg text-[11px]"
+                          >
+                            <option value="previous_orders">Previous Orders</option>
+                            <option value="customer_contacts">Customer Contacts</option>
+                            <option value="custom">Other / Catalog</option>
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveSource(src.id)}
+                            className="p-1 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10"
+                            title="Remove file"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveExtraSheet(sheet.id)}
-                        className="p-1 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
-                        title="Remove Sheet"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                      <div className="md:col-span-2">
-                        <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                          Sheet URL
-                        </label>
-                        <input
-                          type="url"
-                          value={sheet.url}
-                          onChange={(e) => handleUpdateExtraSheet(sheet.id, { url: e.target.value })}
-                          placeholder="https://docs.google.com/spreadsheets/d/..."
-                          className="w-full px-3 py-2 rounded-xl liquid-glass-input text-xs font-mono"
-                        />
-                      </div>
+                      {/* Optional Short Description Box */}
                       <div>
-                        <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                          Tab Name
+                        <label className="block text-[11px] text-slate-400 mb-1">
+                          Short Description (Optional — helps AI understand special notes)
                         </label>
                         <input
                           type="text"
-                          value={sheet.tabName}
-                          onChange={(e) => handleUpdateExtraSheet(sheet.id, { tabName: e.target.value })}
-                          placeholder="e.g. Price_Matrix"
+                          value={src.description}
+                          onChange={(e) => handleUpdateSource(src.id, { description: e.target.value })}
+                          placeholder="e.g., Monthly sales orders from April to August, quantities in boxes..."
                           className="w-full px-3 py-2 rounded-xl liquid-glass-input text-xs"
                         />
                       </div>
                     </div>
-
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                        Description & Role in CRR
-                      </label>
-                      <input
-                        type="text"
-                        value={sheet.description}
-                        onChange={(e) => handleUpdateExtraSheet(sheet.id, { description: e.target.value })}
-                        placeholder="e.g. Current spot pricing per MT, minimum order quantities, stock availability"
-                        className="w-full px-3 py-2 rounded-xl liquid-glass-input text-xs"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                        Columns & Contained Data
-                      </label>
-                      <textarea
-                        rows={2}
-                        value={sheet.columnDetails}
-                        onChange={(e) => handleUpdateExtraSheet(sheet.id, { columnDetails: e.target.value })}
-                        placeholder="e.g. Item_Code, Description, Baseline_Rate_MT, MOQ..."
-                        className="w-full px-3 py-2 rounded-xl liquid-glass-input text-xs font-mono"
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
-          {/* STEP 3: REORDER CADENCE & MULTI-TOUCHPOINT SEQUENCE */}
+          {/* STEP 3: EDITABLE REORDER TOUCHPOINTS */}
           {currentStep === 3 && (
             <div className="space-y-5 animate-in fade-in duration-300">
-              <div className="p-4 rounded-xl liquid-glass-card border border-cyan-500/20 bg-cyan-500/5">
-                <h3 className="text-sm font-bold text-white mb-1">Six-Touchpoint Reorder Sequence (From Specification)</h3>
-                <p className="text-xs text-slate-300 leading-relaxed">
-                  Every plan executes the reorder lifecycle. When a customer reaches their prediction window, the automated outreach sequence begins.
-                </p>
+              <div className="p-4 rounded-xl liquid-glass-card border border-cyan-500/20 bg-cyan-500/5 flex items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-bold text-white mb-0.5">Editable Reorder Outreach Touchpoints</h3>
+                  <p className="text-xs text-slate-300">
+                    Customize the timing, channel, and message for each touchpoint. When you launch, your data goes directly to Supabase.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleAddTouchpoint}
+                  className="shrink-0 px-3 py-1.5 rounded-xl text-xs font-semibold bg-white/10 hover:bg-white/15 text-cyan-300 border border-cyan-400/30 flex items-center gap-1"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Touchpoint</span>
+                </button>
               </div>
 
               <div className="space-y-3">
-                {[
-                  {
-                    day: 'Day 0',
-                    title: 'Initial Predictive Outreach',
-                    channel: 'AI Voice Call (Growth/Enterprise) or WhatsApp (Basic)',
-                    desc: 'Checks customer inventory status, acknowledges regular purchase cycle, and captures immediate purchase interest.'
-                  },
-                  {
-                    day: 'Day 1',
-                    title: 'Catalog & Spot Inquiries',
-                    channel: 'WhatsApp / Interactive Portal Link',
-                    desc: 'Delivers dynamic link for buyer to select required sizes/quantities, triggering an instant salesperson alert.'
-                  },
-                  {
-                    day: 'Day 3',
-                    title: 'Commercial Rate Quote Dispatch',
-                    channel: 'WhatsApp PDF + Email with Validity Period',
-                    desc: 'Once the salesperson inputs rates, system generates a branded quotation and delivers it with 5-7 day price lock.'
-                  },
-                  {
-                    day: 'Day 6',
-                    title: 'Pre-Expiry Check-In & Final Touchpoint',
-                    channel: 'AI Voice Follow-up or WhatsApp Reminder',
-                    desc: 'Follow-up before quotation expires or order window lapses to secure replenishment order.'
-                  }
-                ].map((touchpoint, idx) => (
-                  <div key={idx} className="p-3.5 rounded-xl liquid-glass-card border border-white/10 flex items-start gap-3">
-                    <span className="px-2.5 py-1 rounded-lg bg-cyan-400/20 text-cyan-300 font-mono font-bold text-xs border border-cyan-400/30 shrink-0">
-                      {touchpoint.day}
-                    </span>
-                    <div className="space-y-0.5">
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-bold text-white">{touchpoint.title}</span>
-                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-white/10 text-slate-300">
-                          {touchpoint.channel}
-                        </span>
+                {touchpoints.map((tp, idx) => (
+                  <div key={idx} className="p-4 rounded-xl liquid-glass-card border border-white/15 space-y-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                      <input
+                        type="text"
+                        value={tp.day}
+                        onChange={(e) => handleUpdateTouchpoint(idx, 'day', e.target.value)}
+                        placeholder="Day 0"
+                        className="px-3 py-1.5 rounded-xl liquid-glass-input text-xs font-mono font-bold text-cyan-300"
+                      />
+                      <input
+                        type="text"
+                        value={tp.title}
+                        onChange={(e) => handleUpdateTouchpoint(idx, 'title', e.target.value)}
+                        placeholder="Touchpoint Title"
+                        className="sm:col-span-2 px-3 py-1.5 rounded-xl liquid-glass-input text-xs font-semibold text-white"
+                      />
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={tp.channel}
+                          onChange={(e) => handleUpdateTouchpoint(idx, 'channel', e.target.value)}
+                          placeholder="Channel"
+                          className="w-full px-3 py-1.5 rounded-xl liquid-glass-input text-xs"
+                        />
+                        {touchpoints.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveTouchpoint(idx)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10"
+                            title="Remove touchpoint"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
                       </div>
-                      <p className="text-[11px] text-slate-400">{touchpoint.desc}</p>
                     </div>
+                    <input
+                      type="text"
+                      value={tp.desc}
+                      onChange={(e) => handleUpdateTouchpoint(idx, 'desc', e.target.value)}
+                      placeholder="What happens at this touchpoint..."
+                      className="w-full px-3 py-1.5 rounded-xl liquid-glass-input text-xs text-slate-300"
+                    />
                   </div>
                 ))}
-              </div>
-
-              <div className="p-4 rounded-xl liquid-glass-card border border-amber-500/30 bg-amber-500/5 space-y-2">
-                <span className="text-xs font-bold text-amber-300">Salesperson Rate Alert Workflow</span>
-                <p className="text-xs text-slate-300">
-                  When a customer clicks "Interested" in WhatsApp or answers affirmatively during the AI call, the CRR engine pings the assigned sales rep (in-app & email) to supply:
-                  <strong> (1) Spot Unit Rate, (2) Delivery Timeline, and (3) Validity Period</strong>.
-                </p>
-              </div>
-            </div>
-          )}
-
-          {/* STEP 4: n8n & SUPABASE INTEGRATION */}
-          {currentStep === 4 && (
-            <div className="space-y-5 animate-in fade-in duration-300">
-              <div className="p-4 rounded-xl liquid-glass-card border border-emerald-500/25 bg-emerald-500/5 flex items-start gap-3">
-                <Workflow className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
-                <div className="text-xs text-slate-300 space-y-1">
-                  <p className="font-semibold text-white">n8n Automation & Supabase Database Setup</p>
-                  <p>
-                    You can connect your live n8n webhook and Supabase credentials now or test them with pre-configured mock fallbacks. The system is ready to operate in both live and demo modes.
-                  </p>
-                </div>
-              </div>
-
-              <div className="space-y-4">
-                {/* n8n Webhook URL */}
-                <div className="p-4 rounded-xl liquid-glass-card border border-white/10 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs font-bold text-white flex items-center gap-2">
-                      <Workflow className="w-4 h-4 text-emerald-400" />
-                      n8n Webhook URL for Google Sheets Sync
-                    </label>
-                    <button
-                      type="button"
-                      onClick={handleTestN8nWebhook}
-                      disabled={testSyncing}
-                      className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/30 transition-all flex items-center gap-1.5"
-                    >
-                      {testSyncing ? (
-                        <>
-                          <span className="w-2.5 h-2.5 rounded-full border border-emerald-300 border-t-transparent animate-spin" />
-                          Testing...
-                        </>
-                      ) : testSyncSuccess ? (
-                        <>
-                          <Check className="w-3 h-3 text-emerald-300" />
-                          Webhook Ready!
-                        </>
-                      ) : (
-                        <>
-                          <Zap className="w-3 h-3" />
-                          Test Ping
-                        </>
-                      )}
-                    </button>
-                  </div>
-                  <input
-                    type="url"
-                    value={n8nWebhookUrl}
-                    onChange={(e) => setN8nWebhookUrl(e.target.value)}
-                    placeholder="https://your-n8n.instance/webhook/crr-sync-sheets"
-                    className="w-full px-3.5 py-2.5 rounded-xl liquid-glass-input text-xs font-mono"
-                  />
-                  <p className="text-[11px] text-slate-400">
-                    Triggers when Google Sheet data changes or when manual "Sync Sheets" is clicked.
-                  </p>
-                </div>
-
-                {/* Supabase URL & Key */}
-                <div className="p-4 rounded-xl liquid-glass-card border border-white/10 space-y-3">
-                  <label className="text-xs font-bold text-white flex items-center gap-2">
-                    <Database className="w-4 h-4 text-cyan-400" />
-                    Supabase Database Configuration
-                  </label>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-[11px] text-slate-300 mb-1">Supabase Project URL</label>
-                      <input
-                        type="url"
-                        value={supabaseUrl}
-                        onChange={(e) => setSupabaseUrl(e.target.value)}
-                        placeholder="https://xyzcompany.supabase.co"
-                        className="w-full px-3.5 py-2 rounded-xl liquid-glass-input text-xs font-mono"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] text-slate-300 mb-1">Supabase Anon Public Key</label>
-                      <input
-                        type="password"
-                        value={supabaseAnonKey}
-                        onChange={(e) => setSupabaseAnonKey(e.target.value)}
-                        placeholder="eyJhbGciOiJIUzI1NiIsIn..."
-                        className="w-full px-3.5 py-2 rounded-xl liquid-glass-input text-xs font-mono"
-                      />
-                    </div>
-                  </div>
-                  <p className="text-[11px] text-slate-400">
-                    Leave blank to run on local high-performance mock state, or paste keys to save directly into your Supabase database. You can export SQL schemas inside the dashboard.
-                  </p>
-                </div>
               </div>
             </div>
           )}
@@ -859,7 +623,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
               Skip for Now
             </button>
 
-            {currentStep < 4 ? (
+            {currentStep < 3 ? (
               <button
                 type="button"
                 onClick={() => setCurrentStep(currentStep + 1)}
@@ -871,11 +635,12 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
             ) : (
               <button
                 type="button"
+                disabled={isLaunching}
                 onClick={handleFinish}
-                className="flex items-center gap-2 px-6 py-2.5 rounded-xl text-xs font-bold bg-gradient-to-r from-cyan-400 via-blue-500 to-emerald-400 text-slate-950 shadow-glass-glow hover:opacity-95 transition-all"
+                className="flex items-center gap-2 px-6 py-2.5 rounded-xl text-xs font-bold bg-gradient-to-r from-cyan-400 via-blue-500 to-emerald-400 text-slate-950 shadow-glass-glow hover:opacity-95 transition-all disabled:opacity-60"
               >
-                <Sparkles className="w-4 h-4 text-slate-950" />
-                <span>Launch CRR Engine</span>
+                <Sparkles className={`w-4 h-4 text-slate-950 ${isLaunching ? 'animate-spin' : ''}`} />
+                <span>{isLaunching ? 'Saving Directly to Supabase...' : 'Launch & Save to Supabase'}</span>
               </button>
             )}
           </div>
