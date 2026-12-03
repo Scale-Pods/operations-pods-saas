@@ -1,8 +1,7 @@
 import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
-import { runCrrIngest, runCrrPredict, runCrrSyncAndPredict } from './server/crrAnalyzer.mjs';
 
-function attachJsonHandler(server, path, handler) {
+function attachJsonHandler(server, path, getHandler) {
   server.middlewares.use(path, (req, res) => {
     if (req.method !== 'POST') {
       res.statusCode = 405;
@@ -17,6 +16,7 @@ function attachJsonHandler(server, path, handler) {
     });
     req.on('end', async () => {
       try {
+        const handler = await getHandler();
         const payload = JSON.parse(body || '{}');
         const result = await handler(payload);
         res.statusCode = result.success ? 200 : 400;
@@ -33,8 +33,17 @@ function attachJsonHandler(server, path, handler) {
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
-  if (env.ANTHROPIC_API_KEY && !process.env.ANTHROPIC_API_KEY) {
-    process.env.ANTHROPIC_API_KEY = env.ANTHROPIC_API_KEY;
+  for (const key of [
+    'ANTHROPIC_API_KEY',
+    'SUPABASE_URL',
+    'VITE_SUPABASE_URL',
+    'SUPABASE_SERVICE_ROLE_KEY',
+    'SUPABASE_ANON_KEY',
+    'VITE_SUPABASE_ANON_KEY'
+  ]) {
+    if (env[key] && !process.env[key]) {
+      process.env[key] = env[key];
+    }
   }
 
   return {
@@ -42,10 +51,18 @@ export default defineConfig(({ mode }) => {
       react(),
       {
         name: 'crr-direct-api',
-        configureServer(server) {
-          attachJsonHandler(server, '/api/crr/ingest', runCrrIngest);
-          attachJsonHandler(server, '/api/crr/predict', runCrrPredict);
-          attachJsonHandler(server, '/api/crr/sync-analyze', runCrrSyncAndPredict);
+        async configureServer(server) {
+          const { attachAdminMiddleware } = await import('./server/adminApi.mjs');
+          attachJsonHandler(server, '/api/crr/ingest', () =>
+            import('./server/crrAnalyzer.mjs').then((m) => m.runCrrIngest)
+          );
+          attachJsonHandler(server, '/api/crr/predict', () =>
+            import('./server/crrAnalyzer.mjs').then((m) => m.runCrrPredict)
+          );
+          attachJsonHandler(server, '/api/crr/sync-analyze', () =>
+            import('./server/crrAnalyzer.mjs').then((m) => m.runCrrSyncAndPredict)
+          );
+          attachAdminMiddleware(server);
         }
       }
     ]
