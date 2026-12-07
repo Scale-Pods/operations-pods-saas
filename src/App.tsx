@@ -44,6 +44,7 @@ import {
   SheetConfig, 
   OnboardingData,
   OutreachStage,
+  OutreachRecord,
   TenantOrganization
 } from './types';
 import { 
@@ -54,6 +55,7 @@ import {
 } from './lib/mockData';
 import {
   getStoredSupabaseConfig,
+  getSupabaseClient,
   provisionOrgTablesInSupabase,
   fetchTenantRegistryFromSupabase,
   getOrgTableNames,
@@ -61,6 +63,14 @@ import {
   triggerDirectCrrIngest,
   triggerDirectCrrPredict,
   fetchOrgLiveDashboardData,
+  startCrrOutreach,
+  fetchCrrOutreach,
+  retryCrrOutreach,
+  transitionCrrPipelineStage,
+  fetchCrrQuotations,
+  createCrrQuotation,
+  sendCrrQuotation,
+  acceptCrrQuotation,
   OrderPreviewRow
 } from './lib/supabase';
 import { saveSheetPayload, loadAllSheetPayloads, deleteSheetPayload } from './lib/sheetPayloadCache';
@@ -100,6 +110,7 @@ export const App: React.FC = () => {
   const [reorderCycles, setReorderCycles] = useState<ReorderCycleItem[]>([]);
   const [customers, setCustomers] = useState<CustomerHistory[]>([]);
   const [quotations, setQuotations] = useState<Quotation[]>([]);
+  const [outreachByCustomer, setOutreachByCustomer] = useState<Record<string, OutreachRecord[]>>({});
   const [ordersInDbCount, setOrdersInDbCount] = useState<number>(0);
   const [ordersPreview, setOrdersPreview] = useState<OrderPreviewRow[]>([]);
 
@@ -169,6 +180,7 @@ export const App: React.FC = () => {
             setReorderCycles(live.predictions);
             setOrdersInDbCount(live.ordersCount);
             setOrdersPreview(live.ordersPreview);
+            loadOutreachForCycles(matched.orgSlug, live.predictions);
             if (live.sheets.length > 0) {
               setSheets(prev => (prev.some(s => s.parsedRows || s.fileBase64) ? prev : live.sheets));
             }
@@ -180,6 +192,95 @@ export const App: React.FC = () => {
       }
     })();
   }, []);
+
+  const loadQuotationsFromServer = async (slug: string) => {
+    if (!slug) {
+      setQuotations([]);
+      return;
+    }
+    const res = await fetchCrrQuotations({ orgSlug: slug });
+    if (res.success) {
+      setQuotations(res.quotations);
+    }
+  };
+
+  const loadOutreachForCycles = async (slug: string, cycles: ReorderCycleItem[]) => {
+    if (!slug || cycles.length === 0) return;
+    const uniqueCustomerIds = Array.from(new Set(cycles.map(c => c.customerId).filter(Boolean)));
+    const nextEntries: Record<string, OutreachRecord[]> = {};
+    for (let i = 0; i < uniqueCustomerIds.length; i += 10) {
+      const batch = uniqueCustomerIds.slice(i, i + 10);
+      const results = await Promise.allSettled(
+        batch.map(async (customerId) => {
+          const res = await fetchCrrOutreach({ orgSlug: slug, customerId });
+          return { customerId, res };
+        })
+      );
+      for (const r of results) {
+        if (r.status === 'fulfilled' && r.value.res.success) {
+          nextEntries[r.value.customerId] = r.value.res.rows;
+        }
+      }
+    }
+    if (Object.keys(nextEntries).length > 0) {
+      setOutreachByCustomer(prev => ({ ...prev, ...nextEntries }));
+    }
+  };
+
+  const refreshPipelineFromServer = async (overrideOrgId?: string, overrideSlug?: string) => {
+    const targetSlug = overrideSlug || activeOrgSlug;
+    if (!targetSlug) return;
+    const activeTenant = tenants.find(t => t.orgSlug === targetSlug);
+    const resolvedId = overrideOrgId || activeTenant?.id;
+    if (resolvedId) {
+      const live = await fetchOrgLiveDashboardData(resolvedId, targetSlug);
+      if (live) {
+        setCustomers(live.customers);
+        setReorderCycles(live.predictions);
+        setOrdersInDbCount(live.ordersCount);
+        setOrdersPreview(live.ordersPreview);
+        await loadOutreachForCycles(targetSlug, live.predictions);
+      }
+    }
+    await loadQuotationsFromServer(targetSlug);
+  };
+
+  // Load quotations when active org changes & subscribe to Supabase Realtime
+  useEffect(() => {
+    setOutreachByCustomer({});
+    setQuotations([]);
+    if (!activeOrgSlug) return;
+    loadQuotationsFromServer(activeOrgSlug);
+
+    const activeTenant = tenants.find(t => t.orgSlug === activeOrgSlug);
+    const client = getSupabaseClient();
+    if (!client || !activeTenant?.id || !String(activeTenant.id).match(/^[0-9a-f-]{36}$/i)) {
+      return;
+    }
+
+    const tables = getOrgTableNames(activeOrgSlug);
+    const channel = client
+      .channel(`crr-live-${activeOrgSlug}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: tables.predictions },
+        () => {
+          refreshPipelineFromServer(activeTenant.id, activeOrgSlug);
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: tables.outreach },
+        () => {
+          refreshPipelineFromServer(activeTenant.id, activeOrgSlug);
+        }
+      )
+      .subscribe();
+
+    return () => {
+      client.removeChannel(channel);
+    };
+  }, [activeOrgSlug, tenants]);
 
   // Keyboard shortcut listener: Ctrl+B or Cmd+B to toggle sidebar, Esc to close
   useEffect(() => {
@@ -220,10 +321,6 @@ export const App: React.FC = () => {
   }, [reorderCycles]);
 
   useEffect(() => {
-    localStorage.setItem('crr_quotations', JSON.stringify(quotations));
-  }, [quotations]);
-
-  useEffect(() => {
     localStorage.setItem('crr_tenants', JSON.stringify(tenants));
   }, [tenants]);
 
@@ -256,7 +353,8 @@ export const App: React.FC = () => {
       salesRep: data.primarySalesContact,
       salesEmail: data.salesEmail,
       n8nWebhookUrl: data.n8nWebhookUrl,
-      sheets: data.sheets
+      sheets: data.sheets,
+      touchpoints: data.touchpoints
     });
 
     setTenants(prev => {
@@ -284,126 +382,228 @@ export const App: React.FC = () => {
   };
 
   // Stage Advancement in Pipeline
-  const handleAdvanceStage = (id: string, nextStage: OutreachStage) => {
-    setReorderCycles(prev => prev.map(item => {
-      if (item.id === id) {
-        return {
-          ...item,
-          stage: nextStage,
-          currentTouchpoint: `Advanced to: ${nextStage.replace('_', ' ').toUpperCase()}`,
-        };
-      }
-      return item;
-    }));
+  const handleAdvanceStage = async (
+    id: string,
+    nextStage: OutreachStage
+  ): Promise<{ success: boolean; error?: string }> => {
+    const target = reorderCycles.find(item => item.id === id);
+    if (!target) {
+      return { success: false, error: 'Pipeline card not found.' };
+    }
+
+    const res = await transitionCrrPipelineStage({
+      orgSlug: activeOrgSlug,
+      predictionId: id,
+      fromStage: target.stage,
+      toStage: nextStage
+    });
+
+    if (res.status === 409) {
+      await refreshPipelineFromServer();
+      const notice = 'This card was updated by someone else';
+      setPredictionBanner({ success: false, message: notice });
+      return { success: false, error: notice };
+    }
+
+    if (!res.success) {
+      const errMsg = res.error || 'Failed to update pipeline stage.';
+      setPredictionBanner({ success: false, message: errMsg });
+      return { success: false, error: errMsg };
+    }
+
+    setReorderCycles(prev => prev.map(item => (
+      item.id === id ? { ...item, stage: res.stage || nextStage } : item
+    )));
+    return { success: true };
   };
 
-  // Simulate Touchpoint Outreach
-  const handleSimulateOutreach = (id: string) => {
-    setReorderCycles(prev => prev.map(item => {
-      if (item.id === id) {
-        return {
-          ...item,
-          stage: 'day0_outreach',
-          currentTouchpoint: 'Day 0 Outreach dispatched via WhatsApp & AI Voice call',
-          daysUntilReorder: Math.max(0, item.daysUntilReorder - 1)
-        };
+  // Start Day 0 Outreach Sequence
+  const handleSimulateOutreach = async (
+    id: string
+  ): Promise<{ success: boolean; error?: string }> => {
+    const target = reorderCycles.find(item => item.id === id);
+    if (!target) {
+      return { success: false, error: 'Pipeline card not found.' };
+    }
+
+    const res = await startCrrOutreach({
+      orgSlug: activeOrgSlug,
+      predictionId: id
+    });
+
+    if (!res.success) {
+      const errMsg = res.error || 'Failed to trigger Day 0 outreach sequence.';
+      setPredictionBanner({ success: false, message: errMsg });
+      return { success: false, error: errMsg };
+    }
+
+    if (res.stage) {
+      setReorderCycles(prev => prev.map(item => (
+        item.id === id ? { ...item, stage: res.stage! } : item
+      )));
+    } else {
+      await refreshPipelineFromServer();
+    }
+
+    if (res.outreach) {
+      setOutreachByCustomer(prev => ({
+        ...prev,
+        [target.customerId]: [res.outreach!, ...(prev[target.customerId] || []).filter(r => r.id !== res.outreach!.id)]
+      }));
+    } else {
+      const outreachRes = await fetchCrrOutreach({ orgSlug: activeOrgSlug, customerId: target.customerId });
+      if (outreachRes.success) {
+        setOutreachByCustomer(prev => ({ ...prev, [target.customerId]: outreachRes.rows }));
       }
-      return item;
-    }));
+    }
+
+    return { success: true };
+  };
+
+  // Retry failed outreach row
+  const handleRetryOutreach = async (
+    outreachId: string,
+    customerId: string
+  ): Promise<{ success: boolean; error?: string }> => {
+    const res = await retryCrrOutreach({ orgSlug: activeOrgSlug, outreachId });
+    if (!res.success) {
+      const errMsg = res.error || 'Failed to retry outreach.';
+      setPredictionBanner({ success: false, message: errMsg });
+      return { success: false, error: errMsg };
+    }
+    const outreachRes = await fetchCrrOutreach({ orgSlug: activeOrgSlug, customerId });
+    if (outreachRes.success) {
+      setOutreachByCustomer(prev => ({ ...prev, [customerId]: outreachRes.rows }));
+    }
+    return { success: true };
   };
 
   // Rate submission from Salesperson modal
-  const handleSubmitRate = (
-    id: string, 
-    confirmedRate: number, 
-    validityDays: number, 
+  const handleSubmitRate = async (
+    id: string,
+    confirmedRate: number,
+    validityDays: number,
     channel: 'whatsapp' | 'email' | 'both'
-  ) => {
-    const target = reorderCycles.find(r => r.id === id);
-    if (!target) return;
+  ): Promise<{ success: boolean; error?: string }> => {
+    const res = await createCrrQuotation({
+      orgSlug: activeOrgSlug,
+      predictionId: id,
+      unitRate: confirmedRate,
+      validityDays,
+      channel
+    });
 
-    const estimatedQty = parseFloat(target.lastOrderQuantity) || 40;
-    const subtotal = confirmedRate * estimatedQty;
-    const tax = subtotal * 0.18;
-    const total = subtotal + tax;
-    const newQuoteNum = `QT-${new Date().getFullYear()}-${Math.floor(100 + Math.random() * 900)}`;
+    if (!res.success) {
+      const errMsg = res.error || 'Failed to create quotation.';
+      setPredictionBanner({ success: false, message: errMsg });
+      return { success: false, error: errMsg };
+    }
 
-    const newQuote: Quotation = {
-      id: `qt-${Date.now()}`,
-      quoteNumber: newQuoteNum,
-      customerId: target.customerId,
-      customerName: target.customerName,
-      contactPerson: target.contactPerson,
-      salesRep: target.salesRep,
-      items: [
-        {
-          description: target.productPreference,
-          quantity: estimatedQty,
-          unit: 'MT',
-          rate: confirmedRate,
-          amount: subtotal
-        }
-      ],
-      subtotal,
-      tax,
-      total,
-      status: 'delivered',
-      channelDelivered: channel,
-      validUntil: new Date(Date.now() + validityDays * 86400000).toISOString().split('T')[0],
-      createdAt: 'Just now'
-    };
-
-    setQuotations(prev => [newQuote, ...prev]);
+    if (res.quotation) {
+      setQuotations(prev => [res.quotation!, ...prev.filter(q => q.id !== res.quotation!.id)]);
+    }
+    await loadQuotationsFromServer(activeOrgSlug);
 
     setReorderCycles(prev => prev.map(item => {
       if (item.id === id) {
         return {
           ...item,
-          stage: 'quote_sent',
+          stage: res.stage || 'quote_sent',
           rateStatus: 'quote_dispatched',
           confirmedUnitRate: confirmedRate,
-          quoteAmount: total,
+          quoteAmount: res.quotation?.total,
           quoteValidityDays: validityDays,
-          currentTouchpoint: `Quotation #${newQuoteNum} built and delivered via ${channel.toUpperCase()}`
+          currency: res.quotation?.currency || item.currency
         };
       }
       return item;
     }));
+
+    setPredictionBanner({
+      success: true,
+      message: res.quotation?.quoteNumber
+        ? `Quotation ${res.quotation.quoteNumber} created and dispatched.`
+        : 'Quotation created and dispatched.'
+    });
+    return { success: true };
   };
 
-  // Trigger Immediate Reorder for a Customer
-  const handleTriggerReorderForCustomer = (customerId: string) => {
-    const customer = customers.find(c => c.id === customerId);
-    if (!customer) return;
+  const handleSendQuotation = async (
+    quotationId: string,
+    channel: 'whatsapp' | 'email' | 'both'
+  ): Promise<{ success: boolean; deliveryStatus?: string; error?: string }> => {
+    const res = await sendCrrQuotation({ orgSlug: activeOrgSlug, quotationId, channel });
+    if (!res.success) {
+      const errMsg = res.error || 'Failed to resend quotation.';
+      setPredictionBanner({ success: false, message: errMsg });
+      return { success: false, error: errMsg };
+    }
+    await loadQuotationsFromServer(activeOrgSlug);
+    setPredictionBanner({
+      success: true,
+      message: `Quotation sent${res.deliveryStatus ? ` (${res.deliveryStatus})` : ''}.`
+    });
+    return { success: true, deliveryStatus: res.deliveryStatus };
+  };
 
+  const handleAcceptQuotation = async (
+    quotationId: string,
+    poReference?: string
+  ): Promise<{ success: boolean; error?: string }> => {
+    const activeTenant = tenants.find(t => t.orgSlug === activeOrgSlug);
+    const targetQuote = quotations.find(q => q.id === quotationId);
+    const acceptedBy =
+      activeTenant?.salesEmail ||
+      activeTenant?.salesRep ||
+      targetQuote?.salesRep ||
+      orgName ||
+      'Sales Rep';
+
+    const res = await acceptCrrQuotation({
+      orgSlug: activeOrgSlug,
+      quotationId,
+      acceptedBy,
+      poReference
+    });
+
+    if (!res.success) {
+      const errMsg = res.error || 'Failed to accept quotation.';
+      setPredictionBanner({ success: false, message: errMsg });
+      return { success: false, error: errMsg };
+    }
+
+    if (res.quotation) {
+      setQuotations(prev => prev.map(q => (q.id === quotationId ? res.quotation! : q)));
+    }
+    await loadQuotationsFromServer(activeOrgSlug);
+
+    if (targetQuote?.customerId) {
+      setReorderCycles(prev => prev.map(item => (
+        item.customerId === targetQuote.customerId
+          ? { ...item, stage: res.predictionStage || 'order_confirmed' }
+          : item
+      )));
+    }
+
+    setPredictionBanner({
+      success: true,
+      message: `Quotation ${targetQuote?.quoteNumber || ''} marked accepted.`
+    });
+    return { success: true };
+  };
+
+  // Navigate to existing Reorder cycle for a Customer
+  const handleTriggerReorderForCustomer = (customerId: string) => {
     const existingCycle = reorderCycles.find(r => r.customerId === customerId);
     if (existingCycle) {
       setActiveTab('pipeline');
       return;
     }
 
-    const newCycle: ReorderCycleItem = {
-      id: `rc-${Date.now()}`,
-      customerId: customer.id,
-      customerName: customer.customerName,
-      contactPerson: customer.customerName.split(' ')[0] + ' (Director)',
-      phone: customer.phone,
-      email: customer.email,
-      salesRep: customer.salesRep,
-      productPreference: customer.preferredProducts[0] || 'Standard Steel Tubes',
-      lastOrderDate: customer.lastOrderDate,
-      lastOrderQuantity: '35 MT',
-      lastOrderValue: 28500,
-      predictedReorderDate: customer.nextPredictedDate,
-      daysUntilReorder: 3,
-      reorderProbability: 91,
-      stage: 'day0_outreach',
-      currentTouchpoint: 'Day 0 Automated Sequence Initiated',
-      nextScheduledTouchpoint: 'Day 1 WhatsApp Catalog follow-up tomorrow'
-    };
-
-    setReorderCycles(prev => [newCycle, ...prev]);
-    setActiveTab('pipeline');
+    setPredictionBanner({
+      success: false,
+      message: 'Run prediction for this customer first'
+    });
   };
 
   // Step 1: Ingest & Normalize Google Sheets / CSV / Excel / PDF into Supabase
@@ -459,6 +659,7 @@ export const App: React.FC = () => {
             setReorderCycles(live.predictions);
             setOrdersInDbCount(live.ordersCount);
             setOrdersPreview(live.ordersPreview);
+            loadOutreachForCycles(targetSlug, live.predictions);
           }
         } else {
           setOrdersInDbCount(result.ordersUpserted || 0);
@@ -507,7 +708,10 @@ export const App: React.FC = () => {
           const live = await fetchOrgLiveDashboardData(activeTenant.id, activeOrgSlug);
           if (live) {
             if (live.customers.length > 0) setCustomers(live.customers);
-            if (live.predictions.length > 0) setReorderCycles(live.predictions);
+            if (live.predictions.length > 0) {
+              setReorderCycles(live.predictions);
+              loadOutreachForCycles(activeOrgSlug, live.predictions);
+            }
           }
         }
         setPredictionBanner({
@@ -794,9 +998,13 @@ export const App: React.FC = () => {
         {activeTab === 'pipeline' && (
           <ReorderPipelineView
             items={reorderCycles}
+            outreachByCustomer={outreachByCustomer}
+            orgCurrency={tenants.find(t => t.orgSlug === activeOrgSlug)?.currency}
             onOpenRateModal={setRateModalItem}
             onSimulateOutreach={handleSimulateOutreach}
             onAdvanceStage={handleAdvanceStage}
+            onRetryOutreach={handleRetryOutreach}
+            onRefreshPipeline={() => refreshPipelineFromServer()}
             onRunPrediction={handleRunPrediction}
             isPredicting={isPredicting}
           />
@@ -841,9 +1049,8 @@ export const App: React.FC = () => {
         {activeTab === 'quotes' && (
           <QuotationManager
             quotations={quotations}
-            onUpdateStatus={(id, status) => {
-              setQuotations(prev => prev.map(q => q.id === id ? { ...q, status } : q));
-            }}
+            onAcceptQuote={handleAcceptQuotation}
+            onSendQuote={handleSendQuotation}
           />
         )}
 
@@ -865,6 +1072,7 @@ export const App: React.FC = () => {
                 setReorderCycles(live.predictions);
                 setOrdersInDbCount(live.ordersCount);
                 setSheets(live.sheets);
+                loadOutreachForCycles(tenant.orgSlug, live.predictions);
               }
             }}
             onTenantProvisioned={(tenant) => {
@@ -929,6 +1137,7 @@ export const App: React.FC = () => {
         item={rateModalItem}
         isOpen={Boolean(rateModalItem)}
         onClose={() => setRateModalItem(null)}
+        currency={tenants.find(t => t.orgSlug === activeOrgSlug)?.currency}
         onSubmitRate={handleSubmitRate}
       />
 

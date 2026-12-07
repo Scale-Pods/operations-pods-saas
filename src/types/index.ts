@@ -103,6 +103,21 @@ export interface ReorderCycleItem {
   confirmedUnitRate?: number;
   quoteAmount?: number;
   quoteValidityDays?: number;
+  currency?: string;
+}
+
+export type OutreachStatus = 'scheduled' | 'sent' | 'delivered' | 'read' | 'replied' | 'failed';
+
+export interface OutreachRecord {
+  id: string;
+  channel: string;
+  outreach_status: OutreachStatus | string;
+  touchpoint_number: number;
+  message_content: string;
+  response_message?: string | null;
+  contacted_at?: string | null;
+  responded_at?: string | null;
+  direction?: string | null;
 }
 
 export interface CustomerHistory {
@@ -143,6 +158,12 @@ export interface Quotation {
   channelDelivered: 'whatsapp' | 'email' | 'both';
   validUntil: string;
   createdAt: string;
+  currency?: string;
+  sentAt?: string;
+  acceptedAt?: string;
+  acceptedBy?: string;
+  poReference?: string;
+  deliveryStatus?: string;
 }
 
 export interface OperationsModule {

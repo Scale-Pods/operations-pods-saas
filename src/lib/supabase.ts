@@ -1,5 +1,14 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import { SheetConfig, TenantOrganization, ReorderCycleItem, CustomerHistory } from '../types';
+import {
+  SheetConfig,
+  TenantOrganization,
+  ReorderCycleItem,
+  CustomerHistory,
+  OnboardingData,
+  OutreachStage,
+  OutreachRecord,
+  Quotation
+} from '../types';
 
 const HARDCODED_SUPABASE_URL = 'https://tldeojytpamsdwbgnzjc.supabase.co';
 const HARDCODED_SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRsZGVvanl0cGFtc2R3YmduempjIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc5NTgzNzg2MCwiZXhwIjoyMTExNDEzODYwfQ.jljOCH-AvYMfwUnruZVS5th8iPLwJBEVjTeoOtL-oJA';
@@ -114,6 +123,7 @@ export const provisionOrgTablesInSupabase = async (params: {
   salesEmail?: string;
   n8nWebhookUrl?: string;
   sheets?: SheetConfig[];
+  touchpoints?: OnboardingData['touchpoints'];
 }): Promise<ProvisionResult> => {
   const slug = sanitizeOrgSlug(params.orgSlug || params.orgName);
   const tables = getOrgTableNames(slug);
@@ -191,6 +201,23 @@ export const provisionOrgTablesInSupabase = async (params: {
       }));
 
       await client.from('crr_sheets_config').insert(sheetRows as any);
+    }
+
+    if (params.touchpoints && params.touchpoints.length > 0 && rpcResult?.org_id) {
+      try {
+        const { data: orgRow } = await client
+          .from('crr_organizations')
+          .select('settings')
+          .eq('id', rpcResult.org_id)
+          .maybeSingle();
+        const nextSettings = { ...(orgRow?.settings || {}), touchpoints: params.touchpoints };
+        await client
+          .from('crr_organizations')
+          .update({ settings: nextSettings })
+          .eq('id', rpcResult.org_id);
+      } catch {
+        // Non-blocking: touchpoints persistence is best-effort
+      }
     }
 
     return {
@@ -316,6 +343,219 @@ export const triggerDirectCrrAnalysis = async (params: {
     return await res.json();
   } catch (err: any) {
     return { success: false, error: err?.message || 'Failed to reach /api/crr/sync-analyze' };
+  }
+};
+
+async function parseApiResponse<T = any>(res: Response): Promise<{ ok: boolean; status: number; data: T | null }> {
+  let data: any = null;
+  try {
+    data = await res.json();
+  } catch {
+    data = null;
+  }
+  return { ok: res.ok && (data?.success !== false), status: res.status, data };
+}
+
+export const startCrrOutreach = async (params: {
+  orgSlug: string;
+  predictionId: string;
+}): Promise<{
+  success: boolean;
+  stage?: OutreachStage;
+  outreach?: OutreachRecord;
+  error?: string;
+}> => {
+  try {
+    const res = await fetch('/api/crr/outreach/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params)
+    });
+    const { ok, status, data } = await parseApiResponse(res);
+    if (!ok) {
+      return { success: false, error: data?.error || `Failed to start outreach (${status})` };
+    }
+    return { success: true, stage: data?.stage, outreach: data?.outreach };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Failed to reach /api/crr/outreach/start' };
+  }
+};
+
+export const fetchCrrOutreach = async (params: {
+  orgSlug: string;
+  customerId: string;
+}): Promise<{
+  success: boolean;
+  rows: OutreachRecord[];
+  error?: string;
+}> => {
+  try {
+    const qs = new URLSearchParams({ orgSlug: params.orgSlug, customerId: params.customerId });
+    const res = await fetch(`/api/crr/outreach?${qs.toString()}`);
+    const { ok, status, data } = await parseApiResponse(res);
+    if (!ok) {
+      return { success: false, rows: [], error: data?.error || `Failed to load outreach (${status})` };
+    }
+    const rows = Array.isArray(data) ? data : Array.isArray(data?.rows) ? data.rows : [];
+    return { success: true, rows };
+  } catch (err: any) {
+    return { success: false, rows: [], error: err?.message || 'Failed to reach /api/crr/outreach' };
+  }
+};
+
+export const retryCrrOutreach = async (params: {
+  orgSlug: string;
+  outreachId: string;
+}): Promise<{
+  success: boolean;
+  error?: string;
+}> => {
+  try {
+    const res = await fetch('/api/crr/outreach/retry', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params)
+    });
+    const { ok, status, data } = await parseApiResponse(res);
+    if (!ok) {
+      return { success: false, error: data?.error || `Failed to retry outreach (${status})` };
+    }
+    return { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Failed to reach /api/crr/outreach/retry' };
+  }
+};
+
+export const transitionCrrPipelineStage = async (params: {
+  orgSlug: string;
+  predictionId: string;
+  fromStage: OutreachStage;
+  toStage: OutreachStage;
+}): Promise<{
+  success: boolean;
+  status?: number;
+  stage?: OutreachStage;
+  error?: string;
+}> => {
+  try {
+    const res = await fetch('/api/crr/pipeline/transition', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params)
+    });
+    const { ok, status, data } = await parseApiResponse(res);
+    if (!ok) {
+      return { success: false, status, error: data?.error || `Failed to transition stage (${status})` };
+    }
+    return { success: true, status, stage: data?.stage };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Failed to reach /api/crr/pipeline/transition' };
+  }
+};
+
+export const fetchCrrQuotations = async (params: {
+  orgSlug: string;
+}): Promise<{
+  success: boolean;
+  quotations: Quotation[];
+  error?: string;
+}> => {
+  try {
+    const qs = new URLSearchParams({ orgSlug: params.orgSlug });
+    const res = await fetch(`/api/crr/quotations?${qs.toString()}`);
+    const { ok, status, data } = await parseApiResponse(res);
+    if (!ok) {
+      return { success: false, quotations: [], error: data?.error || `Failed to load quotations (${status})` };
+    }
+    const quotations = Array.isArray(data) ? data : Array.isArray(data?.quotations) ? data.quotations : [];
+    return { success: true, quotations };
+  } catch (err: any) {
+    return { success: false, quotations: [], error: err?.message || 'Failed to reach /api/crr/quotations' };
+  }
+};
+
+export const createCrrQuotation = async (params: {
+  orgSlug: string;
+  predictionId: string;
+  unitRate: number;
+  validityDays: number;
+  channel: 'whatsapp' | 'email' | 'both';
+}): Promise<{
+  success: boolean;
+  quotation?: Quotation;
+  stage?: OutreachStage;
+  error?: string;
+}> => {
+  try {
+    const res = await fetch('/api/crr/quotations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params)
+    });
+    const { ok, status, data } = await parseApiResponse(res);
+    if (!ok) {
+      return { success: false, error: data?.error || `Failed to create quotation (${status})` };
+    }
+    const quotation: Quotation | undefined = data?.quotation || (data?.id && data?.quoteNumber ? data : undefined);
+    return { success: true, quotation, stage: data?.stage };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Failed to reach /api/crr/quotations' };
+  }
+};
+
+export const sendCrrQuotation = async (params: {
+  orgSlug: string;
+  quotationId: string;
+  channel: 'whatsapp' | 'email' | 'both';
+}): Promise<{
+  success: boolean;
+  deliveryStatus?: string;
+  error?: string;
+}> => {
+  try {
+    const res = await fetch(`/api/crr/quotations/${encodeURIComponent(params.quotationId)}/send`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ orgSlug: params.orgSlug, channel: params.channel })
+    });
+    const { ok, status, data } = await parseApiResponse(res);
+    if (!ok) {
+      return { success: false, error: data?.error || `Failed to send quotation (${status})` };
+    }
+    return { success: true, deliveryStatus: data?.deliveryStatus };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Failed to send quotation' };
+  }
+};
+
+export const acceptCrrQuotation = async (params: {
+  orgSlug: string;
+  quotationId: string;
+  acceptedBy: string;
+  poReference?: string;
+}): Promise<{
+  success: boolean;
+  quotation?: Quotation;
+  predictionStage?: OutreachStage;
+  error?: string;
+}> => {
+  try {
+    const res = await fetch(`/api/crr/quotations/${encodeURIComponent(params.quotationId)}/accept`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        orgSlug: params.orgSlug,
+        acceptedBy: params.acceptedBy,
+        ...(params.poReference ? { poReference: params.poReference } : {})
+      })
+    });
+    const { ok, status, data } = await parseApiResponse(res);
+    if (!ok) {
+      return { success: false, error: data?.error || `Failed to accept quotation (${status})` };
+    }
+    return { success: true, quotation: data?.quotation, predictionStage: data?.predictionStage };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Failed to accept quotation' };
   }
 };
 
@@ -455,10 +695,11 @@ export const fetchOrgLiveDashboardData = async (
         daysUntilReorder: daysUntil,
         reorderProbability: Number(p.confidence_score || 85),
         stage: (p.pipeline_stage as any) || 'prediction_due',
-        currentTouchpoint: p.reasoning || 'AI Reorder Prediction Ready',
-        nextScheduledTouchpoint: p.action_message || 'Send Day 0 Outreach',
+        currentTouchpoint: p.reasoning || '',
+        nextScheduledTouchpoint: p.action_message || '',
         interestCapturedNote: p.interest_notes || p.reasoning || '',
-        suggestedUnitRate: Number(p.salesperson_rate || 0) || undefined
+        suggestedUnitRate: Number(p.salesperson_rate || 0) || undefined,
+        currency: p.currency || undefined
       };
     });
 

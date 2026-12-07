@@ -1,37 +1,79 @@
-import React, { useState } from 'react';
-import { X, Send, CheckCircle2, DollarSign, Calendar, Truck, FileText, MessageSquare, PhoneCall } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { X, Send, Calendar, Truck, MessageSquare } from 'lucide-react';
 import { ReorderCycleItem } from '../types';
 
 interface RateInputModalProps {
   item: ReorderCycleItem | null;
   isOpen: boolean;
   onClose: () => void;
-  onSubmitRate: (id: string, confirmedRate: number, validityDays: number, channel: 'whatsapp' | 'email' | 'both') => void;
+  currency?: string;
+  onSubmitRate: (
+    id: string,
+    confirmedRate: number,
+    validityDays: number,
+    channel: 'whatsapp' | 'email' | 'both'
+  ) => Promise<{ success: boolean; error?: string } | void>;
+}
+
+function getCurrencyCode(raw?: string): string {
+  if (!raw) return '';
+  const match = raw.trim().match(/\b([A-Za-z]{3})\b/);
+  return match ? match[1].toUpperCase() : raw.trim();
 }
 
 export const RateInputModal: React.FC<RateInputModalProps> = ({
   item,
   isOpen,
   onClose,
+  currency,
   onSubmitRate
 }) => {
-  if (!isOpen || !item) return null;
-
-  const [unitRate, setUnitRate] = useState<number>(item.suggestedUnitRate || 780);
-  const [validityDays, setValidityDays] = useState<number>(item.quoteValidityDays || 7);
+  const [unitRate, setUnitRate] = useState<number>(item?.suggestedUnitRate || 780);
+  const [validityDays, setValidityDays] = useState<number>(item?.quoteValidityDays || 7);
   const [deliveryDays, setDeliveryDays] = useState<string>('3-5 Business Days');
   const [selectedChannel, setSelectedChannel] = useState<'whatsapp' | 'email' | 'both'>('whatsapp');
   const [paymentTerms, setPaymentTerms] = useState<string>('Net 30 days against LC / Weighbridge slip');
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
-  // Estimate total
-  const estimatedQuantity = parseFloat(item.lastOrderQuantity) || 45;
-  const subtotal = unitRate * estimatedQuantity;
-  const tax = subtotal * 0.18; // standard GST/VAT
-  const total = subtotal + tax;
+  useEffect(() => {
+    if (item) {
+      setUnitRate(item.suggestedUnitRate || 780);
+      setValidityDays(item.quoteValidityDays || 7);
+      setSubmitError(null);
+    }
+  }, [item]);
 
-  const handleConfirm = () => {
-    onSubmitRate(item.id, unitRate, validityDays, selectedChannel);
-    onClose();
+  if (!isOpen || !item) return null;
+
+  const displayCurrency = getCurrencyCode(item.currency || currency);
+  const quantityUnit = item.quantityUnit || 'units';
+  const parsedLastQty = parseFloat(item.lastOrderQuantity);
+  const resolvedQuantity =
+    item.predictedOrderQuantity && item.predictedOrderQuantity > 0
+      ? item.predictedOrderQuantity
+      : Number.isFinite(parsedLastQty) && parsedLastQty > 0
+      ? parsedLastQty
+      : null;
+
+  const subtotal = resolvedQuantity !== null ? unitRate * resolvedQuantity : null;
+
+  const handleConfirm = async () => {
+    if (resolvedQuantity === null || isSubmitting) return;
+    setIsSubmitting(true);
+    setSubmitError(null);
+    try {
+      const res = await onSubmitRate(item.id, unitRate, validityDays, selectedChannel);
+      if (res && !res.success) {
+        setSubmitError(res.error || 'Failed to issue quotation.');
+        return;
+      }
+      onClose();
+    } catch (err: any) {
+      setSubmitError(err?.message || 'Failed to issue quotation.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -81,19 +123,21 @@ export const RateInputModal: React.FC<RateInputModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-slate-300 font-semibold mb-1">
-                Confirmed Spot Unit Rate ($/MT or per unit) *
+                Confirmed Spot Unit Rate ({displayCurrency ? `${displayCurrency} / ` : 'per '}{quantityUnit}) *
               </label>
               <div className="relative">
-                <span className="absolute left-3 top-2.5 text-slate-400 font-bold">$</span>
+                {displayCurrency && (
+                  <span className="absolute left-3 top-2.5 text-slate-400 font-bold text-xs">{displayCurrency}</span>
+                )}
                 <input
                   type="number"
                   value={unitRate}
                   onChange={(e) => setUnitRate(Number(e.target.value))}
-                  className="w-full pl-8 pr-3 py-2 rounded-xl liquid-glass-input font-bold text-white text-sm"
+                  className={`w-full ${displayCurrency ? 'pl-12' : 'pl-3'} pr-3 py-2 rounded-xl liquid-glass-input font-bold text-white text-sm`}
                 />
               </div>
               <span className="text-[10px] text-slate-400 mt-1 block">
-                Suggested base benchmark: ${item.suggestedUnitRate || 760}
+                Suggested base benchmark: {displayCurrency ? `${displayCurrency} ` : ''}{item.suggestedUnitRate || 760}
               </span>
             </div>
 
@@ -180,21 +224,33 @@ export const RateInputModal: React.FC<RateInputModalProps> = ({
           <div className="p-3.5 rounded-xl liquid-glass-card border border-white/15 bg-white/[0.02] space-y-1.5">
             <div className="flex justify-between text-slate-400">
               <span>Estimated Order Quantity:</span>
-              <span className="text-white font-medium">{estimatedQuantity} MT</span>
+              <span className="text-white font-medium">
+                {resolvedQuantity !== null ? `${resolvedQuantity} ${quantityUnit}` : 'Unavailable'}
+              </span>
             </div>
-            <div className="flex justify-between text-slate-400">
-              <span>Subtotal ({estimatedQuantity} MT × ${unitRate}):</span>
-              <span className="text-white font-medium">${subtotal.toLocaleString()}</span>
-            </div>
-            <div className="flex justify-between text-slate-400">
-              <span>Applicable Tax / GST (18%):</span>
-              <span className="text-white font-medium">${tax.toLocaleString()}</span>
-            </div>
-            <div className="pt-2 border-t border-white/10 flex justify-between text-sm font-bold text-white">
-              <span>Total Quotation Amount:</span>
-              <span className="text-emerald-400">${total.toLocaleString()} USD</span>
-            </div>
+            {resolvedQuantity === null ? (
+              <p className="text-[11px] text-rose-400 pt-1">
+                Order quantity unavailable. Run prediction or enter a quantity.
+              </p>
+            ) : (
+              <>
+                <div className="flex justify-between text-slate-400">
+                  <span>Subtotal ({resolvedQuantity} {quantityUnit} × {displayCurrency ? `${displayCurrency} ` : ''}{unitRate}):</span>
+                  <span className="text-white font-medium">
+                    {displayCurrency ? `${displayCurrency} ` : ''}{subtotal?.toLocaleString()}
+                  </span>
+                </div>
+                <div className="flex justify-between text-slate-400">
+                  <span>Tax:</span>
+                  <span className="text-slate-300 font-medium">Calculated by server</span>
+                </div>
+              </>
+            )}
           </div>
+
+          {submitError && (
+            <p className="text-xs text-rose-400 font-medium">{submitError}</p>
+          )}
 
         </div>
 
@@ -205,10 +261,11 @@ export const RateInputModal: React.FC<RateInputModalProps> = ({
           </button>
           <button
             onClick={handleConfirm}
-            className="flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-bold bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 hover:brightness-110 transition-all shadow-glass"
+            disabled={resolvedQuantity === null || isSubmitting}
+            className="flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-bold bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 hover:brightness-110 transition-all shadow-glass disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Send className="w-3.5 h-3.5" />
-            <span>Generate & Deliver Quotation</span>
+            <span>{isSubmitting ? 'Issuing Quote...' : 'Generate & Deliver Quotation'}</span>
           </button>
         </div>
 

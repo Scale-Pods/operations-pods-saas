@@ -1,17 +1,83 @@
 import React, { useState } from 'react';
-import { FileText, Send, CheckCircle2, Clock, Download, MessageSquare, Mail, Eye, Sparkles } from 'lucide-react';
+import { FileText, Send, MessageSquare, Mail, Eye } from 'lucide-react';
 import { Quotation } from '../types';
 
 interface QuotationManagerProps {
   quotations: Quotation[];
-  onUpdateStatus: (id: string, status: Quotation['status']) => void;
+  onAcceptQuote: (
+    id: string,
+    poReference?: string
+  ) => Promise<{ success: boolean; error?: string }>;
+  onSendQuote: (
+    id: string,
+    channel: 'whatsapp' | 'email' | 'both'
+  ) => Promise<{ success: boolean; deliveryStatus?: string; error?: string }>;
+}
+
+function formatMoney(amount: number, currency?: string): string {
+  const code = currency?.trim();
+  return code ? `${code} ${amount.toLocaleString()}` : amount.toLocaleString();
 }
 
 export const QuotationManager: React.FC<QuotationManagerProps> = ({
   quotations,
-  onUpdateStatus
+  onAcceptQuote,
+  onSendQuote
 }) => {
   const [selectedQuote, setSelectedQuote] = useState<Quotation | null>(null);
+  const [acceptingId, setAcceptingId] = useState<string | null>(null);
+  const [poReference, setPoReference] = useState<string>('');
+  const [acceptLoading, setAcceptLoading] = useState<boolean>(false);
+  const [acceptError, setAcceptError] = useState<string | null>(null);
+  const [sendStates, setSendStates] = useState<
+    Record<string, { status: 'idle' | 'sending' | 'sent' | 'failed'; deliveryStatus?: string; error?: string }>
+  >({});
+
+  const activeQuote = selectedQuote
+    ? quotations.find(q => q.id === selectedQuote.id) || selectedQuote
+    : null;
+
+  const handleConfirmAccept = async (quoteId: string) => {
+    if (acceptLoading) return;
+    setAcceptLoading(true);
+    setAcceptError(null);
+    try {
+      const res = await onAcceptQuote(quoteId, poReference.trim() || undefined);
+      if (!res.success) {
+        setAcceptError(res.error || 'Failed to accept quotation.');
+        return;
+      }
+      setAcceptingId(null);
+      setPoReference('');
+    } catch (err: any) {
+      setAcceptError(err?.message || 'Failed to accept quotation.');
+    } finally {
+      setAcceptLoading(false);
+    }
+  };
+
+  const handleResend = async (quote: Quotation) => {
+    setSendStates(prev => ({ ...prev, [quote.id]: { status: 'sending' } }));
+    try {
+      const res = await onSendQuote(quote.id, 'whatsapp');
+      if (!res.success) {
+        setSendStates(prev => ({
+          ...prev,
+          [quote.id]: { status: 'failed', error: res.error || 'Failed to send quotation.' }
+        }));
+        return;
+      }
+      setSendStates(prev => ({
+        ...prev,
+        [quote.id]: { status: 'sent', deliveryStatus: res.deliveryStatus }
+      }));
+    } catch (err: any) {
+      setSendStates(prev => ({
+        ...prev,
+        [quote.id]: { status: 'failed', error: err?.message || 'Failed to send quotation.' }
+      }));
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -45,6 +111,8 @@ export const QuotationManager: React.FC<QuotationManagerProps> = ({
                     ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
                     : quote.status === 'delivered'
                     ? 'bg-purple-500/15 text-purple-300 border-purple-500/30'
+                    : quote.status === 'expired'
+                    ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
                     : 'bg-white/10 text-slate-300 border-white/20'
                 }`}>
                   {quote.status}
@@ -61,59 +129,100 @@ export const QuotationManager: React.FC<QuotationManagerProps> = ({
                 {quote.items.map((item, idx) => (
                   <div key={idx} className="flex justify-between text-xs text-slate-300">
                     <span className="truncate max-w-[200px]">{item.description}</span>
-                    <span className="font-semibold">{item.quantity} {item.unit} @ ${item.rate}</span>
+                    <span className="font-semibold">{item.quantity} {item.unit} @ {formatMoney(item.rate, quote.currency)}</span>
                   </div>
                 ))}
               </div>
 
               <div className="flex items-center justify-between text-xs pt-1">
                 <span className="text-slate-400">Total with Taxes:</span>
-                <span className="font-black text-sm text-emerald-400">${quote.total.toLocaleString()} USD</span>
+                <span className="font-black text-sm text-emerald-400">{formatMoney(quote.total, quote.currency)}</span>
               </div>
             </div>
 
             {/* Footer controls */}
-            <div className="pt-3 border-t border-white/10 flex items-center justify-between text-xs">
-              <div className="flex items-center gap-1.5 text-slate-400 text-[11px]">
-                {quote.channelDelivered === 'whatsapp' || quote.channelDelivered === 'both' ? (
-                  <MessageSquare className="w-3.5 h-3.5 text-emerald-400" />
-                ) : null}
-                {quote.channelDelivered === 'email' || quote.channelDelivered === 'both' ? (
-                  <Mail className="w-3.5 h-3.5 text-cyan-400" />
-                ) : null}
-                <span>Valid until {quote.validUntil}</span>
+            <div className="pt-3 border-t border-white/10 space-y-2 text-xs">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5 text-slate-400 text-[11px]">
+                  {quote.channelDelivered === 'whatsapp' || quote.channelDelivered === 'both' ? (
+                    <MessageSquare className="w-3.5 h-3.5 text-emerald-400" />
+                  ) : null}
+                  {quote.channelDelivered === 'email' || quote.channelDelivered === 'both' ? (
+                    <Mail className="w-3.5 h-3.5 text-cyan-400" />
+                  ) : null}
+                  <span>Valid until {quote.validUntil}</span>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => setSelectedQuote(quote)}
+                    className="px-2.5 py-1 rounded-lg text-xs font-medium liquid-glass-interactive text-slate-300 flex items-center gap-1"
+                  >
+                    <Eye className="w-3 h-3 text-cyan-400" />
+                    <span>View</span>
+                  </button>
+                  {quote.status === 'delivered' && (
+                    <button
+                      onClick={() => {
+                        setAcceptingId(quote.id);
+                        setPoReference('');
+                        setAcceptError(null);
+                      }}
+                      className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/30"
+                    >
+                      Mark Accepted
+                    </button>
+                  )}
+                </div>
               </div>
 
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => setSelectedQuote(quote)}
-                  className="px-2.5 py-1 rounded-lg text-xs font-medium liquid-glass-interactive text-slate-300 flex items-center gap-1"
-                >
-                  <Eye className="w-3 h-3 text-cyan-400" />
-                  <span>View</span>
-                </button>
-                {quote.status === 'delivered' && (
-                  <button
-                    onClick={() => onUpdateStatus(quote.id, 'accepted')}
-                    className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/30"
-                  >
-                    Mark Accepted
-                  </button>
-                )}
-              </div>
+              {acceptingId === quote.id && quote.status === 'delivered' && (
+                <div className="p-2.5 rounded-xl bg-black/30 border border-emerald-500/30 space-y-2">
+                  <input
+                    type="text"
+                    value={poReference}
+                    onChange={(e) => setPoReference(e.target.value)}
+                    placeholder="PO Reference (optional)"
+                    className="w-full px-2.5 py-1.5 rounded-lg liquid-glass-input text-xs"
+                  />
+                  {acceptError && (
+                    <p className="text-[11px] text-rose-400">{acceptError}</p>
+                  )}
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAcceptingId(null);
+                        setAcceptError(null);
+                      }}
+                      className="px-2.5 py-1 rounded-lg text-[11px] text-slate-300 hover:text-white bg-white/5"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleConfirmAccept(quote.id)}
+                      disabled={acceptLoading}
+                      className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-emerald-500 text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+                    >
+                      {acceptLoading ? 'Confirming...' : 'Confirm'}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         ))}
       </div>
 
       {/* Quote Preview Modal */}
-      {selectedQuote && (
+      {activeQuote && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
           <div className="w-full max-w-xl liquid-glass rounded-2xl border border-white/20 p-6 space-y-4 shadow-glass-lg text-slate-200 text-xs">
             <div className="flex justify-between items-center border-b border-white/10 pb-3">
               <div>
-                <span className="text-cyan-400 font-mono font-bold text-sm">{selectedQuote.quoteNumber}</span>
-                <h3 className="text-base font-bold text-white">{selectedQuote.customerName}</h3>
+                <span className="text-cyan-400 font-mono font-bold text-sm">{activeQuote.quoteNumber}</span>
+                <h3 className="text-base font-bold text-white">{activeQuote.customerName}</h3>
               </div>
               <button onClick={() => setSelectedQuote(null)} className="text-slate-400 hover:text-white text-sm font-bold">
                 ✕
@@ -121,8 +230,22 @@ export const QuotationManager: React.FC<QuotationManagerProps> = ({
             </div>
 
             <div className="space-y-2">
-              <p>Prepared by: <strong>{selectedQuote.salesRep}</strong> on {selectedQuote.createdAt}</p>
-              <p>Valid through: <strong>{selectedQuote.validUntil}</strong></p>
+              <p>Prepared by: <strong>{activeQuote.salesRep}</strong> on {activeQuote.createdAt}</p>
+              <p>Valid through: <strong>{activeQuote.validUntil}</strong></p>
+              {(activeQuote.acceptedAt || activeQuote.acceptedBy) && (
+                <p className="text-emerald-300">
+                  Accepted{activeQuote.acceptedBy ? ` by ${activeQuote.acceptedBy}` : ''}{activeQuote.acceptedAt ? ` on ${activeQuote.acceptedAt}` : ''}
+                  {activeQuote.poReference ? ` (PO: ${activeQuote.poReference})` : ''}
+                </p>
+              )}
+              {(sendStates[activeQuote.id]?.deliveryStatus || activeQuote.deliveryStatus) && (
+                <p className="text-cyan-300">
+                  Delivery Status: <strong>{sendStates[activeQuote.id]?.deliveryStatus || activeQuote.deliveryStatus}</strong>
+                </p>
+              )}
+              {sendStates[activeQuote.id]?.error && (
+                <p className="text-rose-400">{sendStates[activeQuote.id]?.error}</p>
+              )}
             </div>
 
             <div className="border border-white/10 rounded-xl overflow-hidden">
@@ -136,12 +259,12 @@ export const QuotationManager: React.FC<QuotationManagerProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/5">
-                  {selectedQuote.items.map((item, idx) => (
+                  {activeQuote.items.map((item, idx) => (
                     <tr key={idx}>
                       <td className="p-2">{item.description}</td>
                       <td className="p-2 text-right">{item.quantity} {item.unit}</td>
-                      <td className="p-2 text-right">${item.rate}</td>
-                      <td className="p-2 text-right">${item.amount.toLocaleString()}</td>
+                      <td className="p-2 text-right">{formatMoney(item.rate, activeQuote.currency)}</td>
+                      <td className="p-2 text-right">{formatMoney(item.amount, activeQuote.currency)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -149,9 +272,9 @@ export const QuotationManager: React.FC<QuotationManagerProps> = ({
             </div>
 
             <div className="space-y-1 text-right text-xs pt-1">
-              <div>Subtotal: <strong>${selectedQuote.subtotal.toLocaleString()}</strong></div>
-              <div>Estimated Tax (GST 18%): <strong>${selectedQuote.tax.toLocaleString()}</strong></div>
-              <div className="text-sm font-bold text-emerald-400">Total: ${selectedQuote.total.toLocaleString()} USD</div>
+              <div>Subtotal: <strong>{formatMoney(activeQuote.subtotal, activeQuote.currency)}</strong></div>
+              <div>Tax: <strong>{formatMoney(activeQuote.tax, activeQuote.currency)}</strong></div>
+              <div className="text-sm font-bold text-emerald-400">Total: {formatMoney(activeQuote.total, activeQuote.currency)}</div>
             </div>
 
             <div className="pt-3 border-t border-white/10 flex justify-end gap-2">
@@ -161,15 +284,24 @@ export const QuotationManager: React.FC<QuotationManagerProps> = ({
               >
                 Close
               </button>
-              <button
-                onClick={() => {
-                  alert(`Delivering Quote ${selectedQuote.quoteNumber} to WhatsApp contact!`);
-                }}
-                className="px-4 py-2 rounded-xl glass-btn-primary flex items-center gap-1.5"
-              >
-                <Send className="w-3.5 h-3.5" />
-                <span>Resend via WhatsApp</span>
-              </button>
+              {activeQuote.status !== 'expired' && (
+                <button
+                  onClick={() => handleResend(activeQuote)}
+                  disabled={sendStates[activeQuote.id]?.status === 'sending'}
+                  className="px-4 py-2 rounded-xl glass-btn-primary flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>
+                    {sendStates[activeQuote.id]?.status === 'sending'
+                      ? 'Sending...'
+                      : sendStates[activeQuote.id]?.status === 'sent'
+                      ? 'Sent'
+                      : sendStates[activeQuote.id]?.status === 'failed'
+                      ? 'Send Failed (Retry)'
+                      : 'Resend via WhatsApp'}
+                  </span>
+                </button>
+              )}
             </div>
           </div>
         </div>

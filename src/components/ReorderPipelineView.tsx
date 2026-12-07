@@ -1,27 +1,69 @@
 import React, { useState } from 'react';
-import { 
-  Sparkles, 
-  Search, 
-  Filter, 
-  ArrowUpRight, 
-  Clock, 
-  MessageSquare, 
-  PhoneCall, 
-  FileText, 
-  CheckCircle2, 
+import {
+  Sparkles,
+  Search,
+  Filter,
+  Clock,
+  MessageSquare,
+  PhoneCall,
+  FileText,
+  CheckCircle2,
   AlertCircle,
-  TrendingUp,
-  UserCheck
+  RefreshCw,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
-import { ReorderCycleItem, OutreachStage } from '../types';
+import { ReorderCycleItem, OutreachStage, OutreachRecord } from '../types';
 
 interface ReorderPipelineViewProps {
   items: ReorderCycleItem[];
+  outreachByCustomer?: Record<string, OutreachRecord[]>;
+  orgCurrency?: string;
   onOpenRateModal: (item: ReorderCycleItem) => void;
-  onSimulateOutreach: (id: string) => void;
-  onAdvanceStage: (id: string, nextStage: OutreachStage) => void;
+  onSimulateOutreach: (id: string) => Promise<{ success: boolean; error?: string } | void>;
+  onAdvanceStage: (id: string, nextStage: OutreachStage) => Promise<{ success: boolean; error?: string } | void>;
+  onRetryOutreach?: (outreachId: string, customerId: string) => Promise<{ success: boolean; error?: string } | void>;
+  onRefreshPipeline?: () => Promise<void> | void;
   onRunPrediction: (customerId?: string) => Promise<void>;
   isPredicting: boolean;
+}
+
+function getCurrencyCode(raw?: string): string {
+  if (!raw) return '';
+  const match = raw.trim().match(/\b([A-Za-z]{3})\b/);
+  return match ? match[1].toUpperCase() : raw.trim();
+}
+
+function getOutreachBadgeClass(status: string): string {
+  switch (status) {
+    case 'failed':
+      return 'bg-rose-500/15 text-rose-300 border-rose-500/30';
+    case 'replied':
+      return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
+    case 'read':
+      return 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30';
+    case 'delivered':
+      return 'bg-purple-500/15 text-purple-300 border-purple-500/30';
+    case 'sent':
+      return 'bg-amber-500/15 text-amber-300 border-amber-500/30';
+    default:
+      return 'bg-white/10 text-slate-300 border-white/20';
+  }
+}
+
+function formatTouchpointTime(ts?: string | null): string {
+  if (!ts) return '';
+  const d = new Date(ts);
+  return isNaN(d.getTime()) ? ts : d.toLocaleString();
+}
+
+function sortOutreachNewestFirst(rows: OutreachRecord[]): OutreachRecord[] {
+  return [...rows].sort((a, b) => {
+    const ta = new Date(a.responded_at || a.contacted_at || 0).getTime();
+    const tb = new Date(b.responded_at || b.contacted_at || 0).getTime();
+    if (tb !== ta) return tb - ta;
+    return (b.touchpoint_number || 0) - (a.touchpoint_number || 0);
+  });
 }
 
 const STAGES: { key: OutreachStage; title: string; countColor: string; bgBadge: string }[] = [
@@ -34,14 +76,71 @@ const STAGES: { key: OutreachStage; title: string; countColor: string; bgBadge: 
 
 export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
   items,
+  outreachByCustomer = {},
+  orgCurrency,
   onOpenRateModal,
   onSimulateOutreach,
   onAdvanceStage,
+  onRetryOutreach,
+  onRefreshPipeline,
   onRunPrediction,
   isPredicting
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [salesRepFilter, setSalesRepFilter] = useState('all');
+  const [startingIds, setStartingIds] = useState<Record<string, boolean>>({});
+  const [transitioningIds, setTransitioningIds] = useState<Record<string, boolean>>({});
+  const [retryingIds, setRetryingIds] = useState<Record<string, boolean>>({});
+  const [actionErrors, setActionErrors] = useState<Record<string, string>>({});
+  const [expandedTimelineIds, setExpandedTimelineIds] = useState<Record<string, boolean>>({});
+
+  const handleStartDay0 = async (id: string) => {
+    if (startingIds[id]) return;
+    setStartingIds(prev => ({ ...prev, [id]: true }));
+    setActionErrors(prev => ({ ...prev, [id]: '' }));
+    try {
+      const res = await onSimulateOutreach(id);
+      if (res && !res.success) {
+        setActionErrors(prev => ({ ...prev, [id]: res.error || 'Failed to start outreach.' }));
+      }
+    } catch (err: any) {
+      setActionErrors(prev => ({ ...prev, [id]: err?.message || 'Failed to start outreach.' }));
+    } finally {
+      setStartingIds(prev => ({ ...prev, [id]: false }));
+    }
+  };
+
+  const handleTransition = async (id: string, nextStage: OutreachStage) => {
+    if (transitioningIds[id]) return;
+    setTransitioningIds(prev => ({ ...prev, [id]: true }));
+    setActionErrors(prev => ({ ...prev, [id]: '' }));
+    try {
+      const res = await onAdvanceStage(id, nextStage);
+      if (res && !res.success) {
+        setActionErrors(prev => ({ ...prev, [id]: res.error || 'Failed to update stage.' }));
+      }
+    } catch (err: any) {
+      setActionErrors(prev => ({ ...prev, [id]: err?.message || 'Failed to update stage.' }));
+    } finally {
+      setTransitioningIds(prev => ({ ...prev, [id]: false }));
+    }
+  };
+
+  const handleRetry = async (outreachId: string, customerId: string, cardId: string) => {
+    if (!onRetryOutreach || retryingIds[outreachId]) return;
+    setRetryingIds(prev => ({ ...prev, [outreachId]: true }));
+    setActionErrors(prev => ({ ...prev, [cardId]: '' }));
+    try {
+      const res = await onRetryOutreach(outreachId, customerId);
+      if (res && !res.success) {
+        setActionErrors(prev => ({ ...prev, [cardId]: res.error || 'Retry failed.' }));
+      }
+    } catch (err: any) {
+      setActionErrors(prev => ({ ...prev, [cardId]: err?.message || 'Retry failed.' }));
+    } finally {
+      setRetryingIds(prev => ({ ...prev, [outreachId]: false }));
+    }
+  };
 
   const filteredItems = items.filter(item => {
     const matchesSearch = 
@@ -126,13 +225,19 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
                     <span className="text-slate-400">Rep: {item.salesRep}</span>
                   </div>
                 </div>
-                <button
-                  onClick={() => onSimulateOutreach(item.id)}
-                  className="shrink-0 px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 hover:bg-cyan-500/30 transition-all flex items-center justify-center gap-1"
-                >
-                  <PhoneCall className="w-3 h-3" />
-                  <span>Trigger Day 0 Sequence</span>
-                </button>
+                <div className="flex flex-col items-end gap-1 shrink-0">
+                  <button
+                    onClick={() => handleStartDay0(item.id)}
+                    disabled={Boolean(startingIds[item.id])}
+                    className="px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 hover:bg-cyan-500/30 transition-all flex items-center justify-center gap-1 disabled:opacity-50"
+                  >
+                    <PhoneCall className={`w-3 h-3 ${startingIds[item.id] ? 'animate-spin' : ''}`} />
+                    <span>{startingIds[item.id] ? 'Starting...' : 'Trigger Day 0 Sequence'}</span>
+                  </button>
+                  {actionErrors[item.id] && (
+                    <span className="text-[10px] text-rose-400">{actionErrors[item.id]}</span>
+                  )}
+                </div>
               </div>
             ))}
           </div>
@@ -204,7 +309,12 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
                         )}
                         <div className="flex justify-between text-[10px] text-slate-400">
                           <span>Last: {item.lastOrderQuantity}</span>
-                          <span>${item.lastOrderValue.toLocaleString()}</span>
+                          <span>
+                            {(() => {
+                              const curr = getCurrencyCode(item.currency || orgCurrency);
+                              return `${curr ? `${curr} ` : ''}${item.lastOrderValue.toLocaleString()}`;
+                            })()}
+                          </span>
                         </div>
                       </div>
 
@@ -213,6 +323,86 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
                           &ldquo;{item.aiReasoning}&rdquo;
                         </p>
                       )}
+
+                      {/* Latest Outreach Touchpoint & Per-Customer Timeline */}
+                      {(() => {
+                        const rows = sortOutreachNewestFirst(outreachByCustomer[item.customerId] || []);
+                        const latest = rows[0];
+                        if (!latest) return null;
+                        const ts = formatTouchpointTime(latest.responded_at || latest.contacted_at);
+                        const isExpanded = Boolean(expandedTimelineIds[item.id]);
+                        return (
+                          <div className="p-2 rounded-lg bg-black/25 border border-white/10 space-y-1.5 text-[10px]">
+                            <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                              <div className="flex items-center gap-1.5">
+                                <span className="px-1.5 py-0.5 rounded bg-white/10 text-slate-200 uppercase font-semibold">
+                                  {latest.channel}
+                                </span>
+                                <span className={`px-1.5 py-0.5 rounded-full border font-semibold uppercase ${getOutreachBadgeClass(latest.outreach_status)}`}>
+                                  {latest.outreach_status}
+                                </span>
+                              </div>
+                              {ts && <span className="text-slate-400">{ts}</span>}
+                            </div>
+                            <p className="text-slate-300 leading-snug line-clamp-2">
+                              {latest.response_message || latest.message_content}
+                            </p>
+                            <div className="flex items-center justify-between gap-2">
+                              {latest.outreach_status === 'failed' && onRetryOutreach ? (
+                                <button
+                                  onClick={() => handleRetry(latest.id, item.customerId, item.id)}
+                                  disabled={Boolean(retryingIds[latest.id])}
+                                  className="px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 hover:bg-rose-500/30 font-semibold disabled:opacity-50"
+                                >
+                                  {retryingIds[latest.id] ? 'Retrying...' : 'Retry'}
+                                </button>
+                              ) : <span />}
+                              <button
+                                type="button"
+                                onClick={() => setExpandedTimelineIds(prev => ({ ...prev, [item.id]: !isExpanded }))}
+                                className="text-cyan-300 hover:text-cyan-200 flex items-center gap-0.5 font-medium"
+                              >
+                                <span>Timeline ({rows.length})</span>
+                                {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                              </button>
+                            </div>
+                            {isExpanded && (
+                              <div className="pt-1.5 border-t border-white/10 space-y-1.5 max-h-40 overflow-y-auto">
+                                {rows.map(r => {
+                                  const rTs = formatTouchpointTime(r.responded_at || r.contacted_at);
+                                  return (
+                                    <div key={r.id} className="p-1.5 rounded bg-white/[0.03] border border-white/5 space-y-0.5">
+                                      <div className="flex items-center justify-between gap-1 flex-wrap">
+                                        <div className="flex items-center gap-1">
+                                          <span className="text-slate-400">#{r.touchpoint_number}</span>
+                                          <span className="uppercase text-slate-200 font-semibold">{r.channel}</span>
+                                          <span className={`px-1 py-0.2 rounded-full border text-[9px] uppercase font-semibold ${getOutreachBadgeClass(r.outreach_status)}`}>
+                                            {r.outreach_status}
+                                          </span>
+                                        </div>
+                                        {rTs && <span className="text-[9px] text-slate-500">{rTs}</span>}
+                                      </div>
+                                      <p className="text-slate-300 leading-snug">{r.message_content}</p>
+                                      {r.response_message && (
+                                        <p className="text-emerald-300 leading-snug">Reply: {r.response_message}</p>
+                                      )}
+                                      {r.outreach_status === 'failed' && onRetryOutreach && (
+                                        <button
+                                          onClick={() => handleRetry(r.id, item.customerId, item.id)}
+                                          disabled={Boolean(retryingIds[r.id])}
+                                          className="mt-0.5 px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 hover:bg-rose-500/30 font-semibold disabled:opacity-50"
+                                        >
+                                          {retryingIds[r.id] ? 'Retrying...' : 'Retry'}
+                                        </button>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
 
                       {/* Cadence Timing */}
                       <div className="flex items-center justify-between text-[10px] text-slate-400 pt-0.5">
@@ -232,26 +422,31 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
                         
                         {item.stage === 'prediction_due' && (
                           <button
-                            onClick={() => onSimulateOutreach(item.id)}
-                            className="w-full py-1.5 rounded-lg text-[11px] font-semibold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 hover:bg-cyan-500/30 transition-all flex items-center justify-center gap-1"
+                            onClick={() => handleStartDay0(item.id)}
+                            disabled={Boolean(startingIds[item.id])}
+                            className="w-full py-1.5 rounded-lg text-[11px] font-semibold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 hover:bg-cyan-500/30 transition-all flex items-center justify-center gap-1 disabled:opacity-50"
                           >
-                            <PhoneCall className="w-3 h-3" />
-                            <span>Trigger Day 0 Sequence</span>
+                            <PhoneCall className={`w-3 h-3 ${startingIds[item.id] ? 'animate-spin' : ''}`} />
+                            <span>{startingIds[item.id] ? 'Starting...' : 'Trigger Day 0 Sequence'}</span>
                           </button>
                         )}
 
                         {item.stage === 'day0_outreach' && (
-                          <div className="space-y-1">
+                          <div className="flex items-center justify-between gap-2">
                             <span className="text-[10px] text-slate-400 flex items-center gap-1">
                               <MessageSquare className="w-3 h-3 text-cyan-400" />
-                              Touchpoint running
+                              Awaiting customer reply
                             </span>
-                            <button
-                              onClick={() => onAdvanceStage(item.id, 'interest_captured')}
-                              className="w-full py-1.5 rounded-lg text-[11px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/40 hover:bg-amber-500/30 transition-all flex items-center justify-center gap-1"
-                            >
-                              <span>Simulate Interest Response</span>
-                            </button>
+                            {onRefreshPipeline && (
+                              <button
+                                type="button"
+                                onClick={() => onRefreshPipeline()}
+                                className="px-2 py-1 rounded-lg text-[10px] font-semibold bg-white/5 text-slate-300 border border-white/10 hover:bg-white/10 flex items-center gap-1"
+                              >
+                                <RefreshCw className="w-2.5 h-2.5" />
+                                <span>Refresh</span>
+                              </button>
+                            )}
                           </div>
                         )}
 
@@ -268,15 +463,22 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
                         {item.stage === 'quote_sent' && (
                           <div className="space-y-1.5">
                             <div className="text-[10px] text-purple-300 flex justify-between">
-                              <span>Quote Active (${item.quoteAmount?.toLocaleString()})</span>
+                              <span>
+                                Quote Active ({(() => {
+                                  const curr = getCurrencyCode(item.currency || orgCurrency);
+                                  const amt = item.quoteAmount !== undefined ? item.quoteAmount.toLocaleString() : '-';
+                                  return curr ? `${curr} ${amt}` : amt;
+                                })()})
+                              </span>
                               <span>{item.quoteValidityDays || 5}d left</span>
                             </div>
                             <button
-                              onClick={() => onAdvanceStage(item.id, 'order_confirmed')}
-                              className="w-full py-1.5 rounded-lg text-[11px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/30 transition-all flex items-center justify-center gap-1"
+                              onClick={() => handleTransition(item.id, 'order_confirmed')}
+                              disabled={Boolean(transitioningIds[item.id])}
+                              className="w-full py-1.5 rounded-lg text-[11px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/30 transition-all flex items-center justify-center gap-1 disabled:opacity-50"
                             >
                               <CheckCircle2 className="w-3 h-3" />
-                              <span>Mark Confirmed PO</span>
+                              <span>{transitioningIds[item.id] ? 'Confirming...' : 'Mark Confirmed PO'}</span>
                             </button>
                           </div>
                         )}
@@ -286,6 +488,10 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
                             <CheckCircle2 className="w-3 h-3" />
                             <span>Logged to P5 Stock Ledger</span>
                           </div>
+                        )}
+
+                        {actionErrors[item.id] && (
+                          <p className="text-[10px] text-rose-400 leading-snug">{actionErrors[item.id]}</p>
                         )}
 
                       </div>
