@@ -24,6 +24,8 @@ interface OnboardingModalProps {
   initialSheets: SheetConfig[];
 }
 
+const SALES_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[A-Za-z]{2,}$/;
+
 const DEFAULT_TOUCHPOINTS = [
   {
     day: 'Day 0',
@@ -68,6 +70,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   const [predictionWindowDays, setPredictionWindowDays] = useState(7);
   const [primarySalesContact, setPrimarySalesContact] = useState('');
   const [salesEmail, setSalesEmail] = useState('');
+  const [salesEmailTouched, setSalesEmailTouched] = useState(false);
   const [channels, setChannels] = useState({
     email: true,
     whatsapp: true,
@@ -76,6 +79,9 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
 
   const effectiveOrgSlug = sanitizeOrgSlug(customSlug || orgName || 'my_company');
   const previewTables = getOrgTableNames(effectiveOrgSlug);
+  const trimmedSalesEmail = salesEmail.trim();
+  const isSalesEmailValid = SALES_EMAIL_REGEX.test(trimmedSalesEmail);
+  const showSalesEmailError = (salesEmailTouched || salesEmail.length > 0) && !isSalesEmailValid;
 
   // Step 2: Multiple uploaded files & optional Google Sheet URLs
   const [uploadedSources, setUploadedSources] = useState<SheetConfig[]>(initialSheets || []);
@@ -141,6 +147,11 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   };
 
   const handleFinish = async () => {
+    if (!isSalesEmailValid) {
+      setSalesEmailTouched(true);
+      setCurrentStep(1);
+      return;
+    }
     setIsLaunching(true);
     try {
       try {
@@ -218,7 +229,13 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           ].map((item) => (
             <div
               key={item.step}
-              onClick={() => setCurrentStep(item.step)}
+              onClick={() => {
+                if (item.step > 1 && !isSalesEmailValid) {
+                  setSalesEmailTouched(true);
+                  return;
+                }
+                setCurrentStep(item.step);
+              }}
               className={`cursor-pointer pb-1 text-center font-medium border-b-2 transition-all flex items-center justify-center gap-1.5 ${
                 currentStep === item.step
                   ? 'border-cyan-400 text-cyan-300 font-bold'
@@ -338,9 +355,19 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                     type="email"
                     value={salesEmail}
                     onChange={(e) => setSalesEmail(e.target.value)}
+                    onBlur={() => setSalesEmailTouched(true)}
                     placeholder="sales@yourcompany.com"
-                    className="w-full px-3.5 py-2.5 rounded-xl liquid-glass-input text-xs"
+                    className={`w-full px-3.5 py-2.5 rounded-xl liquid-glass-input text-xs ${
+                      showSalesEmailError ? 'border border-rose-500/70 focus:border-rose-400' : ''
+                    }`}
                   />
+                  {showSalesEmailError && (
+                    <p className="mt-1 text-[11px] text-rose-400">
+                      {!trimmedSalesEmail
+                        ? 'Please enter a notification email with a valid domain (e.g. name@company.com).'
+                        : 'Enter a valid email address with a domain extension (e.g. name@company.com).'}
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -626,7 +653,13 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
             {currentStep < 3 ? (
               <button
                 type="button"
-                onClick={() => setCurrentStep(currentStep + 1)}
+                onClick={() => {
+                  if (currentStep === 1 && !isSalesEmailValid) {
+                    setSalesEmailTouched(true);
+                    return;
+                  }
+                  setCurrentStep(currentStep + 1);
+                }}
                 className="flex items-center gap-1.5 px-5 py-2 rounded-xl text-xs font-semibold glass-btn-primary"
               >
                 <span>Continue</span>
@@ -635,7 +668,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
             ) : (
               <button
                 type="button"
-                disabled={isLaunching}
+                disabled={isLaunching || !isSalesEmailValid}
                 onClick={handleFinish}
                 className="flex items-center gap-2 px-6 py-2.5 rounded-xl text-xs font-bold bg-gradient-to-r from-cyan-400 via-blue-500 to-emerald-400 text-slate-950 shadow-glass-glow hover:opacity-95 transition-all disabled:opacity-60"
               >

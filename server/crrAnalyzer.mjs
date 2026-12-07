@@ -5,6 +5,12 @@ const SUPABASE_SERVICE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzd
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY);
 
+function extractCurrencyCode(val) {
+  if (!val || typeof val !== 'string') return '';
+  const match = val.trim().match(/\b([A-Za-z]{3})\b/);
+  return match ? match[1].toUpperCase() : '';
+}
+
 function extractSpreadsheetId(url) {
   if (!url) return '';
   const match = url.match(/\/d\/([a-zA-Z0-9-_]+)/);
@@ -297,7 +303,7 @@ Return a single JSON object:
  * STEP 1: Universal Data Ingestion & Normalization
  * Maps Google Sheets, CSV, Excel (any size), or PDF into crr_customers, crr_contacts, and org_<slug>_orders.
  */
-export async function runCrrIngest({ orgId, orgSlug, orgName, industry, sheets }) {
+export async function runCrrIngest({ orgId, orgSlug, orgName, industry, sheets, force = false }) {
   const anthropicKey = process.env.ANTHROPIC_API_KEY;
   if (!anthropicKey) {
     return {
@@ -314,6 +320,22 @@ export async function runCrrIngest({ orgId, orgSlug, orgName, industry, sheets }
     };
   }
 
+  let orgCurrency = 'INR';
+  try {
+    const { data: orgRow, error: orgCurrErr } = await supabase
+      .from('crr_organizations')
+      .select('currency')
+      .eq('id', resolvedOrgId)
+      .limit(1)
+      .single();
+    if (!orgCurrErr) {
+      const parsedOrgCurrency = extractCurrencyCode(orgRow?.currency);
+      if (parsedOrgCurrency) orgCurrency = parsedOrgCurrency;
+    }
+  } catch {
+    // Fallback to INR
+  }
+
   const ordersTable = `org_${orgSlug}_orders`;
   const tabularSources = [];
   const pdfDocuments = [];
@@ -327,6 +349,7 @@ export async function runCrrIngest({ orgId, orgSlug, orgName, industry, sheets }
         id: sheet.id,
         name: sheet.name,
         type: sheet.type,
+        url: sheet.url || '',
         description: sheet.description || '',
         columnDetails: sheet.columnDetails || '',
         headers: sheet.parsedHeaders || (sheet.parsedRows[0] ? Object.keys(sheet.parsedRows[0]) : []),
@@ -337,7 +360,7 @@ export async function runCrrIngest({ orgId, orgSlug, orgName, industry, sheets }
       if (fetched.error) {
         errors.push(`${sheet.name}: ${fetched.error}`);
       } else {
-        tabularSources.push({ ...fetched, id: sheet.id });
+        tabularSources.push({ ...fetched, id: sheet.id, url: sheet.url });
       }
     }
   }
@@ -371,6 +394,7 @@ export async function runCrrIngest({ orgId, orgSlug, orgName, industry, sheets }
 
   const normalizedOrders = [];
   const contactRecords = [];
+  const skippedRows = { noCustomer: 0, noDate: 0, zeroQty: 0 };
   const SKIP_NAMES = new Set(['total', 'grand total', 'sub total', 'subtotal', 'particulars', 'party name', 'customer name', 'sr no', 's.no', '-']);
 
   // Process each tabular source (Excel / CSV / Google Sheet) using Claude Column Mapping
@@ -384,13 +408,42 @@ export async function runCrrIngest({ orgId, orgSlug, orgName, industry, sheets }
       source: src
     });
 
+    const headers = Array.isArray(src.headers) ? src.headers : [];
+    const missing = [];
+    if (!mapping?.customer_name_col || !headers.includes(mapping.customer_name_col)) {
+      missing.push('customer_name_col');
+    }
+    if (mapping?.dataset_shape === 'monthly_pivot') {
+      if (!Array.isArray(mapping?.pivot_periods) || mapping.pivot_periods.length === 0) {
+        missing.push('pivot_periods');
+      }
+    } else {
+      if (!mapping?.order_date_col || !headers.includes(mapping.order_date_col)) {
+        missing.push('order_date_col');
+      }
+    }
+
+    if (missing.length > 0 && !force) {
+      return {
+        success: false,
+        needsConfirmation: true,
+        mappingWarning: {
+          source: src.name,
+          mapping: mapping || {},
+          missing
+        }
+      };
+    }
+
+    const defaultCurrency = extractCurrencyCode(mapping?.currency) || orgCurrency || 'INR';
+
     // Save detected mapping into crr_sheets_config
-    await supabase.from('crr_sheets_config').insert({
+    const sheetConfigPayload = {
       organisation_id: resolvedOrgId,
       source_name: src.name,
       source_type: src.type || 'custom',
-      sheet_purpose: mapping.dataset_role || 'orders',
-      sheet_url: src.name,
+      sheet_purpose: mapping?.dataset_role || 'orders',
+      sheet_url: src.url && String(src.url).trim() ? String(src.url).trim() : src.name,
       tab_name: 'Sheet1',
       description: src.description || '',
       detected_columns: src.headers || [],
@@ -399,7 +452,26 @@ export async function runCrrIngest({ orgId, orgSlug, orgName, industry, sheets }
       is_active: true,
       last_synced_at: new Date().toISOString(),
       sync_status: 'connected'
-    });
+    };
+
+    const { data: existingSheetRows, error: sheetLookupErr } = await supabase
+      .from('crr_sheets_config')
+      .select('id')
+      .eq('organisation_id', resolvedOrgId)
+      .eq('source_name', src.name)
+      .limit(1);
+
+    if (!sheetLookupErr && Array.isArray(existingSheetRows) && existingSheetRows.length > 0 && existingSheetRows[0]?.id) {
+      const { error: sheetUpdateErr } = await supabase
+        .from('crr_sheets_config')
+        .update(sheetConfigPayload)
+        .eq('id', existingSheetRows[0].id);
+      if (sheetUpdateErr) {
+        await supabase.from('crr_sheets_config').insert(sheetConfigPayload);
+      }
+    } else {
+      await supabase.from('crr_sheets_config').insert(sheetConfigPayload);
+    }
 
     // 1. Collect & batch-insert all new unique customers first (super fast!)
     const newCustomersMap = new Map();
@@ -452,15 +524,21 @@ export async function runCrrIngest({ orgId, orgSlug, orgName, industry, sheets }
       const row = src.records[idx];
       const custName = resolveRowCustomerName(row);
       const custKey = custName.toLowerCase();
-      if (!custName || SKIP_NAMES.has(custKey) || custKey.startsWith('total ')) continue;
+      if (!custName || SKIP_NAMES.has(custKey) || custKey.startsWith('total ')) {
+        skippedRows.noCustomer += 1;
+        continue;
+      }
 
       const custId = customerIdMap.get(custKey);
-      if (!custId) continue;
+      if (!custId) {
+        skippedRows.noCustomer += 1;
+        continue;
+      }
 
       // Collect contact if phone/email/contact_person present
-      const phone = mapping.phone_col ? String(row[mapping.phone_col] || '').trim() : '';
-      const email = mapping.email_col ? String(row[mapping.email_col] || '').trim() : '';
-      const contactPerson = mapping.contact_person_col ? String(row[mapping.contact_person_col] || '').trim() : '';
+      const phone = mapping?.phone_col ? String(row[mapping.phone_col] || '').trim() : '';
+      const email = mapping?.email_col ? String(row[mapping.email_col] || '').trim() : '';
+      const contactPerson = mapping?.contact_person_col ? String(row[mapping.contact_person_col] || '').trim() : '';
       if (phone || email || contactPerson) {
         contactRecords.push({
           organisation_id: resolvedOrgId,
@@ -473,23 +551,26 @@ export async function runCrrIngest({ orgId, orgSlug, orgName, industry, sheets }
         });
       }
 
-      if (mapping.dataset_role === 'contacts') continue;
+      if (mapping?.dataset_role === 'contacts') continue;
 
-      const productName = mapping.product_name_col ? String(row[mapping.product_name_col] || '').trim() : '';
-      const productCode = mapping.product_code_col ? String(row[mapping.product_code_col] || '').trim() : '';
-      const unit = mapping.quantity_unit_col
-        ? String(row[mapping.quantity_unit_col] || mapping.default_unit || 'units').trim()
-        : mapping.default_unit || 'units';
+      const productName = mapping?.product_name_col ? String(row[mapping.product_name_col] || '').trim() : '';
+      const productCode = mapping?.product_code_col ? String(row[mapping.product_code_col] || '').trim() : '';
+      const unit = mapping?.quantity_unit_col
+        ? String(row[mapping.quantity_unit_col] || mapping?.default_unit || 'units').trim()
+        : mapping?.default_unit || 'units';
 
       if (isPivot) {
         // Unpivot each month/period column into a chronological order row
         for (const period of mapping.pivot_periods) {
           const rawVal = row[period.col];
           const numVal = parseNumeric(rawVal);
-          if (numVal <= 0) continue;
+          if (numVal <= 0) {
+            skippedRows.zeroQty += 1;
+            continue;
+          }
 
           const periodDate = normalizeDateToIso(period.date);
-          const isAmount = mapping.pivot_value_type === 'amount';
+          const isAmount = mapping?.pivot_value_type === 'amount';
 
           normalizedOrders.push({
             organisation_id: resolvedOrgId,
@@ -503,7 +584,7 @@ export async function runCrrIngest({ orgId, orgSlug, orgName, industry, sheets }
             quantity_unit: unit,
             unit_price: isAmount ? numVal : 0,
             total_amount: isAmount ? numVal : 0,
-            currency: mapping.currency || 'INR',
+            currency: defaultCurrency,
             order_status: 'completed',
             source_record_id: `${orgSlug}_${src.name}_${idx + 1}_${period.col}_${custKey}`.slice(0, 140),
             source_data: { period: period.col, value: rawVal, row }
@@ -511,13 +592,13 @@ export async function runCrrIngest({ orgId, orgSlug, orgName, industry, sheets }
         }
       } else {
         // Transactional (1 row = 1 order)
-        const orderDate = mapping.order_date_col ? normalizeDateToIso(row[mapping.order_date_col]) : null;
-        const quantity = mapping.quantity_col ? parseNumeric(row[mapping.quantity_col]) : 0;
-        const unitPrice = mapping.unit_price_col ? parseNumeric(row[mapping.unit_price_col]) : 0;
-        const totalAmount = mapping.total_amount_col
+        const orderDate = mapping?.order_date_col ? normalizeDateToIso(row[mapping.order_date_col]) : null;
+        const quantity = mapping?.quantity_col ? parseNumeric(row[mapping.quantity_col]) : 0;
+        const unitPrice = mapping?.unit_price_col ? parseNumeric(row[mapping.unit_price_col]) : 0;
+        const totalAmount = mapping?.total_amount_col
           ? parseNumeric(row[mapping.total_amount_col])
           : quantity * unitPrice;
-        const orderNumber = mapping.order_number_col
+        const orderNumber = mapping?.order_number_col
           ? String(row[mapping.order_number_col] || '').trim()
           : `${src.name.slice(0, 10)}_${idx + 1}`;
 
@@ -534,11 +615,14 @@ export async function runCrrIngest({ orgId, orgSlug, orgName, industry, sheets }
             quantity_unit: unit,
             unit_price: unitPrice,
             total_amount: totalAmount,
-            currency: mapping.currency || 'USD',
+            currency: defaultCurrency,
             order_status: 'completed',
             source_record_id: `${orgSlug}_${src.name}_${idx + 1}_${orderNumber}_${custKey}`.slice(0, 140),
             source_data: row
           });
+        } else {
+          if (!orderDate) skippedRows.noDate += 1;
+          else if (quantity <= 0) skippedRows.zeroQty += 1;
         }
       }
     }
@@ -595,7 +679,10 @@ Return ONLY valid JSON:
     (pdfRes.orders || []).forEach((o, idx) => {
       const key = (o.customer_name || '').toLowerCase().trim();
       const cid = customerIdMap.get(key) || null;
-      if (!cid) return;
+      if (!cid) {
+        skippedRows.noCustomer += 1;
+        return;
+      }
       normalizedOrders.push({
         organisation_id: resolvedOrgId,
         customer_id: cid,
@@ -607,7 +694,7 @@ Return ONLY valid JSON:
         quantity_unit: o.quantity_unit || 'units',
         unit_price: parseNumeric(o.unit_price),
         total_amount: parseNumeric(o.total_amount),
-        currency: 'USD',
+        currency: orgCurrency,
         order_status: 'completed',
         source_record_id: `${orgSlug}_pdf_${pdf.name}_${idx + 1}_${key}`.slice(0, 140),
         source_data: o
@@ -615,7 +702,7 @@ Return ONLY valid JSON:
     });
   }
 
-  // Batch insert contacts (deduplicated by customer_id in memory)
+  // Batch insert contacts (deduplicated by customer_id in memory and against existing DB rows)
   const seenContactCust = new Set();
   const uniqueContacts = contactRecords.filter((c) => {
     if (seenContactCust.has(c.customer_id)) return false;
@@ -623,7 +710,21 @@ Return ONLY valid JSON:
     return true;
   });
   if (uniqueContacts.length > 0) {
-    await supabase.from('crr_contacts').insert(uniqueContacts);
+    let contactsToInsert = uniqueContacts;
+    const { data: existingContacts, error: contactsFetchErr } = await supabase
+      .from('crr_contacts')
+      .select('customer_id')
+      .eq('organisation_id', resolvedOrgId)
+      .range(0, 4999);
+
+    if (!contactsFetchErr && Array.isArray(existingContacts)) {
+      const existingCustIds = new Set(existingContacts.map((c) => c?.customer_id).filter(Boolean));
+      contactsToInsert = uniqueContacts.filter((c) => !existingCustIds.has(c.customer_id));
+    }
+
+    if (contactsToInsert.length > 0) {
+      await supabase.from('crr_contacts').insert(contactsToInsert);
+    }
   }
 
   // Clean up any legacy unmapped rows or previous rows from the same uploaded file names
@@ -667,7 +768,8 @@ Return ONLY valid JSON:
     ordersTable,
     customersCount: customerIdMap.size,
     ordersUpserted,
-    warnings: errors
+    warnings: errors,
+    skippedRows
   };
 }
 
@@ -937,6 +1039,17 @@ Return a single JSON object with a prediction for EVERY customer in the batch:
       },
       processed_at: new Date().toISOString()
     };
+
+    if (nextDateIso && nextDateIso < today) {
+      row.alert_type = 'overdue';
+      row.custom_fields.is_overdue = true;
+    }
+
+    if (custSummary.total_orders < 3) {
+      row.confidence_score = Math.min(row.confidence_score, 40);
+      row.custom_fields.low_confidence = true;
+      row.reasoning = `${row.reasoning} Low confidence: fewer than 3 orders.`;
+    }
 
     if (extraColumnsReady) {
       row.active_months_count = activeMonths;

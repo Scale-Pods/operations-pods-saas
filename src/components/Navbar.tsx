@@ -18,6 +18,8 @@ import {
 import { PlanTier, OperationsModule } from '../types';
 import { OPERATIONS_MODULES } from '../lib/mockData';
 
+const RECEIVABLES_RECOVERY_URL = 'https://scale-pods-receivables-recovery-saa.vercel.app/';
+
 interface NavbarProps {
   plan: PlanTier;
   onPlanChange: (plan: PlanTier) => void;
@@ -44,11 +46,11 @@ export const Navbar: React.FC<NavbarProps> = ({
   isSidebarOpen
 }) => {
   return (
-    <header className="sticky top-0 z-40 w-full liquid-glass border-b border-white/10 px-4 lg:px-8 py-3.5 transition-all">
-      <div className="max-w-7xl mx-auto flex items-center justify-between gap-4">
+    <header className="sticky top-0 z-40 w-full max-w-full liquid-glass border-b border-white/10 px-4 lg:px-6 py-3.5 transition-all">
+      <div className="flex items-center justify-between gap-3 w-full max-w-full">
         
         {/* Left: Sidebar Toggle + Brand & Pod Badge */}
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3 shrink-0">
           
           {/* Sliding Sidebar Toggle Button */}
           <button
@@ -85,7 +87,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         </div>
 
         {/* Center: Module Switcher (Operations Pod Products P1 - P6) */}
-        <div className="hidden xl:flex items-center gap-1.5 p-1 rounded-2xl liquid-glass-pill bg-white/[0.04] border border-white/10">
+        <div className="hidden 2xl:flex flex-1 min-w-0 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden p-1 rounded-2xl liquid-glass-pill bg-white/[0.04] border border-white/10 [&>:first-child]:ml-auto [&>:last-child]:mr-auto">
           {OPERATIONS_MODULES.map((mod) => {
             const isActive = mod.id === activeModule;
             return (
@@ -93,7 +95,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 key={mod.id}
                 onClick={() => onModuleSelect(mod.id)}
                 title={`${mod.code}: ${mod.name} (${mod.basedOn})`}
-                className={`relative px-3 py-1.5 rounded-xl text-xs font-medium transition-all flex items-center gap-1.5 ${
+                className={`relative shrink-0 whitespace-nowrap px-3 py-1.5 rounded-xl text-xs font-medium transition-all flex items-center gap-1.5 ${
                   isActive
                     ? 'bg-gradient-to-r from-cyan-500/20 to-purple-500/20 text-cyan-300 border border-cyan-400/30 shadow-glass-inset'
                     : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.05]'
@@ -111,7 +113,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         </div>
 
         {/* Right Actions: Plan, Voice Credits, Receivables Recovery link, Setup & Integrations */}
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2 shrink-0">
           
           {/* Plan Selector */}
           <div className="hidden sm:flex items-center gap-1.5 liquid-glass-pill px-2.5 py-1 rounded-xl text-xs border border-white/10">
@@ -140,16 +142,14 @@ export const Navbar: React.FC<NavbarProps> = ({
 
           {/* Receivables Recovery Direct Link (Doc Section 6 requirement!) */}
           <a
-            href="#receivables-recovery"
-            onClick={(e) => {
-              e.preventDefault();
-              alert('Redirecting to ScalePods Receivables Recovery standalone dashboard workspace...');
-            }}
+            href={RECEIVABLES_RECOVERY_URL}
+            target="_blank"
+            rel="noopener noreferrer"
             title="ScalePods Receivables Recovery standalone SaaS dashboard (Doc Sec 6)"
-            className="hidden lg:flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-amber-500/10 text-amber-300 border border-amber-500/30 hover:bg-amber-500/20 transition-all shadow-glass"
+            className="hidden lg:flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap bg-amber-500/10 text-amber-300 border border-amber-500/30 hover:bg-amber-500/20 transition-all shadow-glass"
           >
             <Flame className="w-3.5 h-3.5 text-amber-400" />
-            <span>Receivables Recovery</span>
+            <span className="hidden 2xl:inline">Receivables Recovery</span>
             <ExternalLink className="w-3 h-3 text-amber-400/80" />
           </a>
 
@@ -157,10 +157,10 @@ export const Navbar: React.FC<NavbarProps> = ({
           <button
             onClick={onOpenIntegrations}
             title="Configure n8n Workflows"
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium liquid-glass-interactive text-slate-200 border border-white/15"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap liquid-glass-interactive text-slate-200 border border-white/15"
           >
             <Database className="w-3.5 h-3.5 text-cyan-400" />
-            <span className="hidden sm:inline">n8n Sync</span>
+            <span className="hidden 2xl:inline">n8n Sync</span>
             {n8nConnected && (
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
             )}
@@ -169,11 +169,11 @@ export const Navbar: React.FC<NavbarProps> = ({
           {/* First-Time Setup Wizard Re-trigger */}
           <button
             onClick={onOpenOnboarding}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold glass-btn-primary"
+            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap glass-btn-primary"
             title="Setup Google Sheets & CRR Engine Parameters"
           >
             <FileSpreadsheet className="w-3.5 h-3.5" />
-            <span className="hidden xs:inline">Sheet Setup</span>
+            <span className="hidden 2xl:inline">Sheet Setup</span>
           </button>
         </div>
 

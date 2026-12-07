@@ -30,6 +30,8 @@ interface TenantTablesManagerProps {
   onOpenIntegrations: () => void;
 }
 
+const isValidEmail = (v: string): boolean => /^[^\s@]+@[^\s@]+\.[A-Za-z]{2,}$/.test(v.trim());
+
 export const TenantTablesManager: React.FC<TenantTablesManagerProps> = ({
   tenants,
   activeOrgSlug,
@@ -45,6 +47,7 @@ export const TenantTablesManager: React.FC<TenantTablesManagerProps> = ({
   const [currency, setCurrency] = useState('USD ($)');
   const [salesRep, setSalesRep] = useState('');
   const [salesEmail, setSalesEmail] = useState('');
+  const [emailError, setEmailError] = useState('');
   const [isProvisioning, setIsProvisioning] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [statusBanner, setStatusBanner] = useState<{ type: 'success' | 'warning'; text: string } | null>(null);
@@ -58,6 +61,10 @@ export const TenantTablesManager: React.FC<TenantTablesManagerProps> = ({
   const handleProvision = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newOrgName.trim()) return;
+    if (salesEmail.trim() && !isValidEmail(salesEmail)) {
+      setEmailError('Enter a valid email with a domain extension (e.g. name@company.com)');
+      return;
+    }
 
     setIsProvisioning(true);
     setStatusBanner(null);
@@ -231,10 +238,25 @@ export const TenantTablesManager: React.FC<TenantTablesManagerProps> = ({
               <input
                 type="email"
                 value={salesEmail}
-                onChange={(e) => setSalesEmail(e.target.value)}
+                onChange={(e) => {
+                  setSalesEmail(e.target.value);
+                  if (emailError) setEmailError('');
+                }}
+                onBlur={() => {
+                  if (salesEmail.trim() && !isValidEmail(salesEmail)) {
+                    setEmailError('Enter a valid email with a domain extension (e.g. name@company.com)');
+                  } else {
+                    setEmailError('');
+                  }
+                }}
                 placeholder="rahul@zvsteels.com"
-                className="w-full px-3.5 py-2 rounded-xl liquid-glass-input"
+                className={`w-full px-3.5 py-2 rounded-xl liquid-glass-input ${
+                  emailError ? 'border border-rose-500/70 focus:border-rose-400' : ''
+                }`}
               />
+              {emailError && (
+                <p className="mt-1 text-[11px] text-rose-400">{emailError}</p>
+              )}
             </div>
 
             <div>

@@ -82,6 +82,8 @@ import {
   CheckCircle2
 } from 'lucide-react';
 
+const RECEIVABLES_RECOVERY_URL = 'https://scale-pods-receivables-recovery-saa.vercel.app/';
+
 export const App: React.FC = () => {
   // Plan Tier State (Basic, Growth, Enterprise, Free)
   const [plan, setPlan] = useState<PlanTier>('growth');
@@ -121,6 +123,16 @@ export const App: React.FC = () => {
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [isPredicting, setIsPredicting] = useState<boolean>(false);
   const [predictionBanner, setPredictionBanner] = useState<{ success: boolean; message: string } | null>(null);
+  const [mappingConfirm, setMappingConfirm] = useState<{
+    warning: { source: string; mapping: Record<string, any>; missing: string[] };
+    retryArgs: {
+      sheetId?: string;
+      overrideOrgId?: string;
+      overrideOrgSlug?: string;
+      overrideOrgName?: string;
+      overrideSheets?: SheetConfig[];
+    };
+  } | null>(null);
 
   // Modals
   const [isOnboardingOpen, setIsOnboardingOpen] = useState<boolean>(false);
@@ -400,9 +412,11 @@ export const App: React.FC = () => {
     overrideOrgId?: string,
     overrideOrgSlug?: string,
     overrideOrgName?: string,
-    overrideSheets?: SheetConfig[]
+    overrideSheets?: SheetConfig[],
+    force?: boolean
   ): Promise<{ success: boolean; message: string }> => {
     setIsSyncing(true);
+    setMappingConfirm(null);
     try {
       const targetSlug = overrideOrgSlug || activeOrgSlug;
       const activeTenant = tenants.find(t => t.orgSlug === targetSlug);
@@ -414,8 +428,20 @@ export const App: React.FC = () => {
         orgSlug: targetSlug,
         orgName: overrideOrgName || orgName,
         industry: activeTenant?.industry || '',
-        sheets: targetSheets
+        sheets: targetSheets,
+        force
       });
+
+      if (result.needsConfirmation && result.mappingWarning) {
+        setMappingConfirm({
+          warning: result.mappingWarning,
+          retryArgs: { sheetId, overrideOrgId, overrideOrgSlug, overrideOrgName, overrideSheets }
+        });
+        return {
+          success: false,
+          message: `Mapping confirmation needed for "${result.mappingWarning.source}" (missing: ${result.mappingWarning.missing.join(', ')}).`
+        };
+      }
 
       if (result.success) {
         setSheets(prev =>
@@ -437,9 +463,13 @@ export const App: React.FC = () => {
         } else {
           setOrdersInDbCount(result.ordersUpserted || 0);
         }
+        const sr = result.skippedRows;
+        const skippedMsg = sr
+          ? ` Skipped rows — no customer: ${sr.noCustomer}, no date: ${sr.noDate}, zero qty: ${sr.zeroQty}.`
+          : '';
         return {
           success: true,
-          message: `Synced ${result.ordersUpserted || 0} orders & ${result.customersCount || 0} customers into Supabase! Now click "2. Start Prediction".`
+          message: `Synced ${result.ordersUpserted || 0} orders & ${result.customersCount || 0} customers into Supabase!${skippedMsg} Now click "2. Start Prediction".`
         };
       }
 
@@ -631,15 +661,8 @@ export const App: React.FC = () => {
           </div>
 
           {/* Step 3: Sync to Supabase */}
-          <button
-            onClick={async () => {
-              setActiveTab('sheets');
-              const res = await handleTriggerSheetSync();
-              setPredictionBanner(res);
-              setTimeout(() => setPredictionBanner(null), 6000);
-            }}
-            disabled={isSyncing || sheets.length === 0}
-            className="text-left p-3 rounded-xl bg-white/[0.03] border border-white/10 hover:border-cyan-400/40 transition-all flex items-center gap-3 disabled:opacity-50"
+          <div
+            className="text-left p-3 rounded-xl bg-white/[0.03] border border-white/10 transition-all flex items-center gap-3 pointer-events-none cursor-default"
           >
             <div className={`w-7 h-7 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 ${
               ordersInDbCount > 0 ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40' : 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
@@ -652,13 +675,11 @@ export const App: React.FC = () => {
                 {isSyncing ? 'Syncing via Claude...' : ordersInDbCount > 0 ? `${ordersInDbCount} orders in Supabase ✓` : 'Click to sync uploaded data'}
               </p>
             </div>
-          </button>
+          </div>
 
           {/* Step 4: Start Prediction */}
-          <button
-            onClick={() => handleRunPrediction()}
-            disabled={isPredicting || ordersInDbCount === 0}
-            className="text-left p-3 rounded-xl bg-gradient-to-r from-cyan-500/15 to-purple-500/15 border border-cyan-400/30 hover:border-cyan-400/60 transition-all flex items-center gap-3 disabled:opacity-50"
+          <div
+            className="text-left p-3 rounded-xl bg-gradient-to-r from-cyan-500/15 to-purple-500/15 border border-cyan-400/30 transition-all flex items-center gap-3 pointer-events-none cursor-default"
           >
             <div className={`w-7 h-7 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 ${
               reorderCycles.length > 0 ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40' : 'bg-purple-500/20 text-purple-300 border border-purple-500/40'
@@ -671,7 +692,7 @@ export const App: React.FC = () => {
                 {isPredicting ? 'Predicting patterns...' : reorderCycles.length > 0 ? `${reorderCycles.length} predictions ready ✓` : 'Click to predict orders & qty'}
               </p>
             </div>
-          </button>
+          </div>
         </div>
 
         {/* Header Metric Cards */}
@@ -882,13 +903,15 @@ export const App: React.FC = () => {
               </p>
             </div>
           </div>
-          <button
-            onClick={() => alert('Launching ScalePods Receivables Recovery Workspace...')}
+          <a
+            href={RECEIVABLES_RECOVERY_URL}
+            target="_blank"
+            rel="noopener noreferrer"
             className="shrink-0 flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/40 hover:bg-amber-500/30 transition-all"
           >
             <span>Open Receivables Recovery</span>
             <ExternalLink className="w-3.5 h-3.5" />
-          </button>
+          </a>
         </div>
 
       </main>
@@ -919,6 +942,52 @@ export const App: React.FC = () => {
           localStorage.setItem('crr_n8n_webhook', url);
         }}
       />
+
+      {mappingConfirm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+          <div className="w-full max-w-lg rounded-2xl border border-amber-500/30 bg-slate-900/95 p-6 text-slate-100 shadow-2xl space-y-4">
+            <h3 className="text-base font-bold text-amber-300">
+              Confirm Column Mapping — {mappingConfirm.warning.source}
+            </h3>
+            <div className="text-xs text-slate-300">
+              <span className="font-semibold text-amber-200">Missing required fields: </span>
+              {mappingConfirm.warning.missing.join(', ')}
+            </div>
+            <div>
+              <p className="text-xs font-semibold text-slate-400 mb-1">Detected Mapping:</p>
+              <pre className="max-h-60 overflow-auto rounded-xl bg-black/40 border border-white/10 p-3 text-[11px] text-cyan-200 whitespace-pre-wrap">
+                {JSON.stringify(mappingConfirm.warning.mapping, null, 2)}
+              </pre>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                onClick={() => setMappingConfirm(null)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-white/10 text-slate-200 hover:bg-white/20 transition-all"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={async () => {
+                  const args = mappingConfirm.retryArgs;
+                  const res = await handleTriggerSheetSync(
+                    args.sheetId,
+                    args.overrideOrgId,
+                    args.overrideOrgSlug,
+                    args.overrideOrgName,
+                    args.overrideSheets,
+                    true
+                  );
+                  setPredictionBanner(res);
+                }}
+                disabled={isSyncing}
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-amber-500 text-slate-950 hover:bg-amber-400 transition-all disabled:opacity-50"
+              >
+                Proceed anyway
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
     </div>
   );

@@ -247,12 +247,16 @@ export const triggerDirectCrrIngest = async (params: {
   orgName: string;
   industry?: string;
   sheets: SheetConfig[];
+  force?: boolean;
 }): Promise<{
   success: boolean;
   error?: string;
   customersCount?: number;
   ordersUpserted?: number;
   warnings?: string[];
+  needsConfirmation?: boolean;
+  mappingWarning?: { source: string; mapping: Record<string, any>; missing: string[] };
+  skippedRows?: { noCustomer: number; noDate: number; zeroQty: number };
 }> => {
   try {
     const res = await fetch('/api/crr/ingest', {

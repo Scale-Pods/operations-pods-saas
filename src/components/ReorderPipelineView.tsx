@@ -54,6 +54,7 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
   });
 
   const uniqueReps = Array.from(new Set(items.map(i => i.salesRep)));
+  const overdueItems = filteredItems.filter(i => i.daysUntilReorder < 0);
 
   return (
     <div className="space-y-4">
@@ -98,10 +99,50 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
         </div>
       </div>
 
+      {/* Overdue Alerts */}
+      {overdueItems.length > 0 && (
+        <div className="p-3.5 rounded-2xl border border-rose-500/35 bg-gradient-to-r from-rose-500/15 via-amber-500/10 to-rose-500/15 space-y-2.5">
+          <div className="flex items-center gap-2 text-xs font-bold text-rose-300">
+            <AlertCircle className="w-4 h-4 text-rose-400" />
+            <span>Overdue Alerts</span>
+            <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-200 border border-rose-500/30">
+              {overdueItems.length}
+            </span>
+          </div>
+          <div className="space-y-2">
+            {overdueItems.map(item => (
+              <div
+                key={item.id}
+                className="p-3 rounded-xl bg-black/30 border border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+              >
+                <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+                  <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
+                  <div className="text-xs text-slate-200 flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <span className="font-bold text-white">{item.customerName}</span>
+                    <span className="text-cyan-200/90">{item.productPreference}</span>
+                    <span className="font-semibold text-rose-300">
+                      Overdue by {Math.abs(item.daysUntilReorder)} days
+                    </span>
+                    <span className="text-slate-400">Rep: {item.salesRep}</span>
+                  </div>
+                </div>
+                <button
+                  onClick={() => onSimulateOutreach(item.id)}
+                  className="shrink-0 px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 hover:bg-cyan-500/30 transition-all flex items-center justify-center gap-1"
+                >
+                  <PhoneCall className="w-3 h-3" />
+                  <span>Trigger Day 0 Sequence</span>
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Kanban Stage Columns */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3.5">
         {STAGES.map(stage => {
-          const stageItems = filteredItems.filter(i => i.stage === stage.key);
+          const stageItems = filteredItems.filter(i => i.stage === stage.key && i.daysUntilReorder >= 0);
 
           return (
             <div 

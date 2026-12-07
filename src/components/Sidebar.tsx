@@ -28,6 +28,8 @@ import {
 import { PlanTier, OperationsModule } from '../types';
 import { OPERATIONS_MODULES } from '../lib/mockData';
 
+const RECEIVABLES_RECOVERY_URL = 'https://scale-pods-receivables-recovery-saa.vercel.app/';
+
 interface SidebarProps {
   isOpen: boolean;
   onClose: () => void;
@@ -336,16 +338,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <p className="text-[10px] text-slate-300 leading-snug">
                 Standalone debt collection and payment reconciliation dashboard (Doc Section 6).
               </p>
-              <button
-                onClick={() => {
-                  alert('Redirecting to ScalePods Receivables Recovery workspace...');
-                  onClose();
-                }}
+              <a
+                href={RECEIVABLES_RECOVERY_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={onClose}
                 className="w-full py-1.5 rounded-xl text-[11px] font-semibold bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 flex items-center justify-center gap-1.5 transition-all"
               >
                 <span>Launch Workspace</span>
                 <ExternalLink className="w-3 h-3" />
-              </button>
+              </a>
             </div>
           </div>
 
