@@ -64,7 +64,7 @@ export const AdminQuotationsPage: React.FC = () => {
       render: (row: Record<string, any>) => {
         const val = row[colName];
         if (val === null || val === undefined) return <span className="text-slate-500">—</span>;
-        if (typeof val === 'object') return <code className="text-[10px] text-slate-300">{JSON.stringify(val).slice(0, 60)}</code>;
+        if (typeof val === 'object') return <code className="text-xs text-slate-300">{JSON.stringify(val).slice(0, 60)}</code>;
         return <span className="text-slate-200">{String(val)}</span>;
       }
     }))
@@ -119,7 +119,7 @@ export const AdminQuotationsPage: React.FC = () => {
         subtitle={selected?._orgName || ''}
       >
         {selected && (
-          <pre className="p-4 rounded-xl bg-black/40 border border-white/10 font-mono text-[11px] text-cyan-200 overflow-x-auto">
+          <pre className="p-4 rounded-xl bg-black/40 border border-white/10 font-mono text-xs text-cyan-200 overflow-x-auto">
             {JSON.stringify(selected, null, 2)}
           </pre>
         )}

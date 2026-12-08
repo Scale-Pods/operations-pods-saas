@@ -26,21 +26,21 @@ export default {
         }
       },
       backgroundImage: {
-        'liquid-mesh': 'radial-gradient(at 0% 0%, hsla(253,16%,7%,1) 0, transparent 50%), radial-gradient(at 50% 0%, hsla(225,39%,25%,0.5) 0, transparent 50%), radial-gradient(at 100% 0%, hsla(339,49%,30%,0.35) 0, transparent 50%), radial-gradient(at 0% 100%, hsla(180,70%,22%,0.3) 0, transparent 50%), radial-gradient(at 100% 100%, hsla(270,50%,20%,0.4) 0, transparent 50%)',
-        'glass-gradient': 'linear-gradient(135deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.02) 100%)',
-        'glass-glow': 'linear-gradient(135deg, rgba(0, 242, 254, 0.15) 0%, rgba(157, 78, 221, 0.15) 100%)',
-        'button-liquid': 'linear-gradient(135deg, #00f2fe 0%, #4facfe 50%, #9d4edd 100%)',
+        'liquid-mesh': 'none',
+        'glass-gradient': 'none',
+        'glass-glow': 'none',
+        'button-liquid': 'linear-gradient(180deg, #4f46e5 0%, #4338ca 100%)',
       },
       boxShadow: {
-        'glass': '0 8px 32px 0 rgba(0, 0, 0, 0.37)',
-        'glass-lg': '0 12px 40px 0 rgba(0, 0, 0, 0.45)',
-        'glass-glow': '0 0 25px rgba(0, 242, 254, 0.25)',
-        'glass-inset': 'inset 0 1px 1px 0 rgba(255, 255, 255, 0.2)',
+        'glass': '0 1px 3px 0 rgba(0, 0, 0, 0.35), 0 1px 2px -1px rgba(0, 0, 0, 0.25)',
+        'glass-lg': '0 10px 25px -5px rgba(0, 0, 0, 0.5), 0 4px 10px -2px rgba(0, 0, 0, 0.3)',
+        'glass-glow': '0 1px 3px 0 rgba(79, 70, 229, 0.35)',
+        'glass-inset': 'inset 0 1px 0 0 rgba(255, 255, 255, 0.06)',
       },
       backdropBlur: {
-        'xs': '2px',
-        'glass': '16px',
-        'glass-heavy': '24px',
+        'xs': '0px',
+        'glass': '0px',
+        'glass-heavy': '4px',
       },
       animation: {
         'liquid-blob': 'liquidBlob 18s ease-in-out infinite alternate',

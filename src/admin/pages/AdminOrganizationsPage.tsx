@@ -90,7 +90,7 @@ export const AdminOrganizationsPage: React.FC = () => {
       render: (org) => (
         <div>
           <p className="font-bold text-white">{org.organization_name}</p>
-          <p className="text-[11px] text-slate-400">
+          <p className="text-xs text-slate-400">
             Slug: <code className="text-cyan-300">{org._orgSlug || '—'}</code>
           </p>
         </div>
@@ -102,7 +102,7 @@ export const AdminOrganizationsPage: React.FC = () => {
       render: (org) => (
         <div>
           <p className="text-slate-200">{org.industry_vertical || '—'}</p>
-          <p className="text-[11px] text-slate-400">
+          <p className="text-xs text-slate-400">
             {org.currency || 'USD'} • {org.timezone || 'No timezone'}
           </p>
         </div>
@@ -119,7 +119,7 @@ export const AdminOrganizationsPage: React.FC = () => {
       key: 'counts',
       header: 'Operational Volume',
       render: (org) => (
-        <div className="text-[11px] space-y-0.5">
+        <div className="text-xs space-y-0.5">
           <p>
             <strong className="text-white">{org._counts?.customers ?? 0}</strong> customers •{' '}
             <strong className="text-cyan-300">{org._counts?.orders ?? 0}</strong> orders
@@ -143,7 +143,7 @@ export const AdminOrganizationsPage: React.FC = () => {
     {
       key: 'created',
       header: 'Created',
-      render: (org) => <span className="text-[11px] text-slate-400">{formatDateTime(org.created_at)}</span>
+      render: (org) => <span className="text-xs text-slate-400">{formatDateTime(org.created_at)}</span>
     }
   ];
 
@@ -183,19 +183,19 @@ export const AdminOrganizationsPage: React.FC = () => {
           <div className="space-y-5">
             <div className="grid grid-cols-2 gap-3 p-3.5 rounded-xl bg-white/[0.03] border border-white/10">
               <div>
-                <span className="text-[10px] uppercase text-slate-400">Legal Entity</span>
+                <span className="text-xs uppercase text-slate-400">Legal Entity</span>
                 <p className="font-semibold text-white">{selected.legal_entity_name || '—'}</p>
               </div>
               <div>
-                <span className="text-[10px] uppercase text-slate-400">Created By (UUID)</span>
-                <p className="font-mono text-[11px] text-slate-300 truncate">{selected.created_by || '—'}</p>
+                <span className="text-xs uppercase text-slate-400">Created By (UUID)</span>
+                <p className="font-mono text-xs text-slate-300 truncate">{selected.created_by || '—'}</p>
               </div>
               <div>
-                <span className="text-[10px] uppercase text-slate-400">Created At</span>
+                <span className="text-xs uppercase text-slate-400">Created At</span>
                 <p className="text-slate-200">{formatDateTime(selected.created_at)}</p>
               </div>
               <div>
-                <span className="text-[10px] uppercase text-slate-400">Updated At</span>
+                <span className="text-xs uppercase text-slate-400">Updated At</span>
                 <p className="text-slate-200">{formatDateTime(selected.updated_at)}</p>
               </div>
             </div>
@@ -212,7 +212,7 @@ export const AdminOrganizationsPage: React.FC = () => {
                   return (
                     <div key={kind} className="p-2.5 rounded-xl bg-black/30 border border-white/10 flex items-center justify-between">
                       <div>
-                        <span className="text-[10px] uppercase text-slate-400 block">{kind}</span>
+                        <span className="text-xs uppercase text-slate-400 block">{kind}</span>
                         <code className="font-mono text-cyan-200">{t?.table || 'N/A'}</code>
                       </div>
                       <div className="text-right">
@@ -304,8 +304,8 @@ export const AdminOrganizationsPage: React.FC = () => {
 
             {/* Raw Settings JSON */}
             <div className="space-y-1.5">
-              <span className="text-[11px] font-bold uppercase text-slate-400">Organization Settings (Sanitized)</span>
-              <pre className="p-3 rounded-xl bg-black/40 border border-white/10 font-mono text-[11px] text-cyan-200 overflow-x-auto">
+              <span className="text-xs font-bold uppercase text-slate-400">Organization Settings (Sanitized)</span>
+              <pre className="p-3 rounded-xl bg-black/40 border border-white/10 font-mono text-xs text-cyan-200 overflow-x-auto">
                 {JSON.stringify(selected.settings || {}, null, 2)}
               </pre>
             </div>

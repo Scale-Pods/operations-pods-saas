@@ -89,26 +89,26 @@ export const GoogleSheetsManager: React.FC<GoogleSheetsManagerProps> = ({
   return (
     <div className="space-y-5">
       {/* Top Banner */}
-      <div className="p-4 rounded-2xl liquid-glass border border-white/10 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+      <div className="p-5 rounded-2xl liquid-glass border border-white/10 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2.5">
             <div className="p-2 rounded-xl bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
               <FileSpreadsheet className="w-5 h-5 text-cyan-400" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-white">Connected Google Sheets & Column Schemas</h2>
-              <p className="text-xs text-slate-400">
+              <h3 className="section-title">Connected Google Sheets &amp; Column Schemas</h3>
+              <p className="helper-text">
                 Data sources powering the CRR reorder pipeline, run-rate calculations, and contact routing
               </p>
             </div>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
+        <div className="flex flex-wrap items-center gap-2.5 w-full md:w-auto">
           <button
             onClick={handleTriggerAll}
             disabled={isSyncing}
-            className="flex-1 md:flex-none flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-xs font-bold bg-cyan-500 hover:bg-cyan-400 text-slate-950 transition-all shadow-glass"
+            className="btn-secondary flex-1 md:flex-none min-h-[40px] px-4 py-2 text-xs font-semibold text-cyan-300 border-cyan-500/30"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
             <span>{isSyncing ? 'Ingesting Data...' : '1. Ingest Data to Supabase'}</span>
@@ -117,7 +117,7 @@ export const GoogleSheetsManager: React.FC<GoogleSheetsManagerProps> = ({
           <button
             onClick={onStartPrediction}
             disabled={isPredicting}
-            className="flex-1 md:flex-none flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-xs font-bold glass-btn-primary"
+            className="flex-1 md:flex-none min-h-[40px] flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-xs font-bold glass-btn-primary"
           >
             <Sparkles className={`w-3.5 h-3.5 ${isPredicting ? 'animate-spin' : ''}`} />
             <span>{isPredicting ? 'Predicting...' : '2. Start Prediction'}</span>
@@ -126,38 +126,38 @@ export const GoogleSheetsManager: React.FC<GoogleSheetsManagerProps> = ({
       </div>
 
       {/* Live Supabase Sync Visibility Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <div className="p-3.5 rounded-2xl liquid-glass-card border border-white/10 flex items-center justify-between">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="p-4 rounded-2xl liquid-glass-card border border-white/10 flex items-center justify-between gap-3">
           <div>
-            <span className="text-[11px] text-slate-400 block">Customers in Supabase</span>
-            <span className="text-lg font-black text-white">{customersInDbCount}</span>
+            <span className="text-xs text-slate-400 block">Customers in Supabase</span>
+            <span className="text-lg font-black text-white tabular-nums">{customersInDbCount}</span>
           </div>
-          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30">
+          <span className="badge font-mono bg-purple-500/15 text-purple-300 border-purple-500/30">
             crr_customers
           </span>
         </div>
-        <div className="p-3.5 rounded-2xl liquid-glass-card border border-white/10 flex items-center justify-between">
+        <div className="p-4 rounded-2xl liquid-glass-card border border-white/10 flex items-center justify-between gap-3">
           <div>
-            <span className="text-[11px] text-slate-400 block">Orders Synced in Supabase</span>
-            <span className="text-lg font-black text-cyan-300">{ordersInDbCount}</span>
+            <span className="text-xs text-slate-400 block">Orders Synced in Supabase</span>
+            <span className="text-lg font-black text-cyan-300 tabular-nums">{ordersInDbCount}</span>
           </div>
-          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 truncate max-w-[140px]">
+          <span className="badge font-mono bg-cyan-500/15 text-cyan-300 border-cyan-500/30 truncate max-w-[140px]">
             org_{orgSlug}_orders
           </span>
         </div>
-        <div className="p-3.5 rounded-2xl liquid-glass-card border border-white/10 flex items-center justify-between">
+        <div className="p-4 rounded-2xl liquid-glass-card border border-white/10 flex items-center justify-between gap-3">
           <div>
-            <span className="text-[11px] text-slate-400 block">AI Predictions Generated</span>
-            <span className="text-lg font-black text-emerald-300">{predictionsInDbCount}</span>
+            <span className="text-xs text-slate-400 block">AI Predictions Generated</span>
+            <span className="text-lg font-black text-emerald-300 tabular-nums">{predictionsInDbCount}</span>
           </div>
-          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 truncate max-w-[140px]">
+          <span className="badge font-mono bg-emerald-500/15 text-emerald-300 border-emerald-500/30 truncate max-w-[140px]">
             org_{orgSlug}_predictions
           </span>
         </div>
       </div>
 
       {syncFeedback && (
-        <div className={`p-3 rounded-xl border text-xs flex items-center gap-2 animate-in fade-in ${
+        <div className={`p-3.5 rounded-xl border text-xs flex items-center gap-2 animate-in fade-in ${
           syncFeedback.success
             ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
             : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
@@ -172,7 +172,7 @@ export const GoogleSheetsManager: React.FC<GoogleSheetsManagerProps> = ({
       )}
 
       {/* Drag & Drop CSV / Excel / PDF Upload */}
-      <div className="p-4 rounded-2xl liquid-glass border border-white/10">
+      <div className="p-5 rounded-2xl liquid-glass border border-white/10">
         <FileDropZone
           compact
           onFilesParsed={async (newFiles) => {
@@ -185,6 +185,14 @@ export const GoogleSheetsManager: React.FC<GoogleSheetsManagerProps> = ({
       </div>
 
       {/* Sheet Cards */}
+      {sheets.length === 0 ? (
+        <div className="empty-state space-y-2">
+          <p className="text-sm font-semibold text-white">No sheets or files connected yet</p>
+          <p className="helper-text max-w-md mx-auto">
+            Upload a CSV or Excel ledger above, or launch the guided tour to connect Google Sheets.
+          </p>
+        </div>
+      ) : (
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {sheets.map((sheet, index) => {
           const isEditing = editingSheetId === sheet.id;
@@ -197,41 +205,42 @@ export const GoogleSheetsManager: React.FC<GoogleSheetsManagerProps> = ({
               <div className="space-y-3">
                 {/* Header */}
                 <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="w-6 h-6 rounded-lg bg-cyan-400/20 text-cyan-300 flex items-center justify-center text-xs font-bold border border-cyan-400/30">
+                  <div className="flex items-center gap-2.5">
+                    <span className="w-6 h-6 rounded-lg bg-cyan-400/20 text-cyan-300 flex items-center justify-center text-xs font-bold border border-cyan-400/30 shrink-0">
                       {index + 1}
                     </span>
                     <div>
-                      <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                        {sheet.name}
+                      <h4 className="text-sm font-bold text-white flex flex-wrap items-center gap-2">
+                        <span>{sheet.name}</span>
                         {sheet.type === 'previous_orders' && (
-                          <span className="text-[10px] px-1.5 py-0.2 rounded bg-cyan-500/15 text-cyan-300 font-semibold border border-cyan-500/30">
+                          <span className="badge bg-cyan-500/15 text-cyan-300 border-cyan-500/30">
                             ORDERS
                           </span>
                         )}
                         {sheet.type === 'customer_contacts' && (
-                          <span className="text-[10px] px-1.5 py-0.2 rounded bg-purple-500/15 text-purple-300 font-semibold border border-purple-500/30">
+                          <span className="badge bg-purple-500/15 text-purple-300 border-purple-500/30">
                             CONTACTS
                           </span>
                         )}
                         {sheet.type === 'custom' && (
-                          <span className="text-[10px] px-1.5 py-0.2 rounded bg-emerald-500/15 text-emerald-300 font-semibold border border-emerald-500/30">
+                          <span className="badge bg-emerald-500/15 text-emerald-300 border-emerald-500/30">
                             CUSTOM
                           </span>
                         )}
-                      </h3>
-                      <span className="text-[11px] text-slate-400">Tab: <strong className="text-slate-200">{sheet.tabName}</strong></span>
+                      </h4>
+                      <span className="text-xs text-slate-400">Tab: <strong className="text-slate-200">{sheet.tabName}</strong></span>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1">
                     {sheet.url && (
                       <a
                         href={sheet.url}
                         target="_blank"
                         rel="noreferrer"
                         title="Open in Google Sheets"
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-cyan-300 hover:bg-white/10 transition-colors"
+                        aria-label="Open in Google Sheets"
+                        className="min-w-[36px] min-h-[36px] p-2 rounded-lg text-slate-400 hover:text-cyan-300 hover:bg-white/10 transition-colors flex items-center justify-center"
                       >
                         <ExternalLink className="w-4 h-4" />
                       </a>
@@ -239,7 +248,8 @@ export const GoogleSheetsManager: React.FC<GoogleSheetsManagerProps> = ({
                     <button
                       onClick={() => isEditing ? setEditingSheetId(null) : handleStartEdit(sheet)}
                       title="Edit Sheet Mapping"
-                      className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors"
+                      aria-label="Edit Sheet Mapping"
+                      className="min-w-[36px] min-h-[36px] p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors flex items-center justify-center"
                     >
                       <Edit3 className="w-4 h-4" />
                     </button>
@@ -247,7 +257,8 @@ export const GoogleSheetsManager: React.FC<GoogleSheetsManagerProps> = ({
                       <button
                         onClick={() => onDeleteSheet(sheet.id)}
                         title="Delete Custom Sheet"
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                        aria-label="Delete Custom Sheet"
+                        className="min-w-[36px] min-h-[36px] p-2 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition-colors flex items-center justify-center"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -264,10 +275,10 @@ export const GoogleSheetsManager: React.FC<GoogleSheetsManagerProps> = ({
 
                     {/* Columns breakdown */}
                     <div className="space-y-1.5">
-                      <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider block">
+                      <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider block">
                         Mapped Column Details:
                       </span>
-                      <div className="p-3 rounded-xl bg-black/30 border border-white/5 font-mono text-[11px] text-cyan-200/90 whitespace-pre-wrap leading-relaxed max-h-36 overflow-y-auto">
+                      <div className="p-3 rounded-xl bg-black/30 border border-white/5 font-mono text-xs text-cyan-200/90 whitespace-pre-wrap leading-relaxed max-h-36 overflow-y-auto">
                         {sheet.columnDetails}
                       </div>
                     </div>
@@ -280,8 +291,10 @@ export const GoogleSheetsManager: React.FC<GoogleSheetsManagerProps> = ({
                         type="url"
                         value={editUrl}
                         onChange={(e) => setEditUrl(e.target.value)}
-                        className="w-full px-3 py-2 rounded-xl liquid-glass-input font-mono text-xs"
+                        placeholder="https://docs.google.com/spreadsheets/d/..."
+                        className="w-full min-h-[40px] px-3 py-2 rounded-xl liquid-glass-input font-mono text-xs"
                       />
+                      <p className="helper-text mt-1">Paste the full spreadsheet link shared with the sync service.</p>
                     </div>
                     <div>
                       <label className="block text-slate-300 font-semibold mb-1">Tab Name</label>
@@ -289,7 +302,8 @@ export const GoogleSheetsManager: React.FC<GoogleSheetsManagerProps> = ({
                         type="text"
                         value={editTab}
                         onChange={(e) => setEditTab(e.target.value)}
-                        className="w-full px-3 py-2 rounded-xl liquid-glass-input text-xs"
+                        placeholder="e.g., Orders_History"
+                        className="w-full min-h-[40px] px-3 py-2 rounded-xl liquid-glass-input text-xs"
                       />
                     </div>
                     <div>
@@ -298,7 +312,8 @@ export const GoogleSheetsManager: React.FC<GoogleSheetsManagerProps> = ({
                         type="text"
                         value={editDesc}
                         onChange={(e) => setEditDesc(e.target.value)}
-                        className="w-full px-3 py-2 rounded-xl liquid-glass-input text-xs"
+                        placeholder="Describe what records this sheet contains"
+                        className="w-full min-h-[40px] px-3 py-2 rounded-xl liquid-glass-input text-xs"
                       />
                     </div>
                     <div>
@@ -307,6 +322,7 @@ export const GoogleSheetsManager: React.FC<GoogleSheetsManagerProps> = ({
                         rows={3}
                         value={editCols}
                         onChange={(e) => setEditCols(e.target.value)}
+                        placeholder="List column names and formats (e.g., Order_Date, Customer_Name, Qty)"
                         className="w-full px-3 py-2 rounded-xl liquid-glass-input font-mono text-xs"
                       />
                     </div>
@@ -314,13 +330,13 @@ export const GoogleSheetsManager: React.FC<GoogleSheetsManagerProps> = ({
                     <div className="flex justify-end gap-2 pt-1">
                       <button
                         onClick={() => setEditingSheetId(null)}
-                        className="px-3 py-1.5 rounded-lg text-slate-400 hover:text-white"
+                        className="btn-ghost min-h-[40px] px-3.5 py-2 text-xs"
                       >
                         Cancel
                       </button>
                       <button
                         onClick={() => handleSaveEdit(sheet.id)}
-                        className="px-4 py-1.5 rounded-lg text-xs font-semibold bg-cyan-500 text-slate-950 hover:bg-cyan-400"
+                        className="glass-btn-primary min-h-[40px] px-4 py-2 rounded-xl text-xs"
                       >
                         Save Changes
                       </button>
@@ -330,10 +346,10 @@ export const GoogleSheetsManager: React.FC<GoogleSheetsManagerProps> = ({
               </div>
 
               {/* Card Footer Status */}
-              <div className="pt-3 border-t border-white/10 flex items-center justify-between text-[11px] text-slate-400">
+              <div className="pt-3 border-t border-white/10 flex items-center justify-between text-xs text-slate-400">
                 <div className="flex items-center gap-1.5">
                   <span className={`w-2 h-2 rounded-full ${sheet.status === 'connected' ? 'bg-emerald-400' : 'bg-amber-400 animate-pulse'}`} />
-                  <span>Rows: <strong className="text-slate-200">{sheet.rowCount || 0}</strong></span>
+                  <span>Rows: <strong className="text-slate-200 tabular-nums">{sheet.rowCount || 0}</strong></span>
                 </div>
                 <span className={sheet.status === 'connected' ? 'text-emerald-300 font-medium' : 'text-amber-300 font-medium'}>
                   {sheet.status === 'connected' ? `Synced ✓ (${sheet.lastSyncedAt || 'Live'})` : 'Pending Sync — Click Step 1 above'}
@@ -343,31 +359,38 @@ export const GoogleSheetsManager: React.FC<GoogleSheetsManagerProps> = ({
           );
         })}
       </div>
+      )}
 
       {/* Live Supabase Orders Data Preview */}
       <div className="p-5 rounded-2xl liquid-glass border border-white/10 space-y-3">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="text-sm font-bold text-white">
+            <h3 className="section-title">
               Live Data in Supabase (<code className="text-cyan-300">org_{orgSlug}_orders</code>)
             </h3>
-            <p className="text-xs text-slate-400">
+            <p className="helper-text">
               Showing {ordersPreview.length} most recent records out of {ordersInDbCount} synced orders
             </p>
           </div>
-          <span className="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+          <span className="badge bg-cyan-500/15 text-cyan-300 border-cyan-500/30 tabular-nums">
             {ordersInDbCount} Total Rows
           </span>
         </div>
 
-        {ordersPreview.length === 0 ? (
-          <div className="p-6 rounded-xl border border-dashed border-white/10 text-center text-xs text-slate-400">
+        {isSyncing && ordersPreview.length === 0 ? (
+          <div className="space-y-2 animate-pulse" aria-busy="true">
+            <div className="h-9 rounded-lg bg-white/10" />
+            <div className="h-9 rounded-lg bg-white/5" />
+            <div className="h-9 rounded-lg bg-white/5" />
+          </div>
+        ) : ordersPreview.length === 0 ? (
+          <div className="empty-state">
             No orders synced to Supabase yet for <strong>org_{orgSlug}_orders</strong>. Drop a CSV/Excel/PDF file above or click <strong>1. Ingest Data to Supabase</strong>.
           </div>
         ) : (
-          <div className="overflow-x-auto rounded-xl border border-white/10">
-            <table className="w-full text-left text-xs text-slate-300">
-              <thead className="bg-white/[0.04] text-[11px] uppercase tracking-wider text-slate-400 border-b border-white/10">
+          <div className="overflow-x-auto max-h-96 rounded-xl border border-white/10">
+            <table className="w-full text-left text-xs text-slate-300 glass-table-sticky">
+              <thead className="bg-[#0f172a] text-xs uppercase tracking-wider text-slate-400 border-b border-white/10">
                 <tr>
                   <th className="py-2.5 px-3">Customer / Party</th>
                   <th className="py-2.5 px-3">Order Date</th>
@@ -378,14 +401,14 @@ export const GoogleSheetsManager: React.FC<GoogleSheetsManagerProps> = ({
               </thead>
               <tbody className="divide-y divide-white/5">
                 {ordersPreview.map((row) => (
-                  <tr key={row.id} className="hover:bg-white/[0.03]">
-                    <td className="py-2 px-3 font-medium text-white">{row.customerName}</td>
-                    <td className="py-2 px-3 font-mono text-cyan-300">{row.orderDate}</td>
-                    <td className="py-2 px-3 text-slate-300 truncate max-w-[220px]">{row.productName}</td>
-                    <td className="py-2 px-3 text-right font-semibold text-emerald-300">
+                  <tr key={row.id} className="hover:bg-white/[0.04] transition-colors">
+                    <td className="py-2.5 px-3 font-medium text-white">{row.customerName}</td>
+                    <td className="py-2.5 px-3 font-mono text-cyan-300">{row.orderDate}</td>
+                    <td className="py-2.5 px-3 text-slate-300 truncate max-w-[220px]">{row.productName}</td>
+                    <td className="py-2.5 px-3 text-right font-semibold text-emerald-300 tabular-nums">
                       {row.quantity} {row.quantityUnit}
                     </td>
-                    <td className="py-2 px-3 text-right text-slate-300">
+                    <td className="py-2.5 px-3 text-right text-slate-300 tabular-nums">
                       {row.totalAmount > 0 ? row.totalAmount.toLocaleString() : '-'}
                     </td>
                   </tr>

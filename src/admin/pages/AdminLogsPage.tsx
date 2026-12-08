@@ -54,7 +54,7 @@ export const AdminLogsPage: React.FC = () => {
       render: (l) => (
         <div>
           <p className="font-bold text-white">{l.actor_email || 'System'}</p>
-          <p className="text-[10px] font-mono text-slate-400">{l.actor_user_id || '—'}</p>
+          <p className="text-xs font-mono text-slate-400">{l.actor_user_id || '—'}</p>
         </div>
       )
     },
@@ -64,7 +64,7 @@ export const AdminLogsPage: React.FC = () => {
       render: (l) => (
         <div>
           <p className="font-semibold text-cyan-300">{l.action}</p>
-          <p className="text-[10px] text-slate-400">
+          <p className="text-xs text-slate-400">
             {l.target_type || ''} {l.target_id ? `• ${l.target_id}` : ''}
           </p>
         </div>
@@ -83,7 +83,7 @@ export const AdminLogsPage: React.FC = () => {
     {
       key: 'time',
       header: 'Timestamp',
-      render: (l) => <span className="text-[11px] text-slate-400">{formatDateTime(l.created_at)}</span>
+      render: (l) => <span className="text-xs text-slate-400">{formatDateTime(l.created_at)}</span>
     }
   ];
 

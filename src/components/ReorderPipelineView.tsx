@@ -158,27 +158,29 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
   return (
     <div className="space-y-4">
       {/* Search & Filter Bar */}
-      <div className="p-3 rounded-2xl liquid-glass border border-white/10 flex flex-col sm:flex-row items-center justify-between gap-3">
+      <div className="p-4 rounded-2xl liquid-glass border border-white/10 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
         <div className="relative w-full sm:w-80">
-          <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
+          <Search className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
           <input
             type="text"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Search accounts, products, contacts..."
-            className="w-full pl-9 pr-3 py-2 rounded-xl liquid-glass-input text-xs"
+            aria-label="Search reorder pipeline"
+            placeholder="Search by customer, product, or contact..."
+            className="w-full min-h-[40px] pl-9 pr-3 py-2 rounded-xl liquid-glass-input text-xs"
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
-          <div className="flex items-center gap-1.5 text-xs text-slate-400">
-            <Filter className="w-3.5 h-3.5" />
+        <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto justify-end">
+          <label htmlFor="pipeline-rep-filter" className="flex items-center gap-1.5 text-xs text-slate-300">
+            <Filter className="w-3.5 h-3.5 text-slate-400" />
             <span>Sales Rep:</span>
-          </div>
+          </label>
           <select
+            id="pipeline-rep-filter"
             value={salesRepFilter}
             onChange={(e) => setSalesRepFilter(e.target.value)}
-            className="liquid-glass-input px-3 py-1.5 rounded-xl text-xs font-medium cursor-pointer"
+            className="liquid-glass-input min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-medium cursor-pointer"
           >
             <option value="all">All Sales Reps</option>
             {uniqueReps.map(rep => (
@@ -189,7 +191,7 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
           <button
             onClick={() => onRunPrediction()}
             disabled={isPredicting}
-            className="px-4 py-2 rounded-xl text-xs font-bold glass-btn-primary flex items-center gap-1.5"
+            className="min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold glass-btn-primary flex items-center gap-1.5"
             title="Run Claude AI Prediction across all ingested customer orders"
           >
             <Sparkles className={`w-3.5 h-3.5 ${isPredicting ? 'animate-spin' : ''}`} />
@@ -198,13 +200,36 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
         </div>
       </div>
 
+      {/* Loading Skeleton while predicting with empty pipeline */}
+      {isPredicting && items.length === 0 && (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4 animate-pulse" aria-busy="true">
+          {STAGES.map(stage => (
+            <div key={stage.key} className="rounded-2xl liquid-glass border border-white/10 p-4 min-h-[220px] space-y-3">
+              <div className="h-4 w-2/3 rounded bg-white/10" />
+              <div className="h-24 rounded-xl bg-white/5" />
+              <div className="h-24 rounded-xl bg-white/5" />
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Friendly Empty State when no predictions yet */}
+      {!isPredicting && items.length === 0 && (
+        <div className="empty-state space-y-2">
+          <p className="text-sm font-semibold text-white">No reorder predictions yet</p>
+          <p className="helper-text max-w-md mx-auto">
+            Sync your order history in Google Sheets Hub, then click &ldquo;Start Prediction&rdquo; above to forecast upcoming customer reorders.
+          </p>
+        </div>
+      )}
+
       {/* Overdue Alerts */}
       {overdueItems.length > 0 && (
-        <div className="p-3.5 rounded-2xl border border-rose-500/35 bg-gradient-to-r from-rose-500/15 via-amber-500/10 to-rose-500/15 space-y-2.5">
+        <div className="p-4 rounded-2xl border border-rose-500/35 bg-gradient-to-r from-rose-500/15 via-amber-500/10 to-rose-500/15 space-y-3">
           <div className="flex items-center gap-2 text-xs font-bold text-rose-300">
             <AlertCircle className="w-4 h-4 text-rose-400" />
             <span>Overdue Alerts</span>
-            <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-200 border border-rose-500/30">
+            <span className="badge bg-rose-500/20 text-rose-200 border-rose-500/30">
               {overdueItems.length}
             </span>
           </div>
@@ -229,13 +254,13 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
                   <button
                     onClick={() => handleStartDay0(item.id)}
                     disabled={Boolean(startingIds[item.id])}
-                    className="px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 hover:bg-cyan-500/30 transition-all flex items-center justify-center gap-1 disabled:opacity-50"
+                    className="min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 hover:bg-cyan-500/30 transition-all flex items-center justify-center gap-1.5 disabled:opacity-50"
                   >
-                    <PhoneCall className={`w-3 h-3 ${startingIds[item.id] ? 'animate-spin' : ''}`} />
+                    <PhoneCall className={`w-3.5 h-3.5 ${startingIds[item.id] ? 'animate-spin' : ''}`} />
                     <span>{startingIds[item.id] ? 'Starting...' : 'Trigger Day 0 Sequence'}</span>
                   </button>
                   {actionErrors[item.id] && (
-                    <span className="text-[10px] text-rose-400">{actionErrors[item.id]}</span>
+                    <span className="text-xs text-rose-400">{actionErrors[item.id]}</span>
                   )}
                 </div>
               </div>
@@ -245,19 +270,19 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
       )}
 
       {/* Kanban Stage Columns */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3.5">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
         {STAGES.map(stage => {
           const stageItems = filteredItems.filter(i => i.stage === stage.key && i.daysUntilReorder >= 0);
 
           return (
             <div 
               key={stage.key}
-              className="flex flex-col rounded-2xl liquid-glass border border-white/10 p-3 min-h-[480px] bg-white/[0.02]"
+              className="flex flex-col rounded-2xl liquid-glass border border-white/10 p-4 min-h-[480px] bg-white/[0.02]"
             >
               {/* Column Header */}
               <div className="flex items-center justify-between pb-3 mb-3 border-b border-white/10">
                 <span className="text-xs font-bold text-white tracking-tight">{stage.title}</span>
-                <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full border ${stage.bgBadge} ${stage.countColor}`}>
+                <span className={`badge ${stage.bgBadge} ${stage.countColor}`}>
                   {stageItems.length}
                 </span>
               </div>
@@ -265,51 +290,51 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
               {/* Column Cards */}
               <div className="space-y-3 flex-1 overflow-y-auto">
                 {stageItems.length === 0 ? (
-                  <div className="h-32 flex flex-col items-center justify-center text-center p-3 text-slate-500 text-xs border border-dashed border-white/5 rounded-xl">
-                    <span>No cycles in this stage</span>
+                  <div className="empty-state py-6 px-3 text-xs">
+                    <span>No customers in this stage</span>
                   </div>
                 ) : (
                   stageItems.map(item => (
                     <div
                       key={item.id}
-                      className="p-3.5 rounded-xl liquid-glass-card border border-white/10 space-y-2.5 transition-all group"
+                      className="p-4 rounded-xl liquid-glass-card border border-white/10 space-y-2.5 transition-all group"
                     >
                       {/* Customer Name & Probability */}
-                      <div className="flex items-start justify-between gap-1">
+                      <div className="flex items-start justify-between gap-2">
                         <div>
                           <h4 className="text-xs font-bold text-white group-hover:text-cyan-300 transition-colors">
                             {item.customerName}
                           </h4>
-                          <span className="text-[11px] text-slate-400 block">{item.contactPerson}</span>
+                          <span className="text-xs text-slate-400 block">{item.contactPerson}</span>
                         </div>
                         <span 
                           title="Replenishment Probability"
-                          className="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+                          className="shrink-0 badge bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
                         >
                           {item.reorderProbability}%
                         </span>
                       </div>
 
                       {/* Product Preference, Predicted Quantity & Last Order */}
-                      <div className="p-2 rounded-lg bg-black/20 text-[11px] text-slate-300 border border-white/5 space-y-1">
+                      <div className="p-2.5 rounded-lg bg-black/20 text-xs text-slate-300 border border-white/5 space-y-1">
                         <div className="text-cyan-200/90 font-medium line-clamp-1">
                           {item.productPreference}
                         </div>
                         {item.predictedOrderQuantity !== undefined && (
-                          <div className="flex items-center justify-between text-[10px] pt-0.5">
+                          <div className="flex items-center justify-between text-xs pt-0.5">
                             <span className="text-emerald-300 font-bold">
                               Predicted Qty: {item.predictedOrderQuantity} {item.quantityUnit || 'units'}
                             </span>
                             {item.trend && (
-                              <span className="px-1.5 py-0.2 rounded bg-white/10 text-slate-300 capitalize">
+                              <span className="px-1.5 py-0.5 rounded bg-white/10 text-slate-300 capitalize">
                                 {item.trend}
                               </span>
                             )}
                           </div>
                         )}
-                        <div className="flex justify-between text-[10px] text-slate-400">
+                        <div className="flex justify-between text-xs text-slate-400">
                           <span>Last: {item.lastOrderQuantity}</span>
-                          <span>
+                          <span className="tabular-nums">
                             {(() => {
                               const curr = getCurrencyCode(item.currency || orgCurrency);
                               return `${curr ? `${curr} ` : ''}${item.lastOrderValue.toLocaleString()}`;
@@ -319,7 +344,7 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
                       </div>
 
                       {item.aiReasoning && (
-                        <p className="text-[10px] text-slate-400 leading-snug line-clamp-2 italic">
+                        <p className="text-xs text-slate-400 leading-snug line-clamp-2 italic">
                           &ldquo;{item.aiReasoning}&rdquo;
                         </p>
                       )}
@@ -332,13 +357,13 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
                         const ts = formatTouchpointTime(latest.responded_at || latest.contacted_at);
                         const isExpanded = Boolean(expandedTimelineIds[item.id]);
                         return (
-                          <div className="p-2 rounded-lg bg-black/25 border border-white/10 space-y-1.5 text-[10px]">
+                          <div className="p-2.5 rounded-lg bg-black/25 border border-white/10 space-y-1.5 text-xs">
                             <div className="flex items-center justify-between gap-1.5 flex-wrap">
                               <div className="flex items-center gap-1.5">
                                 <span className="px-1.5 py-0.5 rounded bg-white/10 text-slate-200 uppercase font-semibold">
                                   {latest.channel}
                                 </span>
-                                <span className={`px-1.5 py-0.5 rounded-full border font-semibold uppercase ${getOutreachBadgeClass(latest.outreach_status)}`}>
+                                <span className={`badge uppercase ${getOutreachBadgeClass(latest.outreach_status)}`}>
                                   {latest.outreach_status}
                                 </span>
                               </div>
@@ -352,7 +377,7 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
                                 <button
                                   onClick={() => handleRetry(latest.id, item.customerId, item.id)}
                                   disabled={Boolean(retryingIds[latest.id])}
-                                  className="px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 hover:bg-rose-500/30 font-semibold disabled:opacity-50"
+                                  className="min-h-[32px] px-2.5 py-1 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 hover:bg-rose-500/30 font-semibold disabled:opacity-50"
                                 >
                                   {retryingIds[latest.id] ? 'Retrying...' : 'Retry'}
                                 </button>
@@ -360,10 +385,10 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setExpandedTimelineIds(prev => ({ ...prev, [item.id]: !isExpanded }))}
-                                className="text-cyan-300 hover:text-cyan-200 flex items-center gap-0.5 font-medium"
+                                className="min-h-[32px] text-cyan-300 hover:text-cyan-200 flex items-center gap-0.5 font-medium"
                               >
                                 <span>Timeline ({rows.length})</span>
-                                {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                                {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
                               </button>
                             </div>
                             {isExpanded && (
@@ -371,16 +396,16 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
                                 {rows.map(r => {
                                   const rTs = formatTouchpointTime(r.responded_at || r.contacted_at);
                                   return (
-                                    <div key={r.id} className="p-1.5 rounded bg-white/[0.03] border border-white/5 space-y-0.5">
+                                    <div key={r.id} className="p-2 rounded bg-white/[0.03] border border-white/5 space-y-0.5">
                                       <div className="flex items-center justify-between gap-1 flex-wrap">
                                         <div className="flex items-center gap-1">
                                           <span className="text-slate-400">#{r.touchpoint_number}</span>
                                           <span className="uppercase text-slate-200 font-semibold">{r.channel}</span>
-                                          <span className={`px-1 py-0.2 rounded-full border text-[9px] uppercase font-semibold ${getOutreachBadgeClass(r.outreach_status)}`}>
+                                          <span className={`badge uppercase ${getOutreachBadgeClass(r.outreach_status)}`}>
                                             {r.outreach_status}
                                           </span>
                                         </div>
-                                        {rTs && <span className="text-[9px] text-slate-500">{rTs}</span>}
+                                        {rTs && <span className="text-xs text-slate-400">{rTs}</span>}
                                       </div>
                                       <p className="text-slate-300 leading-snug">{r.message_content}</p>
                                       {r.response_message && (
@@ -390,7 +415,7 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
                                         <button
                                           onClick={() => handleRetry(r.id, item.customerId, item.id)}
                                           disabled={Boolean(retryingIds[r.id])}
-                                          className="mt-0.5 px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 hover:bg-rose-500/30 font-semibold disabled:opacity-50"
+                                          className="mt-1 px-2.5 py-1 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 hover:bg-rose-500/30 font-semibold disabled:opacity-50"
                                         >
                                           {retryingIds[r.id] ? 'Retrying...' : 'Retry'}
                                         </button>
@@ -405,9 +430,9 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
                       })()}
 
                       {/* Cadence Timing */}
-                      <div className="flex items-center justify-between text-[10px] text-slate-400 pt-0.5">
+                      <div className="flex items-center justify-between text-xs text-slate-400 pt-0.5">
                         <div className="flex items-center gap-1">
-                          <Clock className="w-3 h-3 text-cyan-400" />
+                          <Clock className="w-3.5 h-3.5 text-cyan-400" />
                           <span>
                             {item.daysUntilReorder <= 0
                               ? `Due (${Math.abs(item.daysUntilReorder)}d ago)`
@@ -424,26 +449,26 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
                           <button
                             onClick={() => handleStartDay0(item.id)}
                             disabled={Boolean(startingIds[item.id])}
-                            className="w-full py-1.5 rounded-lg text-[11px] font-semibold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 hover:bg-cyan-500/30 transition-all flex items-center justify-center gap-1 disabled:opacity-50"
+                            className="w-full min-h-[40px] py-2 rounded-lg text-xs font-semibold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 hover:bg-cyan-500/30 transition-all flex items-center justify-center gap-1.5 disabled:opacity-50"
                           >
-                            <PhoneCall className={`w-3 h-3 ${startingIds[item.id] ? 'animate-spin' : ''}`} />
+                            <PhoneCall className={`w-3.5 h-3.5 ${startingIds[item.id] ? 'animate-spin' : ''}`} />
                             <span>{startingIds[item.id] ? 'Starting...' : 'Trigger Day 0 Sequence'}</span>
                           </button>
                         )}
 
                         {item.stage === 'day0_outreach' && (
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-[10px] text-slate-400 flex items-center gap-1">
-                              <MessageSquare className="w-3 h-3 text-cyan-400" />
+                            <span className="text-xs text-slate-400 flex items-center gap-1">
+                              <MessageSquare className="w-3.5 h-3.5 text-cyan-400" />
                               Awaiting customer reply
                             </span>
                             {onRefreshPipeline && (
                               <button
                                 type="button"
                                 onClick={() => onRefreshPipeline()}
-                                className="px-2 py-1 rounded-lg text-[10px] font-semibold bg-white/5 text-slate-300 border border-white/10 hover:bg-white/10 flex items-center gap-1"
+                                className="btn-secondary px-2.5 py-1.5 text-xs"
                               >
-                                <RefreshCw className="w-2.5 h-2.5" />
+                                <RefreshCw className="w-3 h-3" />
                                 <span>Refresh</span>
                               </button>
                             )}
@@ -453,17 +478,17 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
                         {item.stage === 'interest_captured' && (
                           <button
                             onClick={() => onOpenRateModal(item)}
-                            className="w-full py-1.5 rounded-lg text-[11px] font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 transition-all shadow-glass flex items-center justify-center gap-1 animate-pulse"
+                            className="w-full min-h-[40px] py-2 rounded-lg text-xs font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 transition-all shadow-glass flex items-center justify-center gap-1.5 animate-pulse"
                           >
-                            <FileText className="w-3 h-3 text-slate-950" />
+                            <FileText className="w-3.5 h-3.5 text-slate-950" />
                             <span>Input Rate & Issue Quote</span>
                           </button>
                         )}
 
                         {item.stage === 'quote_sent' && (
                           <div className="space-y-1.5">
-                            <div className="text-[10px] text-purple-300 flex justify-between">
-                              <span>
+                            <div className="text-xs text-purple-300 flex justify-between">
+                              <span className="tabular-nums">
                                 Quote Active ({(() => {
                                   const curr = getCurrencyCode(item.currency || orgCurrency);
                                   const amt = item.quoteAmount !== undefined ? item.quoteAmount.toLocaleString() : '-';
@@ -475,23 +500,23 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
                             <button
                               onClick={() => handleTransition(item.id, 'order_confirmed')}
                               disabled={Boolean(transitioningIds[item.id])}
-                              className="w-full py-1.5 rounded-lg text-[11px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/30 transition-all flex items-center justify-center gap-1 disabled:opacity-50"
+                              className="w-full min-h-[40px] py-2 rounded-lg text-xs font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/30 transition-all flex items-center justify-center gap-1.5 disabled:opacity-50"
                             >
-                              <CheckCircle2 className="w-3 h-3" />
+                              <CheckCircle2 className="w-3.5 h-3.5" />
                               <span>{transitioningIds[item.id] ? 'Confirming...' : 'Mark Confirmed PO'}</span>
                             </button>
                           </div>
                         )}
 
                         {item.stage === 'order_confirmed' && (
-                          <div className="text-[10px] text-emerald-400 font-medium flex items-center justify-center gap-1 py-1 bg-emerald-500/10 rounded-lg border border-emerald-500/20">
-                            <CheckCircle2 className="w-3 h-3" />
+                          <div className="text-xs text-emerald-400 font-medium flex items-center justify-center gap-1.5 py-2 bg-emerald-500/10 rounded-lg border border-emerald-500/20">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
                             <span>Logged to P5 Stock Ledger</span>
                           </div>
                         )}
 
                         {actionErrors[item.id] && (
-                          <p className="text-[10px] text-rose-400 leading-snug">{actionErrors[item.id]}</p>
+                          <p className="text-xs text-rose-400 leading-snug">{actionErrors[item.id]}</p>
                         )}
 
                       </div>

@@ -71,7 +71,7 @@ export const AdminUsersPage: React.FC = () => {
       render: (m) => (
         <div>
           <p className="font-bold text-white">{m.user_email || 'Auth email unavailable'}</p>
-          <p className="text-[10px] font-mono text-slate-400">{m.user_id}</p>
+          <p className="text-xs font-mono text-slate-400">{m.user_id}</p>
         </div>
       )
     },
@@ -81,7 +81,7 @@ export const AdminUsersPage: React.FC = () => {
       render: (m) => (
         <div>
           <p className="font-semibold text-cyan-300">{m.organization_name}</p>
-          <p className="text-[10px] text-slate-400">{m.industry_vertical || '—'}</p>
+          <p className="text-xs text-slate-400">{m.industry_vertical || '—'}</p>
         </div>
       )
     },
@@ -93,7 +93,7 @@ export const AdminUsersPage: React.FC = () => {
     {
       key: 'created',
       header: 'Joined At',
-      render: (m) => <span className="text-[11px] text-slate-400">{formatDateTime(m.created_at)}</span>
+      render: (m) => <span className="text-xs text-slate-400">{formatDateTime(m.created_at)}</span>
     }
   ];
 
@@ -104,7 +104,7 @@ export const AdminUsersPage: React.FC = () => {
       render: (u) => (
         <div>
           <p className="font-bold text-white">{u.email || 'No email'}</p>
-          <p className="text-[10px] font-mono text-slate-400">{u.id}</p>
+          <p className="text-xs font-mono text-slate-400">{u.id}</p>
         </div>
       )
     },
@@ -115,7 +115,7 @@ export const AdminUsersPage: React.FC = () => {
         u.platform_admin ? (
           <StatusBadge value={u.platform_role || 'platform_admin'} tone="emerald" />
         ) : (
-          <span className="text-[11px] text-slate-500">Standard User (Not Admin)</span>
+          <span className="text-xs text-slate-500">Standard User (Not Admin)</span>
         )
     },
     {
@@ -123,11 +123,11 @@ export const AdminUsersPage: React.FC = () => {
       header: 'Organization Memberships',
       render: (u) =>
         u.memberships.length === 0 ? (
-          <span className="text-[11px] text-slate-500">None</span>
+          <span className="text-xs text-slate-500">None</span>
         ) : (
           <div className="flex flex-wrap gap-1">
             {u.memberships.map((m) => (
-              <span key={`${u.id}-${m.organisation_id}`} className="text-[10px] px-2 py-0.5 rounded bg-white/5 border border-white/10 text-slate-200">
+              <span key={`${u.id}-${m.organisation_id}`} className="text-xs px-2 py-0.5 rounded bg-white/5 border border-white/10 text-slate-200">
                 {m.organization_name} ({m.role})
               </span>
             ))}
@@ -137,7 +137,7 @@ export const AdminUsersPage: React.FC = () => {
     {
       key: 'last_signin',
       header: 'Last Sign In',
-      render: (u) => <span className="text-[11px] text-slate-400">{formatDateTime(u.last_sign_in_at)}</span>
+      render: (u) => <span className="text-xs text-slate-400">{formatDateTime(u.last_sign_in_at)}</span>
     }
   ];
 

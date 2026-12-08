@@ -27,6 +27,7 @@ interface NavbarProps {
   onModuleSelect: (moduleId: string) => void;
   onOpenOnboarding: () => void;
   onOpenIntegrations: () => void;
+  onOpenHelp: () => void;
   supabaseConnected: boolean;
   n8nConnected: boolean;
   onToggleSidebar: () => void;
@@ -40,13 +41,14 @@ export const Navbar: React.FC<NavbarProps> = ({
   onModuleSelect,
   onOpenOnboarding,
   onOpenIntegrations,
+  onOpenHelp,
   supabaseConnected,
   n8nConnected,
   onToggleSidebar,
   isSidebarOpen
 }) => {
   return (
-    <header className="sticky top-0 z-40 w-full max-w-full liquid-glass border-b border-white/10 px-4 lg:px-6 py-3.5 transition-all">
+    <header className="sticky top-0 z-40 w-full max-w-full liquid-glass border-b border-white/10 px-4 lg:px-6 py-3 transition-all">
       <div className="flex items-center justify-between gap-3 w-full max-w-full">
         
         {/* Left: Sidebar Toggle + Brand & Pod Badge */}
@@ -56,7 +58,8 @@ export const Navbar: React.FC<NavbarProps> = ({
           <button
             onClick={onToggleSidebar}
             title={isSidebarOpen ? "Close Sidebar" : "Open Navigation Sidebar"}
-            className="p-2 rounded-xl liquid-glass-interactive text-slate-300 hover:text-cyan-300 border border-white/10 hover:border-cyan-400/40 transition-all flex items-center justify-center group"
+            aria-label={isSidebarOpen ? "Close Sidebar" : "Open Navigation Sidebar"}
+            className="min-w-[40px] min-h-[40px] p-2 rounded-xl liquid-glass-interactive text-slate-300 hover:text-cyan-300 border border-white/10 hover:border-cyan-400/40 transition-all flex items-center justify-center group"
           >
             <Menu className="w-5 h-5 text-slate-300 group-hover:text-cyan-400 transition-colors" />
           </button>
@@ -77,11 +80,11 @@ export const Navbar: React.FC<NavbarProps> = ({
                 <span className="font-extrabold text-base tracking-tight bg-gradient-to-r from-white via-slate-100 to-slate-300 bg-clip-text text-transparent">
                   OPERATIONS POD
                 </span>
-                <span className="text-[10px] font-semibold uppercase tracking-widest px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                <span className="hidden sm:inline-block text-xs font-semibold uppercase tracking-widest px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
                   P1 • CRR
                 </span>
               </div>
-              <p className="text-[11px] text-slate-400 font-medium">Customer Reorder & Quotation Engine</p>
+              <p className="hidden sm:block text-xs text-slate-400 font-medium">Customer Reorder & Quotation Engine</p>
             </div>
           </div>
         </div>
@@ -95,7 +98,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 key={mod.id}
                 onClick={() => onModuleSelect(mod.id)}
                 title={`${mod.code}: ${mod.name} (${mod.basedOn})`}
-                className={`relative shrink-0 whitespace-nowrap px-3 py-1.5 rounded-xl text-xs font-medium transition-all flex items-center gap-1.5 ${
+                className={`relative shrink-0 whitespace-nowrap min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-medium transition-all flex items-center gap-1.5 ${
                   isActive
                     ? 'bg-gradient-to-r from-cyan-500/20 to-purple-500/20 text-cyan-300 border border-cyan-400/30 shadow-glass-inset'
                     : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.05]'
@@ -105,19 +108,19 @@ export const Navbar: React.FC<NavbarProps> = ({
                 <span className="font-semibold">{mod.code}</span>
                 <span className="truncate max-w-[90px]">{mod.code === 'P1' ? 'CRR Engine' : mod.code === 'P4' ? 'Audit PO' : mod.code === 'P5' ? 'Inventory' : mod.code === 'P6' ? 'Analytics' : mod.name.split(' ')[1]}</span>
                 {mod.code === 'P1' && (
-                  <span className="text-[9px] px-1 py-0.2 rounded bg-cyan-400/20 text-cyan-300 font-bold ml-0.5">ACTIVE</span>
+                  <span className="text-xs px-1.5 py-0.5 rounded bg-cyan-400/20 text-cyan-300 font-bold ml-0.5">ACTIVE</span>
                 )}
               </button>
             );
           })}
         </div>
 
-        {/* Right Actions: Plan, Voice Credits, Receivables Recovery link, Setup & Integrations */}
+        {/* Right Actions: Connection Status, Plan, Voice Credits, Receivables Recovery, Help & Tour */}
         <div className="flex items-center gap-2 shrink-0">
           
           {/* Plan Selector */}
-          <div className="hidden sm:flex items-center gap-1.5 liquid-glass-pill px-2.5 py-1 rounded-xl text-xs border border-white/10">
-            <span className="text-[11px] text-slate-400 font-medium">Plan:</span>
+          <div className="hidden sm:flex items-center gap-1.5 liquid-glass-pill px-2.5 py-1.5 min-h-[40px] rounded-xl text-xs border border-white/10">
+            <span className="text-xs text-slate-400 font-medium">Plan:</span>
             <select
               value={plan}
               onChange={(e) => onPlanChange(e.target.value as PlanTier)}
@@ -133,11 +136,34 @@ export const Navbar: React.FC<NavbarProps> = ({
           {/* Voice Credits Meter Pill (Growth & Enterprise) */}
           <div 
             title="Shared AI Voice outreach pool (Sec 5 in doc)"
-            className="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs liquid-glass-pill border border-purple-500/25 bg-purple-500/10 text-purple-200"
+            className="hidden xl:flex items-center gap-1.5 px-2.5 py-1.5 min-h-[40px] rounded-xl text-xs liquid-glass-pill border border-purple-500/25 bg-purple-500/10 text-purple-200"
           >
             <PhoneCall className="w-3.5 h-3.5 text-purple-400" />
             <span className="font-semibold">{plan === 'growth' ? '450' : plan === 'enterprise' ? '2,250' : '0'}</span>
-            <span className="text-[10px] text-purple-300/70">voice credits</span>
+            <span className="text-xs text-purple-300/80">voice credits</span>
+          </div>
+
+          {/* Connection Status Dots (Supabase & n8n) */}
+          <div className="hidden md:flex items-center gap-1 liquid-glass-pill px-2 py-1 min-h-[40px] rounded-xl border border-white/10">
+            <button
+              type="button"
+              onClick={onOpenIntegrations}
+              title={supabaseConnected ? 'Connected' : 'Not connected – click to set up'}
+              className="flex items-center gap-1.5 px-2 py-1 rounded-lg text-xs text-slate-300 hover:text-white hover:bg-white/[0.06] transition-colors"
+            >
+              <span className={`w-2 h-2 rounded-full ${supabaseConnected ? 'bg-emerald-400' : 'bg-amber-400'}`} />
+              <span>Supabase</span>
+            </button>
+            <span className="text-white/15">|</span>
+            <button
+              type="button"
+              onClick={onOpenIntegrations}
+              title={n8nConnected ? 'Connected' : 'Not connected – click to set up'}
+              className="flex items-center gap-1.5 px-2 py-1 rounded-lg text-xs text-slate-300 hover:text-white hover:bg-white/[0.06] transition-colors"
+            >
+              <span className={`w-2 h-2 rounded-full ${n8nConnected ? 'bg-emerald-400' : 'bg-amber-400'}`} />
+              <span>n8n</span>
+            </button>
           </div>
 
           {/* Receivables Recovery Direct Link (Doc Section 6 requirement!) */}
@@ -146,35 +172,36 @@ export const Navbar: React.FC<NavbarProps> = ({
             target="_blank"
             rel="noopener noreferrer"
             title="ScalePods Receivables Recovery standalone SaaS dashboard (Doc Sec 6)"
-            className="hidden lg:flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap bg-amber-500/10 text-amber-300 border border-amber-500/30 hover:bg-amber-500/20 transition-all shadow-glass"
+            className="hidden lg:flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap bg-amber-500/10 text-amber-300 border border-amber-500/30 hover:bg-amber-500/20 transition-all shadow-glass"
           >
             <Flame className="w-3.5 h-3.5 text-amber-400" />
             <span className="hidden 2xl:inline">Receivables Recovery</span>
             <ExternalLink className="w-3 h-3 text-amber-400/80" />
           </a>
 
-          {/* n8n Workflows Trigger */}
+          {/* Help Overview Button */}
           <button
-            onClick={onOpenIntegrations}
-            title="Configure n8n Workflows"
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap liquid-glass-interactive text-slate-200 border border-white/15"
+            type="button"
+            onClick={onOpenHelp}
+            aria-label="Help"
+            title="Platform overview and feature guide"
+            className="btn-secondary min-w-[40px] min-h-[40px] px-2.5 sm:px-3 py-1.5 rounded-xl text-xs whitespace-nowrap"
           >
-            <Database className="w-3.5 h-3.5 text-cyan-400" />
-            <span className="hidden 2xl:inline">n8n Sync</span>
-            {n8nConnected && (
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-            )}
+            <HelpCircle className="w-4 h-4 text-cyan-400" />
+            <span className="hidden sm:inline">Help</span>
           </button>
 
-          {/* First-Time Setup Wizard Re-trigger */}
-          <button
+          {/* First-Time Setup Wizard / Tour Re-trigger */}
+          {/* <button
+            type="button"
             onClick={onOpenOnboarding}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap glass-btn-primary"
-            title="Setup Google Sheets & CRR Engine Parameters"
+            className="flex items-center gap-1.5 min-h-[40px] px-3 sm:px-3.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap glass-btn-primary"
+            title="Take a guided setup tour for Google Sheets & CRR parameters"
           >
-            <FileSpreadsheet className="w-3.5 h-3.5" />
-            <span className="hidden 2xl:inline">Sheet Setup</span>
-          </button>
+            <Sparkles className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Take a tour</span>
+            <span className="sm:hidden">Tour</span>
+          </button> */}
         </div>
 
       </div>

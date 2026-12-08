@@ -62,7 +62,7 @@ export const AdminOrdersPage: React.FC = () => {
       render: (o) => (
         <div>
           <p className="font-mono font-bold text-white">{o.order_number || '—'}</p>
-          <p className="text-[11px] text-cyan-300 font-mono">{o.order_date || 'No date'}</p>
+          <p className="text-xs text-cyan-300 font-mono">{o.order_date || 'No date'}</p>
         </div>
       )
     },
@@ -72,7 +72,7 @@ export const AdminOrdersPage: React.FC = () => {
       render: (o) => (
         <div>
           <p className="font-semibold text-cyan-300">{o._orgName}</p>
-          <code className="text-[10px] text-slate-400">{o._sourceTable}</code>
+          <code className="text-xs text-slate-400">{o._sourceTable}</code>
         </div>
       )
     },
@@ -87,7 +87,7 @@ export const AdminOrdersPage: React.FC = () => {
       render: (o) => (
         <div>
           <p className="text-slate-200 max-w-[220px] truncate">{o.product_name || '—'}</p>
-          {o.product_code && <p className="text-[10px] font-mono text-slate-400">{o.product_code}</p>}
+          {o.product_code && <p className="text-xs font-mono text-slate-400">{o.product_code}</p>}
         </div>
       )
     },
@@ -100,7 +100,7 @@ export const AdminOrdersPage: React.FC = () => {
           <p className="font-bold text-emerald-300">
             {o.quantity ?? 0} {o.quantity_unit || ''}
           </p>
-          <p className="text-[10px] text-slate-400">
+          <p className="text-xs text-slate-400">
             @ {o.unit_price ?? 0} {o.currency || 'USD'}
           </p>
         </div>
@@ -182,48 +182,48 @@ export const AdminOrdersPage: React.FC = () => {
           <div className="space-y-4">
             <div className="grid grid-cols-2 gap-3 p-3.5 rounded-xl bg-white/[0.03] border border-white/10">
               <div>
-                <span className="text-[10px] uppercase text-slate-400">Customer</span>
+                <span className="text-xs uppercase text-slate-400">Customer</span>
                 <p className="font-bold text-white">{selected._customerName}</p>
               </div>
               <div>
-                <span className="text-[10px] uppercase text-slate-400">Order Date</span>
+                <span className="text-xs uppercase text-slate-400">Order Date</span>
                 <p className="font-mono text-cyan-300">{selected.order_date || '—'}</p>
               </div>
               <div>
-                <span className="text-[10px] uppercase text-slate-400">Product</span>
+                <span className="text-xs uppercase text-slate-400">Product</span>
                 <p className="text-slate-200">{selected.product_name || '—'}</p>
               </div>
               <div>
-                <span className="text-[10px] uppercase text-slate-400">Product Code / Line</span>
+                <span className="text-xs uppercase text-slate-400">Product Code / Line</span>
                 <p className="text-slate-200">
                   {selected.product_code || '—'} (Line {selected.order_line_number ?? 1})
                 </p>
               </div>
               <div>
-                <span className="text-[10px] uppercase text-slate-400">Quantity</span>
+                <span className="text-xs uppercase text-slate-400">Quantity</span>
                 <p className="font-bold text-emerald-300">
                   {selected.quantity ?? 0} {selected.quantity_unit || ''}
                 </p>
               </div>
               <div>
-                <span className="text-[10px] uppercase text-slate-400">Unit Price / Total</span>
+                <span className="text-xs uppercase text-slate-400">Unit Price / Total</span>
                 <p className="font-bold text-white">
                   {selected.unit_price ?? 0} / {(selected.total_amount ?? 0).toLocaleString()} {selected.currency || 'USD'}
                 </p>
               </div>
               <div>
-                <span className="text-[10px] uppercase text-slate-400">Source Record ID</span>
-                <p className="font-mono text-[10px] text-slate-400 break-all">{selected.source_record_id || '—'}</p>
+                <span className="text-xs uppercase text-slate-400">Source Record ID</span>
+                <p className="font-mono text-xs text-slate-400 break-all">{selected.source_record_id || '—'}</p>
               </div>
               <div>
-                <span className="text-[10px] uppercase text-slate-400">Created</span>
+                <span className="text-xs uppercase text-slate-400">Created</span>
                 <p className="text-slate-200">{formatDateTime(selected.created_at)}</p>
               </div>
             </div>
 
             <div className="space-y-1.5">
-              <span className="text-[11px] font-bold uppercase text-slate-400">Source Data Payload</span>
-              <pre className="p-3 rounded-xl bg-black/40 border border-white/10 font-mono text-[11px] text-cyan-200 overflow-x-auto">
+              <span className="text-xs font-bold uppercase text-slate-400">Source Data Payload</span>
+              <pre className="p-3 rounded-xl bg-black/40 border border-white/10 font-mono text-xs text-cyan-200 overflow-x-auto">
                 {JSON.stringify(selected.source_data || {}, null, 2)}
               </pre>
             </div>

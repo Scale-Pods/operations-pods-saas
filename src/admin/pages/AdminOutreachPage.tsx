@@ -65,7 +65,7 @@ export const AdminOutreachPage: React.FC = () => {
       render: (r) => (
         <div>
           <p className="font-bold text-white">{r._customerName}</p>
-          <p className="text-[11px] text-cyan-300 font-semibold">{r._orgName}</p>
+          <p className="text-xs text-cyan-300 font-semibold">{r._orgName}</p>
         </div>
       )
     },
@@ -75,7 +75,7 @@ export const AdminOutreachPage: React.FC = () => {
       render: (r) => (
         <div className="space-y-1">
           <StatusBadge value={r.channel} />
-          <p className="text-[10px] text-slate-400">
+          <p className="text-xs text-slate-400">
             {r.direction || 'outbound'} • Touchpoint #{r.touchpoint_number ?? 0}
           </p>
         </div>
@@ -96,7 +96,7 @@ export const AdminOutreachPage: React.FC = () => {
       key: 'timestamps',
       header: 'Contacted / Responded',
       render: (r) => (
-        <div className="text-[11px] space-y-0.5">
+        <div className="text-xs space-y-0.5">
           <p className="text-slate-200">Sent: {formatDateTime(r.contacted_at)}</p>
           <p className="text-slate-400">Reply: {formatDateTime(r.responded_at)}</p>
         </div>
@@ -106,7 +106,7 @@ export const AdminOutreachPage: React.FC = () => {
       key: 'message',
       header: 'Message',
       render: (r) => (
-        <p className="text-[11px] text-slate-300 max-w-[240px] line-clamp-2">{r.message_content || '—'}</p>
+        <p className="text-xs text-slate-300 max-w-[240px] line-clamp-2">{r.message_content || '—'}</p>
       )
     }
   ];
@@ -171,42 +171,42 @@ export const AdminOutreachPage: React.FC = () => {
           <div className="space-y-4">
             <div className="grid grid-cols-2 gap-3 p-3.5 rounded-xl bg-white/[0.03] border border-white/10">
               <div>
-                <span className="text-[10px] uppercase text-slate-400">Channel / Direction</span>
+                <span className="text-xs uppercase text-slate-400">Channel / Direction</span>
                 <p className="text-white font-semibold">
                   {selected.channel} ({selected.direction || 'outbound'})
                 </p>
               </div>
               <div>
-                <span className="text-[10px] uppercase text-slate-400">Outreach Type / Touchpoint</span>
+                <span className="text-xs uppercase text-slate-400">Outreach Type / Touchpoint</span>
                 <p className="text-slate-200">
                   {selected.outreach_type || '—'} (#{selected.touchpoint_number ?? 0})
                 </p>
               </div>
               <div>
-                <span className="text-[10px] uppercase text-slate-400">Sentiment / Stop Flag</span>
+                <span className="text-xs uppercase text-slate-400">Sentiment / Stop Flag</span>
                 <p className="text-slate-200">
                   {selected.sentiment || '—'} • Stop: {selected.stop_outreach ? 'Yes' : 'No'}
                 </p>
               </div>
               <div>
-                <span className="text-[10px] uppercase text-slate-400">Provider Message ID</span>
-                <p className="font-mono text-[11px] text-slate-300">{selected.provider_message_id || '—'}</p>
+                <span className="text-xs uppercase text-slate-400">Provider Message ID</span>
+                <p className="font-mono text-xs text-slate-300">{selected.provider_message_id || '—'}</p>
               </div>
             </div>
 
             <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/10">
-              <span className="text-[10px] uppercase text-slate-400 block mb-1">Outbound Message Content</span>
+              <span className="text-xs uppercase text-slate-400 block mb-1">Outbound Message Content</span>
               <p className="text-slate-200 whitespace-pre-wrap">{selected.message_content || '—'}</p>
             </div>
 
             <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/10">
-              <span className="text-[10px] uppercase text-slate-400 block mb-1">Customer Response</span>
+              <span className="text-xs uppercase text-slate-400 block mb-1">Customer Response</span>
               <p className="text-slate-200 whitespace-pre-wrap">{selected.response_message || 'No response recorded.'}</p>
             </div>
 
             {selected._prediction && (
               <div className="p-3.5 rounded-xl bg-cyan-500/10 border border-cyan-500/20">
-                <span className="text-[10px] uppercase text-cyan-300 block mb-1">Linked Prediction</span>
+                <span className="text-xs uppercase text-cyan-300 block mb-1">Linked Prediction</span>
                 <p className="text-slate-200">
                   Predicted Date: {selected._prediction.predicted_next_order_date || '—'} • Qty:{' '}
                   {selected._prediction.predicted_order_quantity ?? '—'} {selected._prediction.quantity_unit || ''}

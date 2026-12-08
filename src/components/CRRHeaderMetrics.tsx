@@ -62,7 +62,7 @@ export const CRRHeaderMetrics: React.FC<CRRHeaderMetricsProps> = ({
 
           <button
             onClick={() => onOpenRateModal(pendingItem)}
-            className="shrink-0 px-4 py-2 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 transition-all shadow-glass flex items-center gap-1.5"
+            className="shrink-0 min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 transition-all shadow-glass flex items-center gap-1.5"
           >
             <span>Input Rate & Send Quote</span>
             <span className="text-sm">→</span>
@@ -74,7 +74,7 @@ export const CRRHeaderMetrics: React.FC<CRRHeaderMetricsProps> = ({
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         
         {/* Metric 1: Reorder Cycles */}
-        <div className="p-4 rounded-2xl liquid-glass-card border border-white/10 relative overflow-hidden group">
+        <div className="p-5 rounded-2xl liquid-glass-card border border-white/10 relative overflow-hidden group">
           <div className="absolute -top-12 -right-12 w-28 h-28 rounded-full bg-cyan-500/10 filter blur-xl group-hover:bg-cyan-500/20 transition-all" />
           <div className="flex items-center justify-between text-slate-400 text-xs mb-2">
             <span className="font-semibold text-slate-300">Reorder Cycles</span>
@@ -83,9 +83,10 @@ export const CRRHeaderMetrics: React.FC<CRRHeaderMetricsProps> = ({
             </div>
           </div>
           <div className="flex items-baseline gap-2">
-            <span className="text-2xl font-black text-white">{reorderCycles.length}</span>
+            <span className="text-2xl font-black text-white tabular-nums">{reorderCycles.length}</span>
             <span className="text-xs text-slate-400 font-medium">/ {cycleLimit.toLocaleString()} mo</span>
           </div>
+          <p className="helper-text mt-1">Predicted reorders tracked this cycle</p>
           {/* Progress bar */}
           <div className="mt-3 w-full bg-white/5 h-1.5 rounded-full overflow-hidden border border-white/5">
             <div 
@@ -93,14 +94,14 @@ export const CRRHeaderMetrics: React.FC<CRRHeaderMetricsProps> = ({
               style={{ width: `${Math.min(100, (reorderCycles.length / cycleLimit) * 100)}%` }}
             />
           </div>
-          <div className="mt-2 flex items-center justify-between text-[11px] text-slate-400">
+          <div className="mt-2 flex items-center justify-between text-xs text-slate-400">
             <span>Quota allowance</span>
-            <span className="text-cyan-300 font-medium">{Math.round((reorderCycles.length / cycleLimit) * 100)}% used</span>
+            <span className="text-cyan-300 font-medium tabular-nums">{Math.round((reorderCycles.length / cycleLimit) * 100)}% used</span>
           </div>
         </div>
 
         {/* Metric 2: Stored History Accounts */}
-        <div className="p-4 rounded-2xl liquid-glass-card border border-white/10 relative overflow-hidden group">
+        <div className="p-5 rounded-2xl liquid-glass-card border border-white/10 relative overflow-hidden group">
           <div className="absolute -top-12 -right-12 w-28 h-28 rounded-full bg-purple-500/10 filter blur-xl group-hover:bg-purple-500/20 transition-all" />
           <div className="flex items-center justify-between text-slate-400 text-xs mb-2">
             <span className="font-semibold text-slate-300">Accounts with History</span>
@@ -109,23 +110,24 @@ export const CRRHeaderMetrics: React.FC<CRRHeaderMetricsProps> = ({
             </div>
           </div>
           <div className="flex items-baseline gap-2">
-            <span className="text-2xl font-black text-white">{customers.length.toLocaleString()}</span>
+            <span className="text-2xl font-black text-white tabular-nums">{customers.length.toLocaleString()}</span>
             <span className="text-xs text-slate-400 font-medium">/ {customerLimit.toLocaleString()} cap</span>
           </div>
+          <p className="helper-text mt-1">Active buyer accounts synced from orders</p>
           <div className="mt-3 w-full bg-white/5 h-1.5 rounded-full overflow-hidden border border-white/5">
             <div 
               className="h-full bg-gradient-to-r from-purple-400 to-pink-500 rounded-full"
               style={{ width: `${Math.min(100, (customers.length / customerLimit) * 100)}%` }}
             />
           </div>
-          <div className="mt-2 flex items-center justify-between text-[11px] text-slate-400">
-            <span>Synched from Sheets</span>
+          <div className="mt-2 flex items-center justify-between text-xs text-slate-400">
+            <span>Synced from Sheets</span>
             <span className="text-purple-300 font-medium">100% Validated</span>
           </div>
         </div>
 
         {/* Metric 3: Active Reorder Window (< 7 Days) */}
-        <div className="p-4 rounded-2xl liquid-glass-card border border-white/10 relative overflow-hidden group">
+        <div className="p-5 rounded-2xl liquid-glass-card border border-white/10 relative overflow-hidden group">
           <div className="absolute -top-12 -right-12 w-28 h-28 rounded-full bg-emerald-500/10 filter blur-xl group-hover:bg-emerald-500/20 transition-all" />
           <div className="flex items-center justify-between text-slate-400 text-xs mb-2">
             <span className="font-semibold text-slate-300">High-Probability Window</span>
@@ -134,21 +136,22 @@ export const CRRHeaderMetrics: React.FC<CRRHeaderMetricsProps> = ({
             </div>
           </div>
           <div className="flex items-baseline gap-2">
-            <span className="text-2xl font-black text-white">{highProbabilityCount}</span>
+            <span className="text-2xl font-black text-white tabular-nums">{highProbabilityCount}</span>
             <span className="text-xs text-emerald-400 font-medium">Clients (≥85% score)</span>
           </div>
+          <p className="helper-text mt-1">Buyers most likely to reorder soon</p>
           <div className="mt-3 flex items-center gap-1.5 text-xs text-slate-300">
             <Clock className="w-3.5 h-3.5 text-emerald-400" />
-            <span className="text-[11px] text-slate-400">Automated 7-day outreach active</span>
+            <span className="text-xs text-slate-400">Automated 7-day outreach active</span>
           </div>
-          <div className="mt-2 flex items-center justify-between text-[11px] text-slate-400">
+          <div className="mt-2 flex items-center justify-between text-xs text-slate-400">
             <span>Avg response rate</span>
-            <span className="text-emerald-300 font-semibold">41.8%</span>
+            <span className="text-emerald-300 font-semibold tabular-nums">41.8%</span>
           </div>
         </div>
 
         {/* Metric 4: Pipeline Projected Value */}
-        <div className="p-4 rounded-2xl liquid-glass-card border border-white/10 relative overflow-hidden group">
+        <div className="p-5 rounded-2xl liquid-glass-card border border-white/10 relative overflow-hidden group">
           <div className="absolute -top-12 -right-12 w-28 h-28 rounded-full bg-amber-500/10 filter blur-xl group-hover:bg-amber-500/20 transition-all" />
           <div className="flex items-center justify-between text-slate-400 text-xs mb-2">
             <span className="font-semibold text-slate-300">Projected Reorder Value</span>
@@ -157,16 +160,17 @@ export const CRRHeaderMetrics: React.FC<CRRHeaderMetricsProps> = ({
             </div>
           </div>
           <div className="flex items-baseline gap-1">
-            <span className="text-2xl font-black text-white">${totalPredictedPipelineValue.toLocaleString()}</span>
+            <span className="text-2xl font-black text-white tabular-nums">${totalPredictedPipelineValue.toLocaleString()}</span>
             <span className="text-xs text-amber-400 font-medium">USD</span>
           </div>
-          <div className="mt-3 flex items-center gap-1.5 text-[11px] text-slate-400">
+          <p className="helper-text mt-1">Estimated revenue across open cycles</p>
+          <div className="mt-3 flex items-center gap-1.5 text-xs text-slate-400">
             <FileText className="w-3.5 h-3.5 text-amber-400" />
             <span>Across {reorderCycles.length} active replenishment cycles</span>
           </div>
-          <div className="mt-2 flex items-center justify-between text-[11px] text-slate-400">
+          <div className="mt-2 flex items-center justify-between text-xs text-slate-400">
             <span>Pending Quotes</span>
-            <span className="text-amber-300 font-semibold">{pendingRateCount} to dispatch</span>
+            <span className="text-amber-300 font-semibold tabular-nums">{pendingRateCount} to dispatch</span>
           </div>
         </div>
 

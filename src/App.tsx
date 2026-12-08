@@ -33,6 +33,9 @@ import {
   IntegrationsModal 
 } from './components/IntegrationsModal';
 import {
+  HelpModal
+} from './components/HelpModal';
+import {
   TenantTablesManager
 } from './components/TenantTablesManager';
 
@@ -148,6 +151,7 @@ export const App: React.FC = () => {
   // Modals
   const [isOnboardingOpen, setIsOnboardingOpen] = useState<boolean>(false);
   const [isIntegrationsOpen, setIsIntegrationsOpen] = useState<boolean>(false);
+  const [isHelpOpen, setIsHelpOpen] = useState<boolean>(false);
   const [rateModalItem, setRateModalItem] = useState<ReorderCycleItem | null>(null);
 
   // Load real organizations & live Supabase data on mount
@@ -754,6 +758,7 @@ export const App: React.FC = () => {
         onModuleSelect={setActiveModule}
         onOpenOnboarding={() => setIsOnboardingOpen(true)}
         onOpenIntegrations={() => setIsIntegrationsOpen(true)}
+        onOpenHelp={() => setIsHelpOpen(true)}
         supabaseConnected={supabaseConnected}
         n8nConnected={n8nConnected}
         onToggleSidebar={() => setIsSidebarOpen(prev => !prev)}
@@ -789,8 +794,9 @@ export const App: React.FC = () => {
             <div className="flex items-center gap-2">
               <button
                 onClick={() => setIsSidebarOpen(true)}
-                className="lg:hidden p-1.5 rounded-lg liquid-glass-interactive text-cyan-300 mr-1"
+                className="lg:hidden min-w-[40px] min-h-[40px] p-2 rounded-lg liquid-glass-interactive text-cyan-300 mr-1 flex items-center justify-center"
                 title="Open Sidebar"
+                aria-label="Open Sidebar"
               >
                 <Menu className="w-4 h-4" />
               </button>
@@ -808,19 +814,19 @@ export const App: React.FC = () => {
 
           {/* Quick Setup / Reconfigure Action Button */}
           <div className="flex items-center gap-2.5">
-            <button
+            {/* <button
               onClick={() => setIsSidebarOpen(true)}
-              className="hidden sm:flex items-center gap-2 px-3.5 py-2 rounded-2xl text-xs font-semibold liquid-glass-interactive text-slate-300 border border-white/15 hover:text-white"
+              className="hidden sm:flex items-center gap-2 min-h-[40px] px-3.5 py-2 rounded-2xl text-xs font-semibold liquid-glass-interactive text-slate-300 border border-white/15 hover:text-white"
               title="Open Navigation Sidebar (Ctrl+B)"
             >
               <Menu className="w-3.5 h-3.5 text-cyan-400" />
               <span>Sidebar Navigator</span>
-              <kbd className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/10 text-slate-400 border border-white/10">Ctrl+B</kbd>
-            </button>
+              <kbd className="text-xs font-mono px-1.5 py-0.5 rounded bg-white/10 text-slate-300 border border-white/10">Ctrl+B</kbd>
+            </button> */}
 
             <button
               onClick={() => setIsOnboardingOpen(true)}
-              className="flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-semibold glass-btn-primary"
+              className="flex items-center gap-2 min-h-[40px] px-4 py-2 rounded-2xl text-xs font-semibold glass-btn-primary"
               title="First time setup wizard for Google Sheets & Column descriptions"
             >
               <FileSpreadsheet className="w-3.5 h-3.5" />
@@ -844,7 +850,7 @@ export const App: React.FC = () => {
             </div>
             <div className="min-w-0">
               <p className="text-xs font-bold text-white truncate">1. Organization Setup</p>
-              <p className="text-[11px] text-slate-400 truncate">{orgName || 'Click to set up company'}</p>
+              <p className="text-xs text-slate-400 truncate">{orgName || 'Click to set up company'}</p>
             </div>
           </div>
 
@@ -860,7 +866,7 @@ export const App: React.FC = () => {
             </div>
             <div className="min-w-0">
               <p className="text-xs font-bold text-white truncate">2. Upload Data Sources</p>
-              <p className="text-[11px] text-slate-400 truncate">{sheets.length} sheet(s) / file(s) added</p>
+              <p className="text-xs text-slate-400 truncate">{sheets.length} sheet(s) / file(s) added</p>
             </div>
           </div>
 
@@ -875,7 +881,7 @@ export const App: React.FC = () => {
             </div>
             <div className="min-w-0">
               <p className="text-xs font-bold text-white truncate">3. Sync to Supabase</p>
-              <p className="text-[11px] text-cyan-300 truncate">
+              <p className="text-xs text-cyan-300 truncate">
                 {isSyncing ? 'Syncing via Claude...' : ordersInDbCount > 0 ? `${ordersInDbCount} orders in Supabase ✓` : 'Click to sync uploaded data'}
               </p>
             </div>
@@ -892,7 +898,7 @@ export const App: React.FC = () => {
             </div>
             <div className="min-w-0">
               <p className="text-xs font-bold text-white truncate">4. Start AI Prediction</p>
-              <p className="text-[11px] text-purple-300 truncate">
+              <p className="text-xs text-purple-300 truncate">
                 {isPredicting ? 'Predicting patterns...' : reorderCycles.length > 0 ? `${reorderCycles.length} predictions ready ✓` : 'Click to predict orders & qty'}
               </p>
             </div>
@@ -911,7 +917,7 @@ export const App: React.FC = () => {
         <div className="flex items-center gap-2 border-b border-white/10 pb-2 overflow-x-auto">
           <button
             onClick={() => setActiveTab('pipeline')}
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+            className={`min-h-[40px] flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-all ${
               activeTab === 'pipeline'
                 ? 'bg-gradient-to-r from-cyan-500/20 to-blue-500/20 text-cyan-300 border border-cyan-400/40 shadow-glass-inset'
                 : 'text-slate-400 hover:text-white hover:bg-white/5'
@@ -919,14 +925,14 @@ export const App: React.FC = () => {
           >
             <RefreshCw className="w-3.5 h-3.5 text-cyan-400" />
             <span>Reorder Pipeline & Touchpoints</span>
-            <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-cyan-400/20 text-cyan-300 font-bold">
+            <span className="text-xs px-2 py-0.5 rounded-full bg-cyan-400/20 text-cyan-300 font-bold">
               {reorderCycles.length}
             </span>
           </button>
 
           <button
             onClick={() => setActiveTab('customers')}
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+            className={`min-h-[40px] flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-all ${
               activeTab === 'customers'
                 ? 'bg-gradient-to-r from-purple-500/20 to-pink-500/20 text-purple-300 border border-purple-400/40 shadow-glass-inset'
                 : 'text-slate-400 hover:text-white hover:bg-white/5'
@@ -934,14 +940,14 @@ export const App: React.FC = () => {
           >
             <Users className="w-3.5 h-3.5 text-purple-400" />
             <span>Customer Intelligence & Cadence</span>
-            <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-purple-400/20 text-purple-300 font-bold">
+            <span className="text-xs px-2 py-0.5 rounded-full bg-purple-400/20 text-purple-300 font-bold">
               {customers.length}
             </span>
           </button>
 
           <button
             onClick={() => setActiveTab('sheets')}
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+            className={`min-h-[40px] flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-all ${
               activeTab === 'sheets'
                 ? 'bg-gradient-to-r from-emerald-500/20 to-cyan-500/20 text-emerald-300 border border-emerald-400/40 shadow-glass-inset'
                 : 'text-slate-400 hover:text-white hover:bg-white/5'
@@ -953,7 +959,7 @@ export const App: React.FC = () => {
 
           <button
             onClick={() => setActiveTab('quotes')}
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+            className={`min-h-[40px] flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-all ${
               activeTab === 'quotes'
                 ? 'bg-gradient-to-r from-amber-500/20 to-orange-500/20 text-amber-300 border border-amber-400/40 shadow-glass-inset'
                 : 'text-slate-400 hover:text-white hover:bg-white/5'
@@ -961,14 +967,14 @@ export const App: React.FC = () => {
           >
             <FileText className="w-3.5 h-3.5 text-amber-400" />
             <span>Quotations & Delivery</span>
-            <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-amber-400/20 text-amber-300 font-bold">
+            <span className="text-xs px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-300 font-bold">
               {quotations.length}
             </span>
           </button>
 
           <button
             onClick={() => setActiveTab('tenants')}
-            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+            className={`min-h-[40px] flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-all ${
               activeTab === 'tenants'
                 ? 'bg-gradient-to-r from-purple-500/20 to-cyan-500/20 text-cyan-300 border border-cyan-400/40 shadow-glass-inset'
                 : 'text-slate-400 hover:text-white hover:bg-white/5'
@@ -976,7 +982,7 @@ export const App: React.FC = () => {
           >
             <Building2 className="w-3.5 h-3.5 text-cyan-400" />
             <span>Organizations</span>
-            <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-cyan-400/20 text-cyan-300 font-bold">
+            <span className="text-xs px-2 py-0.5 rounded-full bg-cyan-400/20 text-cyan-300 font-bold">
               {tenants.length}
             </span>
           </button>
@@ -990,9 +996,27 @@ export const App: React.FC = () => {
               : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
           }`}>
             <span className="font-medium">{predictionBanner.message}</span>
-            <button onClick={() => setPredictionBanner(null)} className="text-xs opacity-70 hover:opacity-100">✕</button>
+            <button onClick={() => setPredictionBanner(null)} className="min-w-[32px] min-h-[32px] text-xs opacity-70 hover:opacity-100">✕</button>
           </div>
         )}
+
+        {/* Tab Page Header */}
+        <div className="flex flex-col gap-1 px-1">
+          <h2 className="page-title">
+            {activeTab === 'pipeline' && 'Reorder Pipeline'}
+            {activeTab === 'customers' && 'Customer Intelligence'}
+            {activeTab === 'sheets' && 'Google Sheets Hub'}
+            {activeTab === 'quotes' && 'Commercial Quotes'}
+            {activeTab === 'tenants' && 'Organizations'}
+          </h2>
+          <p className="helper-text">
+            {activeTab === 'pipeline' && 'See which customers are due to reorder and send them a quote.'}
+            {activeTab === 'customers' && 'Review customer profiles, retention risk, and historical buying patterns.'}
+            {activeTab === 'sheets' && 'Connect Google Sheets or upload order files and sync them to Supabase.'}
+            {activeTab === 'quotes' && 'Create, dispatch, and track customer quotations and order approvals.'}
+            {activeTab === 'tenants' && 'Manage company workspaces and provisioned Supabase database tables.'}
+          </p>
+        </div>
 
         {/* Tab Views */}
         {activeTab === 'pipeline' && (
@@ -1102,7 +1126,7 @@ export const App: React.FC = () => {
             <div>
               <div className="flex items-center gap-2">
                 <h4 className="text-sm font-bold text-white">ScalePods Receivables Recovery</h4>
-                <span className="text-[10px] px-2 py-0.2 rounded-full bg-amber-400/20 text-amber-300 font-semibold border border-amber-400/30">
+                <span className="text-xs px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-300 font-semibold border border-amber-400/30">
                   Separate Product
                 </span>
               </div>
@@ -1152,6 +1176,16 @@ export const App: React.FC = () => {
         }}
       />
 
+      {/* PLATFORM OVERVIEW HELP MODAL */}
+      <HelpModal
+        isOpen={isHelpOpen}
+        onClose={() => setIsHelpOpen(false)}
+        onStartTour={() => {
+          setIsHelpOpen(false);
+          setIsOnboardingOpen(true);
+        }}
+      />
+
       {mappingConfirm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
           <div className="w-full max-w-lg rounded-2xl border border-amber-500/30 bg-slate-900/95 p-6 text-slate-100 shadow-2xl space-y-4">
@@ -1164,7 +1198,7 @@ export const App: React.FC = () => {
             </div>
             <div>
               <p className="text-xs font-semibold text-slate-400 mb-1">Detected Mapping:</p>
-              <pre className="max-h-60 overflow-auto rounded-xl bg-black/40 border border-white/10 p-3 text-[11px] text-cyan-200 whitespace-pre-wrap">
+              <pre className="max-h-60 overflow-auto rounded-xl bg-black/40 border border-white/10 p-3 text-xs text-cyan-200 whitespace-pre-wrap">
                 {JSON.stringify(mappingConfirm.warning.mapping, null, 2)}
               </pre>
             </div>

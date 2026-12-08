@@ -65,8 +65,8 @@ export const AdminPredictionsPage: React.FC = () => {
       render: (p) => (
         <div>
           <p className="font-bold text-white">{p._customerName}</p>
-          <p className="text-[11px] text-cyan-300 font-semibold">{p._orgName}</p>
-          <code className="text-[10px] text-slate-500">{p._sourceTable}</code>
+          <p className="text-xs text-cyan-300 font-semibold">{p._orgName}</p>
+          <code className="text-xs text-slate-500">{p._sourceTable}</code>
         </div>
       )
     },
@@ -76,10 +76,10 @@ export const AdminPredictionsPage: React.FC = () => {
       render: (p) => (
         <div>
           <p className="font-mono font-bold text-cyan-300">{p.predicted_next_order_date || '—'}</p>
-          <p className="text-[11px] text-emerald-300 font-semibold">
+          <p className="text-xs text-emerald-300 font-semibold">
             {p.predicted_order_quantity ?? '—'} {p.quantity_unit || ''}
           </p>
-          <p className="text-[10px] text-slate-400">Last: {p.last_order_date || '—'}</p>
+          <p className="text-xs text-slate-400">Last: {p.last_order_date || '—'}</p>
         </div>
       )
     },
@@ -88,7 +88,7 @@ export const AdminPredictionsPage: React.FC = () => {
       header: 'Cadence & Trend',
       render: (p) => (
         <div className="space-y-1">
-          <p className="text-[11px] text-slate-200">{p.cadence || `${p.average_order_interval_days ?? '—'}d avg`}</p>
+          <p className="text-xs text-slate-200">{p.cadence || `${p.average_order_interval_days ?? '—'}d avg`}</p>
           <StatusBadge value={p.trend || 'stable'} />
         </div>
       )
@@ -99,7 +99,7 @@ export const AdminPredictionsPage: React.FC = () => {
       render: (p) => (
         <div>
           <span className="font-bold text-white">{p.confidence_score ?? '—'}%</span>
-          <p className="text-[10px] text-slate-400">{p.tier || ''}</p>
+          <p className="text-xs text-slate-400">{p.tier || ''}</p>
         </div>
       )
     },
@@ -119,7 +119,7 @@ export const AdminPredictionsPage: React.FC = () => {
       key: 'reasoning',
       header: 'AI Reasoning',
       render: (p) => (
-        <p className="text-[11px] text-slate-300 max-w-[240px] line-clamp-2">{p.reasoning || '—'}</p>
+        <p className="text-xs text-slate-300 max-w-[240px] line-clamp-2">{p.reasoning || '—'}</p>
       )
     }
   ];
@@ -203,35 +203,35 @@ export const AdminPredictionsPage: React.FC = () => {
           <div className="space-y-4">
             <div className="grid grid-cols-2 gap-3 p-3.5 rounded-xl bg-white/[0.03] border border-white/10">
               <div>
-                <span className="text-[10px] uppercase text-slate-400">Predicted Next Order</span>
+                <span className="text-xs uppercase text-slate-400">Predicted Next Order</span>
                 <p className="font-mono font-bold text-cyan-300">{selected.predicted_next_order_date || '—'}</p>
               </div>
               <div>
-                <span className="text-[10px] uppercase text-slate-400">Predicted Quantity</span>
+                <span className="text-xs uppercase text-slate-400">Predicted Quantity</span>
                 <p className="font-bold text-emerald-300">
                   {selected.predicted_order_quantity ?? '—'} {selected.quantity_unit || ''}
                 </p>
               </div>
               <div>
-                <span className="text-[10px] uppercase text-slate-400">Last Order</span>
+                <span className="text-xs uppercase text-slate-400">Last Order</span>
                 <p className="text-slate-200">
                   {selected.last_order_date || '—'} ({selected.last_order_quantity ?? '—'} {selected.quantity_unit || ''})
                 </p>
               </div>
               <div>
-                <span className="text-[10px] uppercase text-slate-400">Average Order / Interval</span>
+                <span className="text-xs uppercase text-slate-400">Average Order / Interval</span>
                 <p className="text-slate-200">
                   {selected.average_order_quantity ?? '—'} • {selected.average_order_interval_days ?? '—'}d
                 </p>
               </div>
               <div>
-                <span className="text-[10px] uppercase text-slate-400">Confidence / Alert Type</span>
+                <span className="text-xs uppercase text-slate-400">Confidence / Alert Type</span>
                 <p className="text-slate-200">
                   {selected.confidence_score ?? '—'}% • {selected.alert_type || '—'}
                 </p>
               </div>
               <div>
-                <span className="text-[10px] uppercase text-slate-400">Status / Stage</span>
+                <span className="text-xs uppercase text-slate-400">Status / Stage</span>
                 <div className="flex flex-wrap gap-1 mt-1">
                   <StatusBadge value={selected.prediction_status || 'active'} />
                   <StatusBadge value={selected.pipeline_stage || 'prediction_due'} />
@@ -240,18 +240,18 @@ export const AdminPredictionsPage: React.FC = () => {
             </div>
 
             <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/10 space-y-2">
-              <span className="text-[10px] uppercase text-slate-400 block">AI Reasoning</span>
+              <span className="text-xs uppercase text-slate-400 block">AI Reasoning</span>
               <p className="text-slate-200 leading-relaxed">{selected.reasoning || 'No reasoning recorded.'}</p>
             </div>
 
             <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/10 space-y-2">
-              <span className="text-[10px] uppercase text-slate-400 block">Recommended Action Message</span>
+              <span className="text-xs uppercase text-slate-400 block">Recommended Action Message</span>
               <p className="text-cyan-200">{selected.action_message || '—'}</p>
             </div>
 
             {selected.customer_interest && (
               <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/10">
-                <span className="text-[10px] uppercase text-slate-400 block">Customer Interest</span>
+                <span className="text-xs uppercase text-slate-400 block">Customer Interest</span>
                 <p className="text-slate-200 mt-1">{selected.customer_interest}</p>
               </div>
             )}

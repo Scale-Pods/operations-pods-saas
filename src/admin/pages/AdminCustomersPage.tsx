@@ -75,7 +75,7 @@ export const AdminCustomersPage: React.FC = () => {
       render: (c) => (
         <div>
           <p className="font-bold text-white">{c.party_name}</p>
-          <p className="text-[11px] text-slate-400">
+          <p className="text-xs text-slate-400">
             {c.company_name || '—'} {c.customer_reference ? `• Ref: ${c.customer_reference}` : ''}
           </p>
         </div>
@@ -90,7 +90,7 @@ export const AdminCustomersPage: React.FC = () => {
       key: 'salesperson',
       header: 'Salesperson / Broker',
       render: (c) => (
-        <div className="text-[11px]">
+        <div className="text-xs">
           <p className="text-slate-200">{c.salesperson_name || 'Unassigned'}</p>
           {c.broker_name && <p className="text-slate-400">Broker: {c.broker_name}</p>}
         </div>
@@ -103,7 +103,7 @@ export const AdminCustomersPage: React.FC = () => {
         const list = c.contacts || [];
         const primary = list.find((x) => x.is_primary) || list[0];
         return primary ? (
-          <div className="text-[11px]">
+          <div className="text-xs">
             <p className="text-slate-200">{primary.contact_person || 'Primary'}</p>
             <p className="text-slate-400">{primary.phone || primary.email || '—'}</p>
           </div>
@@ -129,7 +129,7 @@ export const AdminCustomersPage: React.FC = () => {
             <span>{ct.contact_person || 'Unnamed Contact'}</span>
             {ct.is_primary && <StatusBadge value="Primary" tone="cyan" />}
           </p>
-          <p className="text-[11px] text-slate-400">{ct.designation || '—'}</p>
+          <p className="text-xs text-slate-400">{ct.designation || '—'}</p>
         </div>
       )
     },
@@ -147,7 +147,7 @@ export const AdminCustomersPage: React.FC = () => {
       key: 'reach',
       header: 'Phone / Email',
       render: (ct) => (
-        <div className="text-[11px] space-y-0.5">
+        <div className="text-xs space-y-0.5">
           {ct.phone && (
             <p className="flex items-center gap-1 text-slate-200">
               <Phone className="w-3 h-3 text-emerald-400" /> {ct.phone}
@@ -259,34 +259,34 @@ export const AdminCustomersPage: React.FC = () => {
           <div className="space-y-4">
             <div className="grid grid-cols-2 gap-3 p-3.5 rounded-xl bg-white/[0.03] border border-white/10">
               <div>
-                <span className="text-[10px] uppercase text-slate-400">Company Name</span>
+                <span className="text-xs uppercase text-slate-400">Company Name</span>
                 <p className="font-semibold text-white">{selectedCustomer.company_name || '—'}</p>
               </div>
               <div>
-                <span className="text-[10px] uppercase text-slate-400">Customer Type</span>
+                <span className="text-xs uppercase text-slate-400">Customer Type</span>
                 <p className="text-slate-200">{selectedCustomer.customer_type || '—'}</p>
               </div>
               <div>
-                <span className="text-[10px] uppercase text-slate-400">Salesperson</span>
+                <span className="text-xs uppercase text-slate-400">Salesperson</span>
                 <p className="text-slate-200">{selectedCustomer.salesperson_name || 'Unassigned'}</p>
               </div>
               <div>
-                <span className="text-[10px] uppercase text-slate-400">Broker</span>
+                <span className="text-xs uppercase text-slate-400">Broker</span>
                 <p className="text-slate-200">{selectedCustomer.broker_name || '—'}</p>
               </div>
               <div>
-                <span className="text-[10px] uppercase text-slate-400">Status</span>
+                <span className="text-xs uppercase text-slate-400">Status</span>
                 <div className="mt-1"><StatusBadge value={selectedCustomer.status || 'active'} /></div>
               </div>
               <div>
-                <span className="text-[10px] uppercase text-slate-400">Created</span>
+                <span className="text-xs uppercase text-slate-400">Created</span>
                 <p className="text-slate-200">{formatDateTime(selectedCustomer.created_at)}</p>
               </div>
             </div>
 
             {selectedCustomer.notes && (
               <div className="p-3 rounded-xl bg-white/[0.03] border border-white/10">
-                <span className="text-[10px] uppercase text-slate-400 block mb-1">Notes</span>
+                <span className="text-xs uppercase text-slate-400 block mb-1">Notes</span>
                 <p className="text-slate-200">{selectedCustomer.notes}</p>
               </div>
             )}

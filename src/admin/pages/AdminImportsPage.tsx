@@ -63,7 +63,7 @@ export const AdminImportsPage: React.FC = () => {
       render: (imp) => (
         <div>
           <p className="font-bold text-white">{imp.source_name}</p>
-          <p className="text-[11px] text-slate-400">
+          <p className="text-xs text-slate-400">
             Tab: {imp.tab_name || '—'} • {imp.detected_columns.length} columns
           </p>
         </div>
@@ -80,7 +80,7 @@ export const AdminImportsPage: React.FC = () => {
       render: (imp) => (
         <div className="space-y-1">
           <StatusBadge value={imp.source_type} />
-          <p className="text-[10px] text-slate-400">Purpose: {imp.sheet_purpose || '—'}</p>
+          <p className="text-xs text-slate-400">Purpose: {imp.sheet_purpose || '—'}</p>
         </div>
       )
     },
@@ -100,7 +100,7 @@ export const AdminImportsPage: React.FC = () => {
       key: 'synced_at',
       header: 'Last Synced',
       render: (imp) => (
-        <span className="text-[11px] text-slate-400">{formatDateTime(imp.last_synced_at || imp.created_at)}</span>
+        <span className="text-xs text-slate-400">{formatDateTime(imp.last_synced_at || imp.created_at)}</span>
       )
     }
   ];
@@ -162,22 +162,22 @@ export const AdminImportsPage: React.FC = () => {
           <div className="space-y-4">
             <div className="grid grid-cols-2 gap-3 p-3.5 rounded-xl bg-white/[0.03] border border-white/10">
               <div>
-                <span className="text-[10px] uppercase text-slate-400">Purpose</span>
+                <span className="text-xs uppercase text-slate-400">Purpose</span>
                 <p className="text-white font-semibold">{selected.sheet_purpose || '—'}</p>
               </div>
               <div>
-                <span className="text-[10px] uppercase text-slate-400">Tab Name</span>
+                <span className="text-xs uppercase text-slate-400">Tab Name</span>
                 <p className="text-slate-200">{selected.tab_name || '—'}</p>
               </div>
               <div>
-                <span className="text-[10px] uppercase text-slate-400">Sync / Mapping</span>
+                <span className="text-xs uppercase text-slate-400">Sync / Mapping</span>
                 <div className="flex gap-1 mt-1">
                   <StatusBadge value={selected.sync_status} />
                   <StatusBadge value={selected.mapping_status} />
                 </div>
               </div>
               <div>
-                <span className="text-[10px] uppercase text-slate-400">Last Synced</span>
+                <span className="text-xs uppercase text-slate-400">Last Synced</span>
                 <p className="text-slate-200">{formatDateTime(selected.last_synced_at)}</p>
               </div>
             </div>
@@ -185,8 +185,8 @@ export const AdminImportsPage: React.FC = () => {
             {selected.sheet_url && (
               <div className="p-3 rounded-xl bg-white/[0.03] border border-white/10 flex items-center justify-between gap-2">
                 <div className="min-w-0">
-                  <span className="text-[10px] uppercase text-slate-400 block">Sanitized Source URL / Ref</span>
-                  <p className="font-mono text-[11px] text-cyan-300 truncate">{selected.sheet_url}</p>
+                  <span className="text-xs uppercase text-slate-400 block">Sanitized Source URL / Ref</span>
+                  <p className="font-mono text-xs text-cyan-300 truncate">{selected.sheet_url}</p>
                 </div>
                 {selected.sheet_url.startsWith('http') && (
                   <a
@@ -202,13 +202,13 @@ export const AdminImportsPage: React.FC = () => {
             )}
 
             <div className="space-y-1.5">
-              <span className="text-[11px] font-bold uppercase text-slate-400">Detected Columns</span>
+              <span className="text-xs font-bold uppercase text-slate-400">Detected Columns</span>
               <div className="flex flex-wrap gap-1.5">
                 {selected.detected_columns.length === 0 ? (
                   <span className="text-slate-500">None recorded</span>
                 ) : (
                   selected.detected_columns.map((c, idx) => (
-                    <span key={`${c}-${idx}`} className="px-2 py-0.5 rounded bg-white/5 border border-white/10 font-mono text-[11px] text-slate-200">
+                    <span key={`${c}-${idx}`} className="px-2 py-0.5 rounded bg-white/5 border border-white/10 font-mono text-xs text-slate-200">
                       {c}
                     </span>
                   ))
@@ -217,8 +217,8 @@ export const AdminImportsPage: React.FC = () => {
             </div>
 
             <div className="space-y-1.5">
-              <span className="text-[11px] font-bold uppercase text-slate-400">Claude Column Mappings</span>
-              <pre className="p-3 rounded-xl bg-black/40 border border-white/10 font-mono text-[11px] text-cyan-200 overflow-x-auto">
+              <span className="text-xs font-bold uppercase text-slate-400">Claude Column Mappings</span>
+              <pre className="p-3 rounded-xl bg-black/40 border border-white/10 font-mono text-xs text-cyan-200 overflow-x-auto">
                 {JSON.stringify(selected.column_mappings || {}, null, 2)}
               </pre>
             </div>

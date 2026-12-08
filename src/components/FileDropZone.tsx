@@ -188,14 +188,15 @@ export const FileDropZone: React.FC<FileDropZoneProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-bold text-white flex items-center gap-1.5">
           <UploadCloud className="w-4 h-4 text-cyan-400" />
-          <span>Drag & Drop CSV, Excel (.xlsx/.xls), or PDF Files</span>
+          <span>Drag &amp; Drop CSV, Excel (.xlsx/.xls), or PDF Files</span>
         </span>
-        <div className="flex items-center gap-1.5 text-[11px]">
-          <span className="text-slate-400">Dataset Type:</span>
+        <div className="flex items-center gap-2 text-xs">
+          <label htmlFor="file-dropzone-dataset-type" className="text-slate-400">Dataset Type:</label>
           <select
+            id="file-dropzone-dataset-type"
             value={selectedType}
             onChange={(e) => setSelectedType(e.target.value as any)}
-            className="liquid-glass-input px-2.5 py-1 rounded-lg text-[11px] font-medium cursor-pointer"
+            className="liquid-glass-input min-h-[36px] px-2.5 py-1 rounded-lg text-xs font-medium cursor-pointer"
           >
             <option value="previous_orders">Previous Orders</option>
             <option value="customer_contacts">Customer Contacts</option>
@@ -217,7 +218,7 @@ export const FileDropZone: React.FC<FileDropZoneProps> = ({
         }}
         onClick={() => fileInputRef.current?.click()}
         className={`cursor-pointer rounded-2xl border-2 border-dashed transition-all flex flex-col items-center justify-center text-center ${
-          compact ? 'p-4' : 'p-6'
+          compact ? 'p-5' : 'p-6'
         } ${
           isDragging
             ? 'border-cyan-400 bg-cyan-500/15 shadow-glass-glow scale-[1.01]'
@@ -241,8 +242,8 @@ export const FileDropZone: React.FC<FileDropZoneProps> = ({
         <p className="text-xs font-semibold text-white">
           Drop your <span className="text-cyan-300">.CSV</span>, <span className="text-emerald-300">.XLSX / .XLS</span>, or <span className="text-purple-300">.PDF</span> files here, or click to browse
         </p>
-        <p className="text-[11px] text-slate-400 mt-1">
-          Columns & rows are auto-detected for Excel/CSV; PDFs are parsed directly by Claude AI
+        <p className="helper-text mt-1">
+          Columns &amp; rows are auto-detected for Excel/CSV; PDFs are parsed directly by Claude AI (max 15 MB)
         </p>
       </div>
 
