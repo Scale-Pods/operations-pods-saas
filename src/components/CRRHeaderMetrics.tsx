@@ -9,7 +9,8 @@ import {
   CheckCircle,
   AlertTriangle,
   PhoneCall,
-  DollarSign
+  DollarSign,
+  Package
 } from 'lucide-react';
 import { PlanTier, ReorderCycleItem, CustomerHistory } from '../types';
 
@@ -33,6 +34,12 @@ export const CRRHeaderMetrics: React.FC<CRRHeaderMetricsProps> = ({
   const pendingRateCount = reorderCycles.filter(r => r.stage === 'interest_captured' || r.rateStatus === 'pending_salesperson').length;
   const highProbabilityCount = reorderCycles.filter(r => r.reorderProbability >= 85).length;
   const totalPredictedPipelineValue = reorderCycles.reduce((acc, curr) => acc + (curr.quoteAmount || curr.lastOrderValue || 0), 0);
+  const hasFinancialAmounts = totalPredictedPipelineValue > 0;
+  const totalPredictedQuantity = reorderCycles.reduce((acc, curr) => acc + (curr.predictedOrderQuantity || 0), 0);
+  const primaryUnit =
+    reorderCycles.find((r) => r.quantityUnit && r.quantityUnit.toLowerCase() !== 'units')?.quantityUnit ||
+    reorderCycles[0]?.quantityUnit ||
+    'units';
 
   const pendingItem = reorderCycles.find(r => r.stage === 'interest_captured' || r.rateStatus === 'pending_salesperson');
 
@@ -150,20 +157,40 @@ export const CRRHeaderMetrics: React.FC<CRRHeaderMetricsProps> = ({
           </div>
         </div>
 
-        {/* Metric 4: Pipeline Projected Value */}
+        {/* Metric 4: Pipeline Projected Value or Predicted Quantity */}
         <div className="p-5 rounded-2xl liquid-glass-card border border-white/10 relative overflow-hidden group">
           <div className="absolute -top-12 -right-12 w-28 h-28 rounded-full bg-amber-500/10 filter blur-xl group-hover:bg-amber-500/20 transition-all" />
           <div className="flex items-center justify-between text-slate-400 text-xs mb-2">
-            <span className="font-semibold text-slate-300">Projected Reorder Value</span>
+            <span className="font-semibold text-slate-300">
+              {hasFinancialAmounts ? 'Projected Reorder Value' : 'Predicted Reorder Volume'}
+            </span>
             <div className="p-1.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30">
-              <DollarSign className="w-4 h-4 text-amber-400" />
+              {hasFinancialAmounts ? (
+                <DollarSign className="w-4 h-4 text-amber-400" />
+              ) : (
+                <Package className="w-4 h-4 text-amber-400" />
+              )}
             </div>
           </div>
-          <div className="flex items-baseline gap-1">
-            <span className="text-2xl font-black text-white tabular-nums">${totalPredictedPipelineValue.toLocaleString()}</span>
-            <span className="text-xs text-amber-400 font-medium">USD</span>
-          </div>
-          <p className="helper-text mt-1">Estimated revenue across open cycles</p>
+          {hasFinancialAmounts ? (
+            <>
+              <div className="flex items-baseline gap-1">
+                <span className="text-2xl font-black text-white tabular-nums">${totalPredictedPipelineValue.toLocaleString()}</span>
+                <span className="text-xs text-amber-400 font-medium">USD</span>
+              </div>
+              <p className="helper-text mt-1">Estimated revenue across open cycles</p>
+            </>
+          ) : (
+            <>
+              <div className="flex items-baseline gap-1.5">
+                <span className="text-2xl font-black text-white tabular-nums">
+                  {totalPredictedQuantity.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                </span>
+                <span className="text-xs text-amber-400 font-bold uppercase">{primaryUnit}</span>
+              </div>
+              <p className="helper-text mt-1">Total forecasted quantity across open cycles</p>
+            </>
+          )}
           <div className="mt-3 flex items-center gap-1.5 text-xs text-slate-400">
             <FileText className="w-3.5 h-3.5 text-amber-400" />
             <span>Across {reorderCycles.length} active replenishment cycles</span>

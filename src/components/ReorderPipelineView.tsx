@@ -11,7 +11,13 @@ import {
   AlertCircle,
   RefreshCw,
   ChevronDown,
-  ChevronUp
+  ChevronUp,
+  Calendar,
+  Package,
+  LayoutGrid,
+  List,
+  ChevronLeft,
+  ChevronRight
 } from 'lucide-react';
 import { ReorderCycleItem, OutreachStage, OutreachRecord } from '../types';
 
@@ -88,6 +94,10 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [salesRepFilter, setSalesRepFilter] = useState('all');
+  const [viewMode, setViewMode] = useState<'predictions' | 'kanban'>('predictions');
+  const [sortBy, setSortBy] = useState<'date_asc' | 'qty_desc' | 'confidence_desc'>('date_asc');
+  const [currentPage, setCurrentPage] = useState(1);
+  const ITEMS_PER_PAGE = 20;
   const [startingIds, setStartingIds] = useState<Record<string, boolean>>({});
   const [transitioningIds, setTransitioningIds] = useState<Record<string, boolean>>({});
   const [retryingIds, setRetryingIds] = useState<Record<string, boolean>>({});
@@ -142,15 +152,32 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
     }
   };
 
-  const filteredItems = items.filter(item => {
-    const matchesSearch = 
-      item.customerName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      item.productPreference.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      item.contactPerson.toLowerCase().includes(searchTerm.toLowerCase());
-    
-    const matchesRep = salesRepFilter === 'all' || item.salesRep === salesRepFilter;
-    return matchesSearch && matchesRep;
-  });
+  const filteredItems = items
+    .filter(item => {
+      const matchesSearch =
+        item.customerName.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        item.productPreference.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        item.contactPerson.toLowerCase().includes(searchTerm.toLowerCase());
+
+      const matchesRep = salesRepFilter === 'all' || item.salesRep === salesRepFilter;
+      return matchesSearch && matchesRep;
+    })
+    .sort((a, b) => {
+      if (sortBy === 'qty_desc') {
+        return (b.predictedOrderQuantity || 0) - (a.predictedOrderQuantity || 0);
+      }
+      if (sortBy === 'confidence_desc') {
+        return (b.reorderProbability || 0) - (a.reorderProbability || 0);
+      }
+      const da = a.predictedReorderDate || '9999-12-31';
+      const db = b.predictedReorderDate || '9999-12-31';
+      return da.localeCompare(db);
+    });
+
+  const totalPages = Math.max(1, Math.ceil(filteredItems.length / ITEMS_PER_PAGE));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedItems = filteredItems.slice((safePage - 1) * ITEMS_PER_PAGE, safePage * ITEMS_PER_PAGE);
+  const hasAnyAmount = items.some((i) => (i.lastOrderValue || 0) > 0);
 
   const uniqueReps = Array.from(new Set(items.map(i => i.salesRep)));
   const overdueItems = filteredItems.filter(i => i.daysUntilReorder < 0);
@@ -164,7 +191,10 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
           <input
             type="text"
             value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
+            onChange={(e) => {
+              setSearchTerm(e.target.value);
+              setCurrentPage(1);
+            }}
             aria-label="Search reorder pipeline"
             placeholder="Search by customer, product, or contact..."
             className="w-full min-h-[40px] pl-9 pr-3 py-2 rounded-xl liquid-glass-input text-xs"
@@ -172,6 +202,50 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto justify-end">
+          {/* View Switcher: Paginated Predictions List vs Kanban */}
+          <div className="flex items-center p-1 rounded-xl bg-black/30 border border-white/10">
+            <button
+              type="button"
+              onClick={() => setViewMode('predictions')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
+                viewMode === 'predictions'
+                  ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-500/40'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <List className="w-3.5 h-3.5" />
+              <span>Predictions ({filteredItems.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('kanban')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
+                viewMode === 'kanban'
+                  ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-500/40'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+              <span>Pipeline Stages</span>
+            </button>
+          </div>
+
+          {viewMode === 'predictions' && (
+            <select
+              aria-label="Sort predictions"
+              value={sortBy}
+              onChange={(e) => {
+                setSortBy(e.target.value as any);
+                setCurrentPage(1);
+              }}
+              className="liquid-glass-input min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-medium cursor-pointer"
+            >
+              <option value="date_asc">Soonest Predicted Date</option>
+              <option value="qty_desc">Highest Predicted Qty</option>
+              <option value="confidence_desc">Highest Confidence</option>
+            </select>
+          )}
+
           <label htmlFor="pipeline-rep-filter" className="flex items-center gap-1.5 text-xs text-slate-300">
             <Filter className="w-3.5 h-3.5 text-slate-400" />
             <span>Sales Rep:</span>
@@ -179,7 +253,10 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
           <select
             id="pipeline-rep-filter"
             value={salesRepFilter}
-            onChange={(e) => setSalesRepFilter(e.target.value)}
+            onChange={(e) => {
+              setSalesRepFilter(e.target.value);
+              setCurrentPage(1);
+            }}
             className="liquid-glass-input min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-medium cursor-pointer"
           >
             <option value="all">All Sales Reps</option>
@@ -269,7 +346,143 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
         </div>
       )}
 
+      {/* Paginated Predictions Table View (Default) */}
+      {items.length > 0 && viewMode === 'predictions' && (
+        <div className="rounded-2xl liquid-glass-card border border-white/10 overflow-hidden shadow-glass">
+          <div className="px-5 py-3.5 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 bg-white/[0.02]">
+            <div className="flex items-center gap-2">
+              <Calendar className="w-4 h-4 text-cyan-400" />
+              <h3 className="text-sm font-bold text-white">Upcoming Order Predictions</h3>
+              <span className="badge bg-cyan-500/15 text-cyan-300 border-cyan-500/30">
+                {filteredItems.length} customers
+              </span>
+            </div>
+            <span className="text-xs text-slate-400">
+              Showing {(safePage - 1) * ITEMS_PER_PAGE + 1}–{Math.min(safePage * ITEMS_PER_PAGE, filteredItems.length)} of {filteredItems.length}
+            </span>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-white/10 text-xs font-bold uppercase tracking-wider text-slate-400 bg-black/20">
+                  <th className="py-3 px-4">Customer</th>
+                  <th className="py-3 px-4">Predicted Next Date</th>
+                  <th className="py-3 px-4">Predicted Quantity</th>
+                  <th className="py-3 px-4">Last Order</th>
+                  {hasAnyAmount && <th className="py-3 px-4">Est. Value</th>}
+                  <th className="py-3 px-4">Cadence &amp; Trend</th>
+                  <th className="py-3 px-4">Confidence</th>
+                  <th className="py-3 px-4 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/5 text-xs">
+                {paginatedItems.map(item => (
+                  <tr key={item.id} className="hover:bg-white/[0.03] transition-colors">
+                    <td className="py-3.5 px-4">
+                      <div className="font-bold text-white">{item.customerName}</div>
+                      <div className="text-slate-400 line-clamp-1">{item.productPreference}</div>
+                    </td>
+                    <td className="py-3.5 px-4 whitespace-nowrap">
+                      <div className="font-bold text-cyan-300 tabular-nums">
+                        {item.predictedReorderDate || 'Pending'}
+                      </div>
+                      <div className="text-slate-400 text-[11px]">
+                        {item.daysUntilReorder <= 0
+                          ? 'Due soon'
+                          : `In ${item.daysUntilReorder} days`}
+                      </div>
+                    </td>
+                    <td className="py-3.5 px-4 whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-bold tabular-nums">
+                        <Package className="w-3.5 h-3.5" />
+                        <span>
+                          {item.predictedOrderQuantity !== undefined
+                            ? `${item.predictedOrderQuantity} ${item.quantityUnit || 'units'}`
+                            : item.lastOrderQuantity}
+                        </span>
+                      </div>
+                    </td>
+                    <td className="py-3.5 px-4 whitespace-nowrap text-slate-300">
+                      <div className="tabular-nums font-medium">{item.lastOrderQuantity}</div>
+                      <div className="text-slate-500 text-[11px]">{item.lastOrderDate || '-'}</div>
+                    </td>
+                    {hasAnyAmount && (
+                      <td className="py-3.5 px-4 whitespace-nowrap tabular-nums text-slate-200 font-semibold">
+                        {item.lastOrderValue > 0 ? (
+                          (() => {
+                            const curr = getCurrencyCode(item.currency || orgCurrency);
+                            return `${curr ? `${curr} ` : ''}${item.lastOrderValue.toLocaleString()}`;
+                          })()
+                        ) : (
+                          <span className="text-slate-500">-</span>
+                        )}
+                      </td>
+                    )}
+                    <td className="py-3.5 px-4">
+                      <div className="text-slate-300">{item.cadence || `Every ~${item.averageOrderIntervalDays || 30}d`}</div>
+                      {item.trend && (
+                        <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-white/10 text-[11px] text-slate-300 capitalize">
+                          {item.trend}
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-3.5 px-4 whitespace-nowrap">
+                      <span className="badge bg-emerald-500/15 text-emerald-300 border-emerald-500/30 tabular-nums">
+                        {item.reorderProbability}%
+                      </span>
+                    </td>
+                    <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                      {item.stage === 'prediction_due' ? (
+                        <button
+                          onClick={() => handleStartDay0(item.id)}
+                          disabled={Boolean(startingIds[item.id])}
+                          className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 hover:bg-cyan-500/30 transition-all inline-flex items-center gap-1 disabled:opacity-50"
+                        >
+                          <PhoneCall className={`w-3 h-3 ${startingIds[item.id] ? 'animate-spin' : ''}`} />
+                          <span>{startingIds[item.id] ? 'Starting...' : 'Outreach'}</span>
+                        </button>
+                      ) : (
+                        <span className="text-slate-400 capitalize">{item.stage.replace('_', ' ')}</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Pagination Controls */}
+          {totalPages > 1 && (
+            <div className="px-5 py-3 border-t border-white/10 flex items-center justify-between gap-3 bg-black/20">
+              <button
+                type="button"
+                disabled={safePage <= 1}
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                className="btn-secondary px-3 py-1.5 text-xs flex items-center gap-1 disabled:opacity-40"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                <span>Previous</span>
+              </button>
+              <span className="text-xs text-slate-300 font-medium tabular-nums">
+                Page {safePage} of {totalPages}
+              </span>
+              <button
+                type="button"
+                disabled={safePage >= totalPages}
+                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                className="btn-secondary px-3 py-1.5 text-xs flex items-center gap-1 disabled:opacity-40"
+              >
+                <span>Next</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Kanban Stage Columns */}
+      {viewMode === 'kanban' && (
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
         {STAGES.map(stage => {
           const stageItems = filteredItems.filter(i => i.stage === stage.key && i.daysUntilReorder >= 0);
@@ -334,12 +547,14 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
                         )}
                         <div className="flex justify-between text-xs text-slate-400">
                           <span>Last: {item.lastOrderQuantity}</span>
-                          <span className="tabular-nums">
-                            {(() => {
-                              const curr = getCurrencyCode(item.currency || orgCurrency);
-                              return `${curr ? `${curr} ` : ''}${item.lastOrderValue.toLocaleString()}`;
-                            })()}
-                          </span>
+                          {item.lastOrderValue > 0 && (
+                            <span className="tabular-nums">
+                              {(() => {
+                                const curr = getCurrencyCode(item.currency || orgCurrency);
+                                return `${curr ? `${curr} ` : ''}${item.lastOrderValue.toLocaleString()}`;
+                              })()}
+                            </span>
+                          )}
                         </div>
                       </div>
 
@@ -529,6 +744,7 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
           );
         })}
       </div>
+      )}
     </div>
   );
 };

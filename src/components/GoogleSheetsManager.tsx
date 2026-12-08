@@ -11,7 +11,10 @@ import {
   Code2, 
   CheckCircle2, 
   AlertCircle,
-  Sparkles
+  Sparkles,
+  Search,
+  ChevronLeft,
+  ChevronRight
 } from 'lucide-react';
 import { SheetConfig } from '../types';
 import { OrderPreviewRow } from '../lib/supabase';
@@ -54,6 +57,26 @@ export const GoogleSheetsManager: React.FC<GoogleSheetsManagerProps> = ({
 }) => {
   const [editingSheetId, setEditingSheetId] = useState<string | null>(null);
   const [syncFeedback, setSyncFeedback] = useState<{ success: boolean; message: string } | null>(null);
+  const [orderSearch, setOrderSearch] = useState('');
+  const [ordersPage, setOrdersPage] = useState(1);
+  const ORDERS_PER_PAGE = 25;
+
+  const hasAnyOrderAmount = ordersPreview.some(r => r.totalAmount > 0);
+  const filteredOrders = ordersPreview.filter(row => {
+    if (!orderSearch.trim()) return true;
+    const q = orderSearch.toLowerCase();
+    return (
+      row.customerName.toLowerCase().includes(q) ||
+      row.orderDate.toLowerCase().includes(q) ||
+      row.productName.toLowerCase().includes(q)
+    );
+  });
+  const totalOrderPages = Math.max(1, Math.ceil(filteredOrders.length / ORDERS_PER_PAGE));
+  const safeOrderPage = Math.min(ordersPage, totalOrderPages);
+  const paginatedOrders = filteredOrders.slice(
+    (safeOrderPage - 1) * ORDERS_PER_PAGE,
+    safeOrderPage * ORDERS_PER_PAGE
+  );
 
   // Form state for editing
   const [editUrl, setEditUrl] = useState('');
@@ -369,12 +392,29 @@ export const GoogleSheetsManager: React.FC<GoogleSheetsManagerProps> = ({
               Live Data in Supabase (<code className="text-cyan-300">org_{orgSlug}_orders</code>)
             </h3>
             <p className="helper-text">
-              Showing {ordersPreview.length} most recent records out of {ordersInDbCount} synced orders
+              Showing {filteredOrders.length === 0 ? 0 : (safeOrderPage - 1) * ORDERS_PER_PAGE + 1}–{Math.min(safeOrderPage * ORDERS_PER_PAGE, filteredOrders.length)} of {filteredOrders.length} loaded historical orders ({ordersInDbCount} total in Supabase)
             </p>
           </div>
-          <span className="badge bg-cyan-500/15 text-cyan-300 border-cyan-500/30 tabular-nums">
-            {ordersInDbCount} Total Rows
-          </span>
+          <div className="flex items-center gap-2">
+            {ordersPreview.length > 0 && (
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 absolute left-2.5 top-2.5 text-slate-400" />
+                <input
+                  type="text"
+                  value={orderSearch}
+                  onChange={(e) => {
+                    setOrderSearch(e.target.value);
+                    setOrdersPage(1);
+                  }}
+                  placeholder="Filter customer, date, product..."
+                  className="pl-8 pr-3 py-1.5 rounded-lg liquid-glass-input text-xs w-56"
+                />
+              </div>
+            )}
+            <span className="badge bg-cyan-500/15 text-cyan-300 border-cyan-500/30 tabular-nums">
+              {ordersInDbCount} Total Rows
+            </span>
+          </div>
         </div>
 
         {isSyncing && ordersPreview.length === 0 ? (
@@ -388,7 +428,8 @@ export const GoogleSheetsManager: React.FC<GoogleSheetsManagerProps> = ({
             No orders synced to Supabase yet for <strong>org_{orgSlug}_orders</strong>. Drop a CSV/Excel/PDF file above or click <strong>1. Ingest Data to Supabase</strong>.
           </div>
         ) : (
-          <div className="overflow-x-auto max-h-96 rounded-xl border border-white/10">
+          <>
+          <div className="overflow-x-auto max-h-[520px] rounded-xl border border-white/10">
             <table className="w-full text-left text-xs text-slate-300 glass-table-sticky">
               <thead className="bg-[#0f172a] text-xs uppercase tracking-wider text-slate-400 border-b border-white/10">
                 <tr>
@@ -396,11 +437,11 @@ export const GoogleSheetsManager: React.FC<GoogleSheetsManagerProps> = ({
                   <th className="py-2.5 px-3">Order Date</th>
                   <th className="py-2.5 px-3">Product / Source</th>
                   <th className="py-2.5 px-3 text-right">Quantity</th>
-                  <th className="py-2.5 px-3 text-right">Amount</th>
+                  {hasAnyOrderAmount && <th className="py-2.5 px-3 text-right">Amount</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/5">
-                {ordersPreview.map((row) => (
+                {paginatedOrders.map((row) => (
                   <tr key={row.id} className="hover:bg-white/[0.04] transition-colors">
                     <td className="py-2.5 px-3 font-medium text-white">{row.customerName}</td>
                     <td className="py-2.5 px-3 font-mono text-cyan-300">{row.orderDate}</td>
@@ -408,14 +449,42 @@ export const GoogleSheetsManager: React.FC<GoogleSheetsManagerProps> = ({
                     <td className="py-2.5 px-3 text-right font-semibold text-emerald-300 tabular-nums">
                       {row.quantity} {row.quantityUnit}
                     </td>
-                    <td className="py-2.5 px-3 text-right text-slate-300 tabular-nums">
-                      {row.totalAmount > 0 ? row.totalAmount.toLocaleString() : '-'}
-                    </td>
+                    {hasAnyOrderAmount && (
+                      <td className="py-2.5 px-3 text-right text-slate-300 tabular-nums">
+                        {row.totalAmount > 0 ? row.totalAmount.toLocaleString() : '-'}
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+          {totalOrderPages > 1 && (
+            <div className="pt-2 flex items-center justify-between gap-3">
+              <button
+                type="button"
+                disabled={safeOrderPage <= 1}
+                onClick={() => setOrdersPage(p => Math.max(1, p - 1))}
+                className="btn-secondary px-3 py-1.5 text-xs flex items-center gap-1 disabled:opacity-40"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                <span>Previous</span>
+              </button>
+              <span className="text-xs text-slate-300 font-medium tabular-nums">
+                Page {safeOrderPage} of {totalOrderPages} ({filteredOrders.length} orders)
+              </span>
+              <button
+                type="button"
+                disabled={safeOrderPage >= totalOrderPages}
+                onClick={() => setOrdersPage(p => Math.min(totalOrderPages, p + 1))}
+                className="btn-secondary px-3 py-1.5 text-xs flex items-center gap-1 disabled:opacity-40"
+              >
+                <span>Next</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+          </>
         )}
       </div>
     </div>

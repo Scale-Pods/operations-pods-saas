@@ -130,6 +130,8 @@ export interface CustomerHistory {
   averageCycleDays: number;
   totalOrdersCount: number;
   lifetimeValue: number;
+  totalOrderedQuantity?: number;
+  quantityUnit?: string;
   preferredProducts: string[];
   lastOrderDate: string;
   nextPredictedDate: string;

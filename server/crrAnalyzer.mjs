@@ -879,8 +879,8 @@ export async function runCrrPredict({ orgId, orgSlug, orgName, industry, predict
   const systemPrompt = `You are a universal B2B/B2C Reorder & Quantity Prediction AI for Operations Pod SaaS.
 You work across ANY industry (including monthly aggregated trend data and transactional order logs).
 Analyze each customer's chronological order history to identify:
-1. Purchase interval cadence (e.g., if they order monthly, compute average_order_interval_days = 30 and predicted_next_order_date = last_order_date + interval).
-2. Order quantity pattern (e.g., if they ordered 10 for the last 3 months, predict predicted_order_quantity = 10; if growing/declining, reflect that trend using weighted recent orders).
+1. Purchase interval cadence (e.g., if they order monthly, compute average_order_interval_days = 30). CRITICAL: predicted_next_order_date MUST ALWAYS be strictly in the FUTURE (> Today's date). If last_order_date + average_order_interval_days is on or before Today's date, advance forward by multiples of average_order_interval_days until predicted_next_order_date > Today's date.
+2. Order quantity pattern (use weighted recent orders + median consistency so steady customers get accurate quantities and growing/declining customers reflect their trajectory). Preserve the exact quantity_unit from the customer's orders (e.g., MT, kg, g, L, pcs).
 3. Churn/dormant risk if they stopped ordering in recent months.
 4. Confidence score (0-100) and clear reasoning.
 Return ONLY valid JSON with no markdown fences or prose.`;
@@ -915,7 +915,7 @@ Return a single JSON object with a prediction for EVERY customer in the batch:
       "last_order_quantity": 0,
       "average_order_quantity": 0,
       "average_order_interval_days": 30,
-      "predicted_next_order_date": "YYYY-MM-DD",
+      "predicted_next_order_date": "YYYY-MM-DD (MUST be strictly > ${today})",
       "predicted_order_quantity": 0,
       "quantity_unit": "string",
       "cadence": "e.g. Monthly (~30 days)",
@@ -962,12 +962,28 @@ Return a single JSON object with a prediction for EVERY customer in the batch:
         ? Number((hist.reduce((s, o) => s + (Number(o.quantity) || 0), 0) / hist.length).toFixed(2))
         : 0;
 
-    // Weighted recent quantity (gives more weight to latest 2 orders)
+    // Weighted recent quantity + median consistency for better accuracy
+    const nonZeroQtys = hist.map((o) => Number(o.quantity) || 0).filter((q) => q > 0);
+    const sortedQtys = [...nonZeroQtys].sort((a, b) => a - b);
+    const medianQty =
+      sortedQtys.length > 0
+        ? sortedQtys.length % 2 === 1
+          ? sortedQtys[Math.floor(sortedQtys.length / 2)]
+          : Number(((sortedQtys[sortedQtys.length / 2 - 1] + sortedQtys[sortedQtys.length / 2]) / 2).toFixed(2))
+        : avgQty;
+
     let weightedQty = avgQty;
-    if (hist.length >= 2) {
-      const last = Number(hist[hist.length - 1].quantity) || 0;
-      const prev = Number(hist[hist.length - 2].quantity) || 0;
-      weightedQty = Number((last * 0.5 + prev * 0.3 + avgQty * 0.2).toFixed(2));
+    if (nonZeroQtys.length >= 3) {
+      const last = nonZeroQtys[nonZeroQtys.length - 1];
+      const prev = nonZeroQtys[nonZeroQtys.length - 2];
+      const prev2 = nonZeroQtys[nonZeroQtys.length - 3];
+      weightedQty = Number((last * 0.45 + prev * 0.3 + prev2 * 0.15 + medianQty * 0.1).toFixed(2));
+    } else if (nonZeroQtys.length === 2) {
+      const last = nonZeroQtys[1];
+      const prev = nonZeroQtys[0];
+      weightedQty = Number((last * 0.6 + prev * 0.4).toFixed(2));
+    } else if (nonZeroQtys.length === 1) {
+      weightedQty = Number(nonZeroQtys[0].toFixed(2));
     }
 
     // Trend detection
@@ -997,11 +1013,31 @@ Return a single JSON object with a prediction for EVERY customer in the batch:
 
     const intervalDays = Math.max(1, Math.round(parseNumeric(pred.average_order_interval_days) || calcInterval));
     const lastDateIso = normalizeDateToIso(pred.last_order_date) || normalizeDateToIso(lastOrd.order_date);
+    const todayStartMs = new Date(`${today}T00:00:00Z`).getTime();
     let nextDateIso = normalizeDateToIso(pred.predicted_next_order_date);
-    if (!nextDateIso && lastDateIso) {
-      const nextMs = new Date(lastDateIso).getTime() + intervalDays * 86400000;
-      nextDateIso = new Date(nextMs).toISOString().split('T')[0];
+    let nextMs = nextDateIso ? new Date(`${nextDateIso}T00:00:00Z`).getTime() : NaN;
+    if (!Number.isFinite(nextMs) && lastDateIso) {
+      nextMs = new Date(`${lastDateIso}T00:00:00Z`).getTime() + intervalDays * 86400000;
     }
+    if (!Number.isFinite(nextMs)) {
+      nextMs = todayStartMs + intervalDays * 86400000;
+    }
+    // Guarantee predicted_next_order_date is ALWAYS strictly in the future (> today)
+    while (nextMs <= todayStartMs) {
+      nextMs += intervalDays * 86400000;
+    }
+    nextDateIso = new Date(nextMs).toISOString().split('T')[0];
+
+    const histUnit =
+      [...hist].reverse().find(
+        (o) => o.quantity_unit && String(o.quantity_unit).trim() && String(o.quantity_unit).toLowerCase() !== 'units'
+      )?.quantity_unit ||
+      lastOrd.quantity_unit ||
+      'units';
+    const resolvedUnit =
+      pred.quantity_unit && String(pred.quantity_unit).trim() && String(pred.quantity_unit).toLowerCase() !== 'units'
+        ? pred.quantity_unit
+        : histUnit;
 
     const activeMonths = new Set(hist.filter((o) => o.order_date).map((o) => String(o.order_date).slice(0, 7))).size;
     const consistencyPct = Math.min(100, Math.round((activeMonths / Math.max(activeMonths, 5)) * 100));
@@ -1017,7 +1053,7 @@ Return a single JSON object with a prediction for EVERY customer in the batch:
       average_order_interval_days: intervalDays,
       predicted_next_order_date: nextDateIso,
       predicted_order_quantity: parseNumeric(pred.predicted_order_quantity) || weightedQty,
-      quantity_unit: pred.quantity_unit || lastOrd.quantity_unit || 'units',
+      quantity_unit: resolvedUnit,
       cadence: pred.cadence || `Every ~${intervalDays} days (${activeMonths} active months)`,
       trend: pred.trend || calcTrend,
       confidence_score: parseNumeric(pred.confidence_score) || Math.min(95, 55 + activeMonths * 8),
@@ -1025,7 +1061,7 @@ Return a single JSON object with a prediction for EVERY customer in the batch:
       tier: pred.tier || (custSummary.total_volume > 100 ? 'tier_1' : 'tier_2'),
       reasoning:
         pred.reasoning ||
-        `Ordered in ${activeMonths} month(s) totaling ${custSummary.total_volume} ${lastOrd.quantity_unit || 'units'} (avg ${avgQty}/order every ~${intervalDays} days).`,
+        `Ordered in ${activeMonths} month(s) totaling ${custSummary.total_volume} ${resolvedUnit} (avg ${avgQty} ${resolvedUnit}/order every ~${intervalDays} days).`,
       action_message: pred.action_message || (churnRisk === 'high' ? 'Win-back outreach' : 'Send reorder check-in'),
       pipeline_stage: pred.pipeline_stage || 'prediction_due',
       assigned_salesperson: pred.assigned_salesperson || custSummary.salesperson_name || '',
@@ -1040,9 +1076,9 @@ Return a single JSON object with a prediction for EVERY customer in the batch:
       processed_at: new Date().toISOString()
     };
 
-    if (nextDateIso && nextDateIso < today) {
-      row.alert_type = 'overdue';
-      row.custom_fields.is_overdue = true;
+    const daysUntilNext = Math.round((nextMs - todayStartMs) / 86400000);
+    if (daysUntilNext <= (predictionWindowDays || 7) && row.alert_type !== 'dormant_winback') {
+      row.alert_type = 'reorder_due';
     }
 
     if (custSummary.total_orders < 3) {

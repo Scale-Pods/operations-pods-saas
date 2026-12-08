@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Search, Download, Plus, Sparkles, TrendingUp, AlertTriangle, ShieldCheck, Phone, Mail, MapPin } from 'lucide-react';
+import { Search, Download, Plus, Sparkles, TrendingUp, AlertTriangle, ShieldCheck, Phone, Mail, MapPin, ChevronLeft, ChevronRight } from 'lucide-react';
 import { CustomerHistory } from '../types';
 
 interface CustomerDirectoryViewProps {
@@ -17,6 +17,8 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [healthFilter, setHealthFilter] = useState<'all' | 'healthy' | 'at_risk' | 'dormant'>('all');
+  const [currentPage, setCurrentPage] = useState(1);
+  const ITEMS_PER_PAGE = 20;
 
   const filtered = customers.filter(c => {
     const matchesSearch = 
@@ -29,6 +31,11 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
     return matchesSearch && matchesHealth;
   });
 
+  const hasAnyLtv = customers.some(c => c.lifetimeValue > 0);
+  const totalPages = Math.max(1, Math.ceil(filtered.length / ITEMS_PER_PAGE));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedCustomers = filtered.slice((safePage - 1) * ITEMS_PER_PAGE, safePage * ITEMS_PER_PAGE);
+
   return (
     <div className="space-y-4">
       {/* Control bar */}
@@ -38,7 +45,10 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
           <input
             type="text"
             value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
+            onChange={(e) => {
+              setSearchTerm(e.target.value);
+              setCurrentPage(1);
+            }}
             aria-label="Search customers"
             placeholder="Search by client, city, SKU, or sales rep..."
             className="w-full min-h-[40px] pl-9 pr-3 py-2 rounded-xl liquid-glass-input text-xs"
@@ -48,7 +58,10 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
         <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto justify-end">
           <div className="flex rounded-xl liquid-glass-pill p-1 border border-white/10 text-xs">
             <button
-              onClick={() => setHealthFilter('all')}
+              onClick={() => {
+                setHealthFilter('all');
+                setCurrentPage(1);
+              }}
               className={`min-h-[36px] px-3 py-1.5 rounded-lg transition-all ${
                 healthFilter === 'all' ? 'bg-cyan-500/20 text-cyan-300 font-semibold' : 'text-slate-400 hover:text-white'
               }`}
@@ -56,7 +69,10 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
               All ({customers.length})
             </button>
             <button
-              onClick={() => setHealthFilter('healthy')}
+              onClick={() => {
+                setHealthFilter('healthy');
+                setCurrentPage(1);
+              }}
               className={`min-h-[36px] px-3 py-1.5 rounded-lg transition-all ${
                 healthFilter === 'healthy' ? 'bg-emerald-500/20 text-emerald-300 font-semibold' : 'text-slate-400 hover:text-white'
               }`}
@@ -64,7 +80,10 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
               Healthy
             </button>
             <button
-              onClick={() => setHealthFilter('at_risk')}
+              onClick={() => {
+                setHealthFilter('at_risk');
+                setCurrentPage(1);
+              }}
               className={`min-h-[36px] px-3 py-1.5 rounded-lg transition-all ${
                 healthFilter === 'at_risk' ? 'bg-amber-500/20 text-amber-300 font-semibold' : 'text-slate-400 hover:text-white'
               }`}
@@ -117,13 +136,13 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
                 <th className="py-3.5 px-4">Direct Contact</th>
                 <th className="py-3.5 px-4 text-right">Replenishment Cadence</th>
                 <th className="py-3.5 px-4">Next Predicted Reorder</th>
-                <th className="py-3.5 px-4 text-right">LTV / Volume</th>
+                <th className="py-3.5 px-4 text-right">{hasAnyLtv ? 'LTV / Volume' : 'Total Volume'}</th>
                 <th className="py-3.5 px-4">Account Health</th>
                 <th className="py-3.5 px-4 text-right">Quick Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-white/5">
-              {filtered.map(c => (
+              {paginatedCustomers.map(c => (
                 <tr key={c.id} className="hover:bg-white/[0.04] transition-colors">
                   {/* Name */}
                   <td className="py-3.5 px-4">
@@ -161,9 +180,15 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
                     </div>
                   </td>
 
-                  {/* LTV */}
+                  {/* LTV or Volume */}
                   <td className="py-3.5 px-4 text-right">
-                    <div className="font-bold text-emerald-400 tabular-nums">${c.lifetimeValue.toLocaleString()}</div>
+                    {hasAnyLtv ? (
+                      <div className="font-bold text-emerald-400 tabular-nums">${c.lifetimeValue.toLocaleString()}</div>
+                    ) : (
+                      <div className="font-bold text-emerald-400 tabular-nums">
+                        {(c.totalOrderedQuantity ?? 0).toLocaleString(undefined, { maximumFractionDigits: 2 })} {c.quantityUnit || 'units'}
+                      </div>
+                    )}
                     <div className="text-xs text-slate-400 truncate max-w-[180px] ml-auto">
                       Top SKU: {c.preferredProducts[0]}
                     </div>
@@ -215,6 +240,32 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
             </tbody>
           </table>
         </div>
+        )}
+
+        {totalPages > 1 && (
+          <div className="px-5 py-3 border-t border-white/10 flex items-center justify-between gap-3 bg-black/20">
+            <button
+              type="button"
+              disabled={safePage <= 1}
+              onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+              className="btn-secondary px-3 py-1.5 text-xs flex items-center gap-1 disabled:opacity-40"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+              <span>Previous</span>
+            </button>
+            <span className="text-xs text-slate-300 font-medium tabular-nums">
+              Page {safePage} of {totalPages} ({filtered.length} customers)
+            </span>
+            <button
+              type="button"
+              disabled={safePage >= totalPages}
+              onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
+              className="btn-secondary px-3 py-1.5 text-xs flex items-center gap-1 disabled:opacity-40"
+            >
+              <span>Next</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
         )}
       </div>
     </div>

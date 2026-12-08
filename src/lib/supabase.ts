@@ -597,15 +597,29 @@ export const fetchOrgLiveDashboardData = async (
       client.from(tables.predictions).select('*').eq('organisation_id', orgId),
       client.from(tables.orders).select('id', { count: 'exact', head: true }).eq('organisation_id', orgId),
       client.from('crr_sheets_config').select('*').eq('organisation_id', orgId).order('created_at', { ascending: false }),
-      client.from(tables.orders).select('id, customer_id, total_amount, order_date, product_name, quantity, quantity_unit').eq('organisation_id', orgId).order('order_date', { ascending: false }).range(0, 1999)
+      client.from(tables.orders).select('id, customer_id, total_amount, order_date, product_name, quantity, quantity_unit').eq('organisation_id', orgId).order('order_date', { ascending: false }).range(0, 999)
     ]);
+
+    // Fetch remaining historical orders in chunks of 1000 so all historical months/years load cleanly
+    const allOrderRows: any[] = [...(orderRows || [])];
+    const targetOrdersTotal = Math.min(ordersCount || allOrderRows.length, 25000);
+    for (let offset = 1000; offset < targetOrdersTotal && allOrderRows.length >= offset; offset += 1000) {
+      const { data: extraOrders } = await client
+        .from(tables.orders)
+        .select('id, customer_id, total_amount, order_date, product_name, quantity, quantity_unit')
+        .eq('organisation_id', orgId)
+        .order('order_date', { ascending: false })
+        .range(offset, offset + 999);
+      if (!extraOrders || extraOrders.length === 0) break;
+      allOrderRows.push(...extraOrders);
+    }
 
     const custNameById = new Map<string, string>();
     for (const c of custRows || []) {
       custNameById.set(c.id, c.party_name);
     }
 
-    const ordersPreview: OrderPreviewRow[] = (orderRows || []).slice(0, 50).map((o: any) => ({
+    const ordersPreview: OrderPreviewRow[] = allOrderRows.map((o: any) => ({
       id: o.id,
       customerName: custNameById.get(o.customer_id) || 'Unknown',
       orderDate: o.order_date || '-',
@@ -615,12 +629,27 @@ export const fetchOrgLiveDashboardData = async (
       totalAmount: Number(o.total_amount || 0)
     }));
 
-    const orderStatsByCust = new Map<string, { count: number; totalValue: number; lastDate: string; products: Set<string> }>();
-    for (const o of orderRows || []) {
+    const orderStatsByCust = new Map<
+      string,
+      { count: number; totalValue: number; totalQty: number; unit: string; lastDate: string; products: Set<string> }
+    >();
+    for (const o of allOrderRows) {
       if (!o.customer_id) continue;
-      const cur = orderStatsByCust.get(o.customer_id) || { count: 0, totalValue: 0, lastDate: '', products: new Set<string>() };
+      const cur = orderStatsByCust.get(o.customer_id) || {
+        count: 0,
+        totalValue: 0,
+        totalQty: 0,
+        unit: '',
+        lastDate: '',
+        products: new Set<string>()
+      };
       cur.count += 1;
       cur.totalValue += Number(o.total_amount || 0);
+      cur.totalQty += Number(o.quantity || 0);
+      const u = String(o.quantity_unit || '').trim();
+      if (u && (!cur.unit || cur.unit.toLowerCase() === 'units')) {
+        cur.unit = u;
+      }
       if (o.order_date && o.order_date > cur.lastDate) cur.lastDate = o.order_date;
       if (o.product_name) cur.products.add(o.product_name);
       orderStatsByCust.set(o.customer_id, cur);
@@ -652,6 +681,8 @@ export const fetchOrgLiveDashboardData = async (
         averageCycleDays: pred?.average_order_interval_days || 30,
         totalOrdersCount: stats?.count || 0,
         lifetimeValue: stats?.totalValue || 0,
+        totalOrderedQuantity: Number((stats?.totalQty || 0).toFixed(2)),
+        quantityUnit: pred?.quantity_unit || stats?.unit || 'units',
         preferredProducts: stats && stats.products.size > 0
           ? Array.from(stats.products).slice(0, 3)
           : [pred?.product_data?.product_name || 'Pending prediction'],
