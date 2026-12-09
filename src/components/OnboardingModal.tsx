@@ -202,7 +202,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-lg font-bold text-white">CRR Engine Setup Wizard</h2>
-                <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-cyan-400/20 text-cyan-300 border border-cyan-400/30">
+                <span className="text-xs uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-cyan-400/20 text-cyan-300 border border-cyan-400/30">
                   Step {currentStep} of 3
                 </span>
               </div>
@@ -247,7 +247,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
               {currentStep > item.step ? (
                 <CheckCircle2 className="w-3.5 h-3.5" />
               ) : (
-                <span className="w-3.5 h-3.5 rounded-full border border-current text-[9px] flex items-center justify-center font-bold">
+                <span className="w-3.5 h-3.5 rounded-full border border-current text-xs flex items-center justify-center font-bold">
                   {item.step}
                 </span>
               )}
@@ -362,7 +362,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                     }`}
                   />
                   {showSalesEmailError && (
-                    <p className="mt-1 text-[11px] text-rose-400">
+                    <p className="mt-1 text-xs text-rose-400">
                       {!trimmedSalesEmail
                         ? 'Please enter a notification email with a valid domain (e.g. name@company.com).'
                         : 'Enter a valid email address with a domain extension (e.g. name@company.com).'}
@@ -374,15 +374,15 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
               {/* Isolated Tables Preview */}
               <div className="p-3.5 rounded-xl bg-black/30 border border-cyan-500/20 space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-cyan-300 flex items-center gap-1.5">
+                  <span className="text-xs font-bold uppercase tracking-wider text-cyan-300 flex items-center gap-1.5">
                     <Database className="w-3.5 h-3.5" />
                     Isolated Organization Data Tables
                   </span>
-                  <span className="text-[10px] text-slate-400 font-mono">prefix: org_{effectiveOrgSlug}_*</span>
+                  <span className="text-xs text-slate-400 font-mono">prefix: org_{effectiveOrgSlug}_*</span>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {Object.values(previewTables).map(tbl => (
-                    <span key={tbl} className="px-2 py-0.5 rounded-md bg-cyan-500/10 border border-cyan-500/25 font-mono text-[10px] text-cyan-200">
+                    <span key={tbl} className="px-2 py-0.5 rounded-md bg-cyan-500/10 border border-cyan-500/25 font-mono text-xs text-cyan-200">
                       {tbl}
                     </span>
                   ))}
@@ -404,7 +404,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowGoogleSheetAdd(prev => !prev)}
-                  className="shrink-0 px-3 py-1.5 rounded-xl text-[11px] font-semibold liquid-glass-interactive text-cyan-300 border border-cyan-400/30 flex items-center gap-1.5"
+                  className="shrink-0 px-3 py-1.5 rounded-xl text-xs font-semibold liquid-glass-interactive text-cyan-300 border border-cyan-400/30 flex items-center gap-1.5"
                 >
                   <Link2 className="w-3.5 h-3.5" />
                   <span>+ Google Sheet Link</span>
@@ -499,14 +499,14 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2.5">
-                          <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
+                          <span className="text-xs font-bold uppercase px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
                             {src.sourceKind || 'sheet'}
                           </span>
                           <span className="text-xs font-bold text-white">
                             {src.fileName || src.name}
                           </span>
                           {src.rowCount ? (
-                            <span className="text-[11px] text-emerald-300 font-medium">
+                            <span className="text-xs text-emerald-300 font-medium">
                               ({src.rowCount} rows)
                             </span>
                           ) : null}
@@ -516,7 +516,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                           <select
                             value={src.type}
                             onChange={(e) => handleUpdateSource(src.id, { type: e.target.value as any })}
-                            className="liquid-glass-input px-2.5 py-1 rounded-lg text-[11px]"
+                            className="liquid-glass-input px-2.5 py-1 rounded-lg text-xs"
                           >
                             <option value="previous_orders">Previous Orders</option>
                             <option value="customer_contacts">Customer Contacts</option>
@@ -535,7 +535,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
 
                       {/* Optional Short Description Box */}
                       <div>
-                        <label className="block text-[11px] text-slate-400 mb-1">
+                        <label className="block text-xs text-slate-400 mb-1">
                           Short Description (Optional — helps AI understand special notes)
                         </label>
                         <input

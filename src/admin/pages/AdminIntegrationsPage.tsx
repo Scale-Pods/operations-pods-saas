@@ -78,7 +78,7 @@ export const AdminIntegrationsPage: React.FC = () => {
                   </div>
                   <div>
                     <h3 className="text-sm font-bold text-white">Supabase</h3>
-                    <p className="text-[11px] text-slate-400 font-mono">{data.supabase.urlHost || 'No URL'}</p>
+                    <p className="text-xs text-slate-400 font-mono">{data.supabase.urlHost || 'No URL'}</p>
                   </div>
                 </div>
                 {healthBadge(data.supabase.healthy, data.supabase.configured)}
@@ -86,7 +86,7 @@ export const AdminIntegrationsPage: React.FC = () => {
 
               <p className="text-slate-300">{data.supabase.details}</p>
 
-              <div className="p-3 rounded-xl bg-white/[0.03] border border-white/10 space-y-1 text-[11px]">
+              <div className="p-3 rounded-xl bg-white/[0.03] border border-white/10 space-y-1 text-xs">
                 <div className="flex justify-between">
                   <span className="text-slate-400">Server Service Key:</span>
                   <span className="text-emerald-300 font-semibold">
@@ -106,7 +106,7 @@ export const AdminIntegrationsPage: React.FC = () => {
               </div>
 
               {data.supabase.anonKeyIsServiceRoleWarning && (
-                <div className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-200 flex items-start gap-2 text-[11px]">
+                <div className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-200 flex items-start gap-2 text-xs">
                   <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
                   <span>
                     Warning: <code className="font-mono">VITE_SUPABASE_ANON_KEY</code> in env carries a <code className="font-mono">service_role</code> claim and was rejected by the Admin server.
@@ -124,7 +124,7 @@ export const AdminIntegrationsPage: React.FC = () => {
                   </div>
                   <div>
                     <h3 className="text-sm font-bold text-white">Anthropic Claude</h3>
-                    <p className="text-[11px] text-slate-400 font-mono">Model: {data.claude.modelConfigured}</p>
+                    <p className="text-xs text-slate-400 font-mono">Model: {data.claude.modelConfigured}</p>
                   </div>
                 </div>
                 {healthBadge(data.claude.healthy, data.claude.configured)}
@@ -132,7 +132,7 @@ export const AdminIntegrationsPage: React.FC = () => {
 
               <p className="text-slate-300">{data.claude.details}</p>
 
-              <div className="p-3 rounded-xl bg-white/[0.03] border border-white/10 space-y-1 text-[11px]">
+              <div className="p-3 rounded-xl bg-white/[0.03] border border-white/10 space-y-1 text-xs">
                 <div className="flex justify-between">
                   <span className="text-slate-400">ANTHROPIC_API_KEY:</span>
                   <span className={data.claude.configured ? 'text-emerald-300 font-semibold' : 'text-rose-300 font-semibold'}>
@@ -155,7 +155,7 @@ export const AdminIntegrationsPage: React.FC = () => {
                   </div>
                   <div>
                     <h3 className="text-sm font-bold text-white">Google Sheets Ingestion</h3>
-                    <p className="text-[11px] text-slate-400">Public CSV gviz endpoint</p>
+                    <p className="text-xs text-slate-400">Public CSV gviz endpoint</p>
                   </div>
                 </div>
                 <StatusBadge value={`${data.googleSheets.configuredCount} Configured`} tone="cyan" />
@@ -173,7 +173,7 @@ export const AdminIntegrationsPage: React.FC = () => {
                   </div>
                   <div>
                     <h3 className="text-sm font-bold text-white">n8n Webhooks</h3>
-                    <p className="text-[11px] text-slate-400">Stored per organization (sanitized)</p>
+                    <p className="text-xs text-slate-400">Stored per organization (sanitized)</p>
                   </div>
                 </div>
                 <StatusBadge value={`${data.n8n.configuredCount} Orgs`} tone="amber" />
@@ -184,7 +184,7 @@ export const AdminIntegrationsPage: React.FC = () => {
               {data.n8n.organizations?.length > 0 && (
                 <div className="space-y-1.5 max-h-28 overflow-y-auto">
                   {data.n8n.organizations.map((item: any) => (
-                    <div key={item.organisation_id} className="p-2 rounded-lg bg-black/30 border border-white/10 flex items-center justify-between gap-2 text-[11px]">
+                    <div key={item.organisation_id} className="p-2 rounded-lg bg-black/30 border border-white/10 flex items-center justify-between gap-2 text-xs">
                       <span className="font-semibold text-white">{item.organization_name}</span>
                       <code className="font-mono text-cyan-300 truncate max-w-[220px]">{item.webhook_endpoint}</code>
                     </div>

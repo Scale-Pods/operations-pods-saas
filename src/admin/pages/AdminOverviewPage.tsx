@@ -156,7 +156,7 @@ export const AdminOverviewPage: React.FC<AdminOverviewPageProps> = ({ onNavigate
               <div className="text-2xl font-black text-white">
                 {loading ? <span className="inline-block w-14 h-7 rounded bg-white/10 animate-pulse" /> : card.value}
               </div>
-              {card.sub && <p className="text-[11px] text-slate-400 mt-1">{card.sub}</p>}
+              {card.sub && <p className="text-xs text-slate-400 mt-1">{card.sub}</p>}
             </button>
           );
         })}
@@ -171,31 +171,31 @@ export const AdminOverviewPage: React.FC<AdminOverviewPageProps> = ({ onNavigate
                 <Sparkles className="w-4 h-4 text-purple-400" />
                 <span>Prediction Status Distribution</span>
               </h2>
-              <button onClick={() => onNavigate('/admin/predictions')} className="text-[11px] text-cyan-300 hover:underline">
+              <button onClick={() => onNavigate('/admin/predictions')} className="text-xs text-cyan-300 hover:underline">
                 View All →
               </button>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
               <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/20">
-                <span className="text-slate-400 text-[11px]">Active</span>
+                <span className="text-slate-400 text-xs">Active</span>
                 <p className="text-lg font-black text-emerald-300">{data.predictionStatusDistribution.active}</p>
               </div>
               <div className="p-3 rounded-xl bg-cyan-500/10 border border-cyan-500/20">
-                <span className="text-slate-400 text-[11px]">Upcoming</span>
+                <span className="text-slate-400 text-xs">Upcoming</span>
                 <p className="text-lg font-black text-cyan-300">{data.predictionStatusDistribution.upcoming}</p>
               </div>
               <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/20">
-                <span className="text-slate-400 text-[11px]">Overdue</span>
+                <span className="text-slate-400 text-xs">Overdue</span>
                 <p className="text-lg font-black text-rose-300">{data.predictionStatusDistribution.overdue}</p>
               </div>
               <div className="p-3 rounded-xl bg-white/5 border border-white/10">
-                <span className="text-slate-400 text-[11px]">Inactive</span>
+                <span className="text-slate-400 text-xs">Inactive</span>
                 <p className="text-lg font-black text-slate-300">{data.predictionStatusDistribution.inactive}</p>
               </div>
             </div>
             <div className="flex flex-wrap gap-2 pt-1">
               {Object.entries(data.predictionStatusDistribution.byStage).map(([stage, count]) => (
-                <span key={stage} className="text-[11px] px-2.5 py-1 rounded-lg bg-white/5 border border-white/10 text-slate-300">
+                <span key={stage} className="text-xs px-2.5 py-1 rounded-lg bg-white/5 border border-white/10 text-slate-300">
                   {stage.replace(/_/g, ' ')}: <strong className="text-white">{count}</strong>
                 </span>
               ))}
@@ -211,7 +211,7 @@ export const AdminOverviewPage: React.FC<AdminOverviewPageProps> = ({ onNavigate
                 <MessageSquare className="w-4 h-4 text-amber-400" />
                 <span>Outreach Status Summary</span>
               </h2>
-              <button onClick={() => onNavigate('/admin/outreach')} className="text-[11px] text-cyan-300 hover:underline">
+              <button onClick={() => onNavigate('/admin/outreach')} className="text-xs text-cyan-300 hover:underline">
                 View All →
               </button>
             </div>
@@ -249,13 +249,13 @@ export const AdminOverviewPage: React.FC<AdminOverviewPageProps> = ({ onNavigate
         <div className="p-5 rounded-2xl liquid-glass border border-white/10 space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-bold text-white">Organization-Wise Operational Overview</h2>
-            <button onClick={() => onNavigate('/admin/organizations')} className="text-[11px] text-cyan-300 hover:underline">
+            <button onClick={() => onNavigate('/admin/organizations')} className="text-xs text-cyan-300 hover:underline">
               Manage Organizations →
             </button>
           </div>
           <div className="overflow-x-auto rounded-xl border border-white/10">
             <table className="w-full text-left text-xs text-slate-300">
-              <thead className="bg-white/[0.04] text-[11px] uppercase tracking-wider text-slate-400 border-b border-white/10">
+              <thead className="bg-white/[0.04] text-xs uppercase tracking-wider text-slate-400 border-b border-white/10">
                 <tr>
                   <th className="py-2.5 px-3">Organization</th>
                   <th className="py-2.5 px-3">Industry / Currency</th>
@@ -278,7 +278,7 @@ export const AdminOverviewPage: React.FC<AdminOverviewPageProps> = ({ onNavigate
                     <tr key={org.id} className="hover:bg-white/[0.03]">
                       <td className="py-2.5 px-3">
                         <div className="font-bold text-white">{org.organization_name}</div>
-                        <div className="text-[10px] font-mono text-cyan-300">{org.org_slug}</div>
+                        <div className="text-xs font-mono text-cyan-300">{org.org_slug}</div>
                       </td>
                       <td className="py-2.5 px-3 text-slate-400">
                         {org.industry_vertical || '—'} • {org.currency}
@@ -314,11 +314,11 @@ export const AdminOverviewPage: React.FC<AdminOverviewPageProps> = ({ onNavigate
                   <div key={org.id} className="p-3 rounded-xl bg-white/[0.03] border border-white/10 flex items-center justify-between gap-2">
                     <div>
                       <p className="font-bold text-white">{org.organization_name}</p>
-                      <p className="text-[11px] text-slate-400">
+                      <p className="text-xs text-slate-400">
                         {org.industry_vertical || 'General'} • Window: {org.prediction_window_days ?? 7}d • {org.currency || 'USD'}
                       </p>
                     </div>
-                    <span className="text-[10px] text-slate-400">{formatDateTime(org.created_at)}</span>
+                    <span className="text-xs text-slate-400">{formatDateTime(org.created_at)}</span>
                   </div>
                 ))
               )}
@@ -339,7 +339,7 @@ export const AdminOverviewPage: React.FC<AdminOverviewPageProps> = ({ onNavigate
                   <div key={`${p._sourceTable}:${p.id}`} className="p-3 rounded-xl bg-white/[0.03] border border-white/10 flex items-center justify-between gap-2">
                     <div className="min-w-0">
                       <p className="font-bold text-white truncate">{p.customer_name}</p>
-                      <p className="text-[11px] text-slate-400 truncate">
+                      <p className="text-xs text-slate-400 truncate">
                         {p.organization_name} • Qty: {p.predicted_order_quantity ?? '—'} {p.quantity_unit || ''}
                       </p>
                     </div>
@@ -369,7 +369,7 @@ export const AdminOverviewPage: React.FC<AdminOverviewPageProps> = ({ onNavigate
                       <p className="font-bold text-white truncate">
                         {o._customerName} <span className="text-slate-400 font-normal">• {o.product_name || 'Order Item'}</span>
                       </p>
-                      <p className="text-[11px] text-slate-400 truncate">
+                      <p className="text-xs text-slate-400 truncate">
                         {o._orgName} • Order #{o.order_number || 'N/A'} • {o.order_date || 'No date'}
                       </p>
                     </div>
@@ -396,13 +396,13 @@ export const AdminOverviewPage: React.FC<AdminOverviewPageProps> = ({ onNavigate
                   <div key={imp.id} className="p-3 rounded-xl bg-white/[0.03] border border-white/10 flex items-center justify-between gap-2">
                     <div className="min-w-0">
                       <p className="font-bold text-white truncate">{imp.source_name}</p>
-                      <p className="text-[11px] text-slate-400 truncate">
+                      <p className="text-xs text-slate-400 truncate">
                         {imp.organization_name} • {imp.source_type} ({imp.sheet_purpose || 'custom'})
                       </p>
                     </div>
                     <div className="text-right shrink-0 space-y-1">
                       <StatusBadge value={imp.sync_status} />
-                      <p className="text-[10px] text-slate-400">{formatDateTime(imp.last_synced_at || imp.created_at)}</p>
+                      <p className="text-xs text-slate-400">{formatDateTime(imp.last_synced_at || imp.created_at)}</p>
                     </div>
                   </div>
                 ))

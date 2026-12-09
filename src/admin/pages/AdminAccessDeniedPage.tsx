@@ -44,7 +44,7 @@ export const AdminAccessDeniedPage: React.FC<AdminAccessDeniedPageProps> = ({
           </div>
         )}
 
-        <p className="text-[11px] text-slate-400 leading-relaxed">
+        <p className="text-xs text-slate-400 leading-relaxed">
           Ordinary organization roles in <code className="text-cyan-300">crr_organization_members</code> do not grant access to the Platform Admin Panel. Contact a Super Admin to register your account in <code className="text-cyan-300">platform_admins</code>.
         </p>
 

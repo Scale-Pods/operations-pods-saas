@@ -84,7 +84,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
               <div className="flex items-center gap-1.5">
                 <span className="font-extrabold text-sm tracking-tight text-white">PLATFORM ADMIN</span>
               </div>
-              <p className="text-[10px] text-cyan-300 font-semibold uppercase tracking-wider">
+              <p className="text-xs text-cyan-300 font-semibold uppercase tracking-wider">
                 Master Control Panel
               </p>
             </div>
@@ -100,7 +100,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
 
         {/* Navigation Links */}
         <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1 text-xs">
-          <p className="px-3 pb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+          <p className="px-3 pb-1.5 text-xs font-bold uppercase tracking-wider text-slate-400">
             Platform Visibility
           </p>
           {NAV_ITEMS.map((item) => {
@@ -131,7 +131,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
             </div>
             <div className="min-w-0">
               <p className="text-xs font-bold text-white truncate">{admin.email}</p>
-              <p className="text-[10px] text-emerald-300 uppercase tracking-wider font-semibold">
+              <p className="text-xs text-emerald-300 uppercase tracking-wider font-semibold">
                 {admin.role} • {admin.verifiedVia === 'platform_admins_table' ? 'DB Verified' : 'Token Verified'}
               </p>
             </div>
@@ -140,14 +140,14 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
           <div className="grid grid-cols-2 gap-2">
             <button
               onClick={onExitToBusinessApp}
-              className="px-2.5 py-2 rounded-xl text-[11px] font-semibold liquid-glass-interactive text-slate-300 hover:text-white flex items-center justify-center gap-1"
+              className="px-2.5 py-2 rounded-xl text-xs font-semibold liquid-glass-interactive text-slate-300 hover:text-white flex items-center justify-center gap-1"
             >
               <ArrowLeft className="w-3.5 h-3.5 text-cyan-400" />
               <span>User App</span>
             </button>
             <button
               onClick={onLogout}
-              className="px-2.5 py-2 rounded-xl text-[11px] font-semibold bg-rose-500/15 text-rose-300 border border-rose-500/30 hover:bg-rose-500/25 flex items-center justify-center gap-1"
+              className="px-2.5 py-2 rounded-xl text-xs font-semibold bg-rose-500/15 text-rose-300 border border-rose-500/30 hover:bg-rose-500/25 flex items-center justify-center gap-1"
             >
               <LogOut className="w-3.5 h-3.5" />
               <span>Sign Out</span>

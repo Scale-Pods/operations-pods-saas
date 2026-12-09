@@ -27,7 +27,7 @@ export const AdminPageHeader: React.FC<AdminPageHeaderProps> = ({
       <div className="flex items-center gap-2.5 flex-wrap">
         <h1 className="text-lg md:text-xl font-extrabold text-white tracking-tight">{title}</h1>
         {badge && (
-          <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+          <span className="text-xs font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
             {badge}
           </span>
         )}
@@ -202,7 +202,7 @@ export function AdminDataTable<T>({
     <div className="liquid-glass rounded-2xl border border-white/10 overflow-hidden">
       <div className="overflow-x-auto">
         <table className="w-full text-left text-xs text-slate-300">
-          <thead className="bg-white/[0.04] text-[11px] uppercase tracking-wider text-slate-400 border-b border-white/10 font-bold">
+          <thead className="bg-white/[0.04] text-xs uppercase tracking-wider text-slate-400 border-b border-white/10 font-bold">
             <tr>
               {columns.map((col) => (
                 <th key={col.key} className={`py-3.5 px-4 ${col.align === 'right' ? 'text-right' : ''}`}>
@@ -318,7 +318,7 @@ export const StatusBadge: React.FC<{ value?: string | null; tone?: 'cyan' | 'eme
   };
 
   return (
-    <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border ${clsMap[resolvedTone]}`}>
+    <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold uppercase tracking-wider border ${clsMap[resolvedTone]}`}>
       {label.replace(/_/g, ' ')}
     </span>
   );

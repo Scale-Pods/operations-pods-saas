@@ -78,7 +78,12 @@ export const RateInputModal: React.FC<RateInputModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
-      <div className="relative w-full max-w-2xl liquid-glass rounded-2xl border border-white/20 shadow-glass-lg overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="rate-modal-title"
+        className="relative w-full max-w-2xl liquid-glass rounded-2xl border border-white/20 shadow-glass-lg overflow-hidden animate-in fade-in zoom-in-95 duration-200"
+      >
         
         {/* Top accent */}
         <div className="h-1.5 w-full bg-gradient-to-r from-amber-400 via-orange-500 to-cyan-400" />
@@ -87,16 +92,21 @@ export const RateInputModal: React.FC<RateInputModalProps> = ({
         <div className="px-6 py-4 border-b border-white/10 flex items-center justify-between bg-white/[0.02]">
           <div>
             <div className="flex items-center gap-2">
-              <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">
+              <span className="badge bg-amber-500/20 text-amber-300 border-amber-500/30 uppercase tracking-wider">
                 Salesperson Rate Input
               </span>
-              <h2 className="text-base font-bold text-white">Issue Commercial CRR Quotation</h2>
+              <h2 id="rate-modal-title" className="text-base font-bold text-white">Issue Commercial CRR Quotation</h2>
             </div>
             <p className="text-xs text-slate-400 mt-0.5">
               Customer: <span className="text-white font-medium">{item.customerName}</span> ({item.contactPerson})
             </p>
           </div>
-          <button onClick={onClose} className="p-1 rounded-lg text-slate-400 hover:text-white">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close rate input modal"
+            className="min-w-[40px] min-h-[40px] p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors flex items-center justify-center"
+          >
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -106,13 +116,13 @@ export const RateInputModal: React.FC<RateInputModalProps> = ({
           
           {/* Customer Interest Summary */}
           <div className="p-3.5 rounded-xl liquid-glass-card border border-cyan-500/20 bg-cyan-500/5">
-            <span className="text-[11px] font-bold text-cyan-300 uppercase tracking-wider block mb-1">
+            <span className="text-xs font-bold text-cyan-300 uppercase tracking-wider block mb-1">
               Interest Captured via CRR Outreach
             </span>
             <p className="text-slate-300">
               {item.interestCapturedNote || 'Buyer signaled intent to reorder during automated touchpoint.'}
             </p>
-            <div className="mt-2 pt-2 border-t border-white/10 flex flex-wrap gap-4 text-[11px] text-slate-400">
+            <div className="mt-2 pt-2 border-t border-white/10 flex flex-wrap gap-4 text-xs text-slate-400">
               <span>Product: <strong className="text-white">{item.productPreference}</strong></span>
               <span>Last Order: <strong className="text-white">{item.lastOrderQuantity}</strong> on {item.lastOrderDate}</span>
               <span>Sales Owner: <strong className="text-white">{item.salesRep}</strong></span>
@@ -133,10 +143,10 @@ export const RateInputModal: React.FC<RateInputModalProps> = ({
                   type="number"
                   value={unitRate}
                   onChange={(e) => setUnitRate(Number(e.target.value))}
-                  className={`w-full ${displayCurrency ? 'pl-12' : 'pl-3'} pr-3 py-2 rounded-xl liquid-glass-input font-bold text-white text-sm`}
+                  className={`w-full min-h-[40px] ${displayCurrency ? 'pl-12' : 'pl-3'} pr-3 py-2 rounded-xl liquid-glass-input font-bold text-white text-sm`}
                 />
               </div>
-              <span className="text-[10px] text-slate-400 mt-1 block">
+              <span className="helper-text mt-1 block">
                 Suggested base benchmark: {displayCurrency ? `${displayCurrency} ` : ''}{item.suggestedUnitRate || 760}
               </span>
             </div>

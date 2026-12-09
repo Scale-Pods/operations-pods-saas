@@ -152,7 +152,7 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({
             </button>
           </form>
 
-          <div className="p-3 rounded-xl bg-white/[0.03] border border-white/10 text-[11px] text-slate-400 leading-relaxed">
+          <div className="p-3 rounded-xl bg-white/[0.03] border border-white/10 text-xs text-slate-400 leading-relaxed">
             Access is verified server-side against Supabase Auth and <code className="text-cyan-300">platform_admins</code> (or <code className="text-cyan-300">app_metadata.platform_role</code>). Standard organization membership does not grant platform-admin access.
           </div>
 
