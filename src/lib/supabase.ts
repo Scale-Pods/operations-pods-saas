@@ -161,6 +161,7 @@ export const triggerDirectCrrPredict = async (params: {
   success: boolean;
   error?: string;
   predictionsUpserted?: number;
+  customersWithoutPurchases?: number;
 }> => {
   try {
     const res = await fetch('/api/crr/predict', {
@@ -477,7 +478,8 @@ export const fetchOrgLiveDashboardData = async (
         hasMoney: false,
         products: new Set<string>()
       };
-      cur.count += 1;
+      // Rows without a date are customers listed with no purchases, not orders
+      if (o.order_date) cur.count += 1;
       const value = orderValue(o);
       cur.totalValue += value;
       if (value > 0 || Number(o.unit_price || 0) > 0) cur.hasMoney = true;
@@ -528,7 +530,7 @@ export const fetchOrgLiveDashboardData = async (
           ? Array.from(stats.products).slice(0, 3)
           : [pred?.product_data?.product_name || 'Pending prediction'],
         lastOrderDate: pred?.last_order_date || stats?.lastDate || '',
-        nextPredictedDate: pred?.predicted_next_order_date || 'Run prediction',
+        nextPredictedDate: pred?.predicted_next_order_date || (stats?.count ? 'Run prediction' : 'No purchases yet'),
         healthScore:
           pred?.alert_type === 'dormant_winback'
             ? 'dormant'
@@ -595,15 +597,15 @@ export const fetchOrgLiveDashboardData = async (
 
     const sheets: SheetConfig[] = (sheetRows || []).map((s: any) => ({
       id: s.id,
-      type: (s.source_type as any) || 'custom',
-      sourceKind: s.sheet_url?.startsWith('http') ? 'google_sheet' : 'excel',
+      type: s.sheet_purpose === 'orders' ? 'previous_orders' : s.sheet_purpose === 'contacts' ? 'customer_contacts' : 'custom',
+      sourceKind: s.source_type === 'google_sheets' ? 'google_sheet' : s.source_type === 'csv' ? 'csv' : 'excel',
       name: s.source_name,
       url: s.sheet_url?.startsWith('http') ? s.sheet_url : '',
       tabName: s.tab_name || 'Sheet1',
       description: s.description || '',
       columnDetails: Array.isArray(s.detected_columns) ? s.detected_columns.join(', ') : '',
       lastSyncedAt: s.last_synced_at ? new Date(s.last_synced_at).toLocaleString() : 'Synced in Supabase',
-      status: (s.sync_status as any) || 'connected'
+      status: s.sync_status === 'success' ? 'connected' : s.sync_status === 'failed' ? 'error' : 'pending'
     }));
 
     return {

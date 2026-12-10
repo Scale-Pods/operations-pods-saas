@@ -240,3 +240,23 @@ test('no Supabase key is written into the source code', async () => {
   const secret = /eyJ[\w-]{15,}\.[\w-]{30,}\.[\w-]{20,}|sb_secret_[\w-]{10,}/;
   assert.deepEqual(files.filter((f) => secret.test(readFileSync(f, 'utf8'))), []);
 });
+
+test('sheet settings only use values the database accepts', async () => {
+  const { sheetConfigFields } = await import('../server/ingestUtils.mjs');
+  const allowed = {
+    source_type: ['google_sheets', 'excel', 'csv'],
+    sheet_purpose: ['orders', 'contacts', 'other'],
+    mapping_status: ['pending', 'confirmed'],
+    sync_status: ['not_synced', 'success']
+  };
+  const sources = [{ sourceKind: 'google_sheet' }, { sourceKind: 'excel' }, { sourceKind: 'csv' }, { sourceKind: 'pdf' }, {}];
+  for (const source of sources) {
+    for (const role of ['orders', 'contacts', 'reference', 'both', undefined]) {
+      for (const synced of [true, false]) {
+        for (const [field, value] of Object.entries(sheetConfigFields(source, role, synced))) {
+          assert.ok(allowed[field].includes(value), `${field}=${value}`);
+        }
+      }
+    }
+  }
+});

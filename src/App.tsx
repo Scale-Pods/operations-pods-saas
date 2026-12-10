@@ -699,7 +699,11 @@ export const App: React.FC = () => {
         }
         setPredictionBanner({
           success: true,
-          message: `Updated predictions for ${result.predictionsUpserted || 0} customer(s).`
+          message: `Updated predictions for ${result.predictionsUpserted || 0} customer(s).${
+            result.customersWithoutPurchases
+              ? ` ${result.customersWithoutPurchases} customer(s) have no purchases in your data, so there is nothing to predict for them yet.`
+              : ''
+          }`
         });
         setActiveTab('pipeline');
       } else {

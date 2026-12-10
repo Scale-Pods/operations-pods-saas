@@ -10,6 +10,7 @@ import {
   normalizeDate,
   parseNumeric,
   planColumns,
+  sheetConfigFields,
   shortHash,
   toNumber
 } from './ingestUtils.mjs';
@@ -347,6 +348,8 @@ export async function runCrrIngest({ orgId, orgSlug, orgName, industry, sheets, 
         name: sheet.name,
         type: sheet.type,
         url: sheet.url || '',
+        sourceKind: sheet.sourceKind,
+        fileName: sheet.fileName,
         tabName: sheet.tabName,
         description: sheet.description || '',
         columnDetails: sheet.columnDetails || '',
@@ -699,17 +702,14 @@ Return ONLY valid JSON:
     const payload = {
       organisation_id: resolvedOrgId,
       source_name: src.name,
-      source_type: src.type || 'custom',
-      sheet_purpose: mapping.dataset_role || 'orders',
+      ...sheetConfigFields(src, summary?.kind, true),
       sheet_url: String(src.url || '').trim() || src.name,
       tab_name: src.tabName || 'Sheet1',
       description: src.description || '',
       detected_columns: src.headers,
       column_mappings: { ...mapping, database_columns: summary?.columnMap || [] },
-      mapping_status: 'mapped',
       is_active: true,
-      last_synced_at: new Date().toISOString(),
-      sync_status: 'connected'
+      last_synced_at: new Date().toISOString()
     };
     const { data: found } = await db()
       .from('crr_sheets_config')
@@ -895,7 +895,9 @@ export async function runCrrPredict({ orgId, orgSlug, predictionWindowDays, cust
     orgSlug,
     predictionsTable,
     predictionsUpserted,
-    skippedNoHistory
+    skippedNoHistory,
+    // Customers with no dated purchase (for example only on the contact list) cannot be predicted
+    customersWithoutPurchases: customerId ? 0 : Math.max(0, customers.length - rows.length)
   };
 }
 

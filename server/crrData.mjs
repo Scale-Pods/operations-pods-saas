@@ -1,5 +1,6 @@
 // Database reads and writes the CRR web app needs. The browser calls these through /api/crr/*.
 import { db, fetchAll } from './crrAnalyzer.mjs';
+import { sheetConfigFields } from './ingestUtils.mjs';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SLUG_RE = /^[a-z0-9_]{2,32}$/;
@@ -92,8 +93,11 @@ export async function runCrrProvision(params = {}) {
     const rows = params.sheets.map((s) => ({
       organisation_id: orgId,
       source_name: s.name,
-      source_type: s.type,
-      sheet_purpose: s.type === 'previous_orders' ? 'orders' : s.type === 'customer_contacts' ? 'contacts' : 'custom',
+      ...sheetConfigFields(
+        s,
+        s.type === 'previous_orders' ? 'orders' : s.type === 'customer_contacts' ? 'contacts' : 'other',
+        false
+      ),
       spreadsheet_id: String(s.url || '').match(/\/d\/([a-zA-Z0-9-_]+)/)?.[1] || '',
       sheet_url: s.url || 'pending',
       tab_name: s.tabName || 'Sheet1',
@@ -102,9 +106,7 @@ export async function runCrrProvision(params = {}) {
         ? s.columnDetails.split(/[\n,]+/).map((c) => c.trim()).filter(Boolean)
         : [],
       column_mappings: {},
-      mapping_status: 'pending',
-      is_active: true,
-      sync_status: s.status || 'connected'
+      is_active: true
     }));
     const { error: sheetError } = await db().from('crr_sheets_config').insert(rows);
     if (sheetError) warnings.push(`Data sources were not saved: ${sheetError.message}`);

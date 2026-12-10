@@ -241,3 +241,18 @@ export const customerKey = (name) =>
 
 const SUMMARY_ROW = /^(grand total|sub ?total|total|particulars|party name|customer name|sr\.? ?no\.?|s\.? ?no\.?|-+)$|^total\b/i;
 export const isSummaryName = (name) => SUMMARY_ROW.test(String(name ?? '').trim());
+
+/**
+ * crr_sheets_config only accepts fixed words in these columns (database check constraints).
+ * `role` is what the sheet contains: orders, contacts or anything else.
+ */
+export function sheetConfigFields({ sourceKind, url, fileName } = {}, role, synced) {
+  const isLink = sourceKind === 'google_sheet' || String(url || '').startsWith('http');
+  const isCsv = sourceKind === 'csv' || /\.csv$/i.test(String(fileName || ''));
+  return {
+    source_type: isLink ? 'google_sheets' : isCsv ? 'csv' : 'excel',
+    sheet_purpose: role === 'orders' || role === 'contacts' ? role : 'other',
+    mapping_status: synced ? 'confirmed' : 'pending',
+    sync_status: synced ? 'success' : 'not_synced'
+  };
+}
