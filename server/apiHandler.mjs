@@ -1,0 +1,66 @@
+// The /api routes for hosted deployments. In local development vite.config.ts serves the same ones.
+import { runCrrIngest, runCrrPredict, runCrrSyncAndPredict } from './crrAnalyzer.mjs';
+import { runCrrDashboard, runCrrProvision, runCrrTenants } from './crrData.mjs';
+import { attachAdminMiddleware } from './adminApi.mjs';
+
+const CRR_ROUTES = {
+  '/api/crr/ingest': runCrrIngest,
+  '/api/crr/predict': runCrrPredict,
+  '/api/crr/sync-analyze': runCrrSyncAndPredict,
+  '/api/crr/tenants': runCrrTenants,
+  '/api/crr/dashboard': runCrrDashboard,
+  '/api/crr/provision': runCrrProvision
+};
+
+let adminHandler = null;
+attachAdminMiddleware({
+  middlewares: {
+    use: (_path, handler) => {
+      adminHandler = handler;
+    }
+  }
+});
+
+function send(res, status, body) {
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json');
+  res.end(JSON.stringify(body));
+}
+
+/** Some hosts parse the body before calling us; others hand over the raw stream. */
+async function readPayload(req) {
+  let body = req.body;
+  if (body === undefined) {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    body = Buffer.concat(chunks);
+  }
+  if (Buffer.isBuffer(body)) body = body.toString('utf8');
+  if (typeof body === 'string') return JSON.parse(body || '{}');
+  return body || {};
+}
+
+export async function handleApi(req, res) {
+  const url = new URL(req.url || '/', 'http://localhost');
+  // vercel.json rewrites /api/<path> to this function with the path in ?__path=
+  const rewritten = url.searchParams.get('__path');
+  url.searchParams.delete('__path');
+  const path = rewritten !== null ? `/api/${rewritten}` : url.pathname;
+
+  if (path.startsWith('/api/admin/')) {
+    // The admin routes expect the URL without their mount prefix, as in the dev server
+    req.url = path.slice('/api/admin'.length) + url.search;
+    return adminHandler(req, res, () => send(res, 404, { success: false, error: 'Not found' }));
+  }
+
+  const handler = CRR_ROUTES[path];
+  if (!handler) return send(res, 404, { success: false, error: 'This feature is not available yet.' });
+  if (req.method !== 'POST') return send(res, 405, { success: false, error: 'Method not allowed' });
+
+  try {
+    const result = await handler(await readPayload(req));
+    send(res, result.success ? 200 : 400, result);
+  } catch (err) {
+    send(res, 500, { success: false, error: err?.message || 'Internal server error' });
+  }
+}

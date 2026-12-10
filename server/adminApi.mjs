@@ -97,6 +97,16 @@ function sendJson(res, statusCode, body) {
 }
 
 function readJsonBody(req) {
+  // Hosted functions may have parsed the body already
+  if (req.body !== undefined) {
+    const raw = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : req.body;
+    if (typeof raw !== 'string') return Promise.resolve(raw || {});
+    try {
+      return Promise.resolve(raw ? JSON.parse(raw) : {});
+    } catch {
+      return Promise.reject(new Error('Invalid JSON payload'));
+    }
+  }
   return new Promise((resolve, reject) => {
     let body = '';
     req.on('data', (chunk) => {

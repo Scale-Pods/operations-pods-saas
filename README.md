@@ -71,6 +71,8 @@ The browser never talks to Supabase directly. It calls `/api/crr/*`, and the ser
 
 In the SQL Editor run, in this order: `supabase_provision_org_tables.sql`, `supabase_crr_upgrade.sql`, `supabase_security_lockdown.sql`.
 
+On Vercel, add the same variables (plus `ANTHROPIC_API_KEY`) under Project Settings → Environment Variables, then redeploy. `api/server.mjs` serves the `/api` routes there.
+
 The CRR screens have no user sign-in yet, so anyone who can open the app can see every organization. Add sign-in before putting it on a public address.
 
 ---
