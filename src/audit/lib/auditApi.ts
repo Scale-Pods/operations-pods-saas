@@ -1,0 +1,198 @@
+import type {
+  AuditAnalyticsResponse,
+  AuditApprovalEvent,
+  AuditCheck,
+  AuditDashboardMetrics,
+  AuditDocumentRecord,
+  AuditDocumentType,
+  AuditException,
+  AuditFlowType,
+  AuditGstRecord,
+  AuditLegalEntity,
+  AuditMasterItem,
+  AuditMasterParty,
+  AuditProfile,
+  AuditQuotaSummary,
+  AuditRun,
+  AuditStockBook,
+  AuditTenant
+} from '../types';
+
+async function postAudit<T>(path: string, body: Record<string, unknown> = {}): Promise<T> {
+  const res = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  const data = await res.json();
+  return data as T;
+}
+
+export function fetchAuditTenants() {
+  return postAudit<{ success: boolean; error?: string; organizations: AuditTenant[] }>('/api/audit/tenants');
+}
+
+export function provisionOrgAudit(params: {
+  orgId: string;
+  orgSlug: string;
+  planTier?: string;
+  industry?: string;
+}) {
+  return postAudit<{ success: boolean; error?: string; tables?: Record<string, string> }>('/api/audit/provision', params);
+}
+
+export function fetchAuditProfile(params: {
+  orgId: string;
+  orgSlug?: string;
+  legalEntityId?: string;
+  stockBookId?: string;
+}) {
+  return postAudit<{
+    success: boolean;
+    error?: string;
+    p3Provisioned?: boolean;
+    org: { id: string; slug: string; name: string };
+    entities: AuditLegalEntity[];
+    stockBooks: AuditStockBook[];
+    profile: AuditProfile;
+    documentTypes: AuditDocumentType[];
+    masterParties: AuditMasterParty[];
+    masterItems: AuditMasterItem[];
+    quota: AuditQuotaSummary;
+  }>('/api/audit/profile', params);
+}
+
+export function saveAuditProfile(params: Record<string, unknown>) {
+  return postAudit<{
+    success: boolean;
+    error?: string;
+    entities: AuditLegalEntity[];
+    stockBooks: AuditStockBook[];
+    profile: AuditProfile;
+    documentTypes: AuditDocumentType[];
+    masterParties: AuditMasterParty[];
+    masterItems: AuditMasterItem[];
+    quota: AuditQuotaSummary;
+  }>('/api/audit/profile/save', params);
+}
+
+export function executeAudit(params: {
+  orgId: string;
+  orgSlug: string;
+  legalEntityId?: string;
+  stockBookId?: string;
+  auditType: AuditFlowType;
+  sourceMode: 'ocr' | 'manual' | 'sheet';
+  referenceKey?: string;
+  planTier?: string;
+  documents: Array<Record<string, unknown>>;
+  actor?: { id?: string; name?: string; role?: string };
+}) {
+  return postAudit<{
+    success: boolean;
+    held?: boolean;
+    error?: string;
+    run?: AuditRun;
+    documents?: AuditDocumentRecord[];
+    checks?: AuditCheck[];
+    exceptions?: AuditException[];
+    quota?: AuditQuotaSummary;
+  }>('/api/audit/execute', params);
+}
+
+export function fetchAuditDashboard(params: {
+  orgId: string;
+  orgSlug: string;
+  legalEntityId?: string;
+  stockBookId?: string;
+  auditType?: string;
+  statusFilter?: string;
+  search?: string;
+  limit?: number;
+}) {
+  return postAudit<{
+    success: boolean;
+    error?: string;
+    profile: AuditProfile;
+    metrics: AuditDashboardMetrics;
+    runs: AuditRun[];
+    exceptions: AuditException[];
+    quota: AuditQuotaSummary;
+  }>('/api/audit/dashboard', params);
+}
+
+export function fetchAuditRunDetail(params: { orgId: string; orgSlug: string; runId: string }) {
+  return postAudit<{
+    success: boolean;
+    error?: string;
+    run: AuditRun;
+    documents: AuditDocumentRecord[];
+    effectiveDocuments: AuditDocumentRecord[];
+    checks: AuditCheck[];
+    exceptions: AuditException[];
+    approvals: AuditApprovalEvent[];
+    gst: AuditGstRecord[];
+  }>('/api/audit/run', params);
+}
+
+export function correctAuditDocument(params: {
+  orgId: string;
+  orgSlug: string;
+  runId: string;
+  originalDocumentId: string;
+  correctedFields: Record<string, unknown>;
+  correctedCustomFields?: Record<string, unknown>;
+  correctionReason?: string;
+  actor?: { id?: string; name?: string; role?: string };
+}) {
+  return postAudit<{ success: boolean; error?: string; correctionDocument?: AuditDocumentRecord }>('/api/audit/correct', params);
+}
+
+export function decideAuditRun(params: {
+  orgId: string;
+  orgSlug: string;
+  runId?: string;
+  batchRunIds?: string[];
+  decision: 'approve' | 'reject' | 'request_correction';
+  reviewerNote?: string;
+  comments?: string;
+  actor?: { id?: string; name?: string; role?: string };
+}) {
+  return postAudit<{
+    success: boolean;
+    error?: string;
+    results?: Array<{ id: string; approval_status: string; current_approval_level: number; p4_handoff_ready: boolean }>;
+  }>('/api/audit/decide', params);
+}
+
+export function resolveAuditException(params: {
+  orgId: string;
+  orgSlug: string;
+  exceptionId: string;
+  resolutionStatus: 'open' | 'acknowledged' | 'corrected' | 'dismissed';
+  resolutionNote?: string;
+  actor?: { id?: string; name?: string; role?: string };
+}) {
+  return postAudit<{ success: boolean; error?: string; exception?: AuditException }>('/api/audit/exception/resolve', params);
+}
+
+export function reconcileAuditGst(params: {
+  orgId: string;
+  orgSlug: string;
+  legalEntityId?: string;
+  returnType: 'GSTR-2B' | 'GSTR-1';
+  filingPeriod: string;
+  sourceMethod: 'direct_pull' | 'monthly_upload';
+  records: Array<Record<string, unknown>>;
+}) {
+  return postAudit<{
+    success: boolean;
+    error?: string;
+    summary?: { total: number; matched: number; different: number; missing: number };
+    records?: AuditGstRecord[];
+  }>('/api/audit/gst/reconcile', params);
+}
+
+export function fetchAuditAnalytics(params: { orgId: string; orgSlug: string }) {
+  return postAudit<AuditAnalyticsResponse>('/api/audit/analytics', params);
+}

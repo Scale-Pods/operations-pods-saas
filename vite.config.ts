@@ -71,6 +71,45 @@ export default defineConfig(({ mode }) => {
           attachJsonHandler(server, '/api/crr/provision', () =>
             import('./server/crrData.mjs').then((m) => m.runCrrProvision)
           );
+          attachJsonHandler(server, '/api/audit/tenants', () =>
+            import('./server/auditData.mjs').then((m) => m.runAuditTenants)
+          );
+          attachJsonHandler(server, '/api/audit/provision', () =>
+            import('./server/auditData.mjs').then((m) => m.runAuditProvision)
+          );
+          attachJsonHandler(server, '/api/audit/profile/save', () =>
+            import('./server/auditData.mjs').then((m) => m.runAuditProfileSave)
+          );
+          attachJsonHandler(server, '/api/audit/profile', () =>
+            import('./server/auditData.mjs').then((m) => m.runAuditProfileGet)
+          );
+          attachJsonHandler(server, '/api/audit/execute', () =>
+            import('./server/auditData.mjs').then((m) => m.runAuditExecute)
+          );
+          attachJsonHandler(server, '/api/audit/ingest', () =>
+            import('./server/auditData.mjs').then((m) => m.runAuditExecute)
+          );
+          attachJsonHandler(server, '/api/audit/dashboard', () =>
+            import('./server/auditData.mjs').then((m) => m.runAuditDashboard)
+          );
+          attachJsonHandler(server, '/api/audit/run', () =>
+            import('./server/auditData.mjs').then((m) => m.runAuditRunDetail)
+          );
+          attachJsonHandler(server, '/api/audit/correct', () =>
+            import('./server/auditData.mjs').then((m) => m.runAuditCorrectDocument)
+          );
+          attachJsonHandler(server, '/api/audit/decide', () =>
+            import('./server/auditData.mjs').then((m) => m.runAuditDecide)
+          );
+          attachJsonHandler(server, '/api/audit/exception/resolve', () =>
+            import('./server/auditData.mjs').then((m) => m.runAuditResolveException)
+          );
+          attachJsonHandler(server, '/api/audit/gst/reconcile', () =>
+            import('./server/auditData.mjs').then((m) => m.runAuditGstReconcile)
+          );
+          attachJsonHandler(server, '/api/audit/analytics', () =>
+            import('./server/auditData.mjs').then((m) => m.runAuditAnalytics)
+          );
           attachAdminMiddleware(server);
         }
       }

@@ -1,0 +1,376 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { evaluateAuditRun, normalizeQuantityUnit, tokenSimilarity, validatePlanAccess } from '../server/auditEngine.mjs';
+import { extractAuditDocument } from '../server/auditOcr.mjs';
+import {
+  runAuditCorrectDocument,
+  runAuditDashboard,
+  runAuditDecide,
+  runAuditExecute,
+  runAuditGstReconcile,
+  runAuditRunDetail,
+  setAuditSupabaseClient
+} from '../server/auditData.mjs';
+
+function createFakeAuditSupabase(initialTables = {}) {
+  const tables = structuredClone(initialTables);
+  let nextId = 1;
+  let pageUsed = 0;
+
+  const field = (row, col) => (col.includes('->>') ? row[col.split('->>')[0]]?.[col.split('->>')[1]] : row[col]);
+
+  function from(name) {
+    tables[name] ||= [];
+    const filters = [];
+    let action = 'select';
+    let payload;
+    let isSingle = false;
+
+    const q = {
+      select: () => q,
+      order: () => q,
+      limit: () => q,
+      single: () => ((isSingle = true), q),
+      eq: (c, v) => (filters.push((r) => field(r, c) === v), q),
+      insert: (rows) => ((action = 'insert'), (payload = [].concat(rows)), q),
+      update: (patch) => ((action = 'update'), (payload = patch), q),
+      delete: () => ((action = 'delete'), q),
+      upsert: (rows, { onConflict }) => ((action = 'upsert'), (payload = { rows: [].concat(rows), onConflict }), q),
+      then(resolve) {
+        const match = (r) => filters.every((f) => f(r));
+        let data = null;
+        if (action === 'insert') {
+          data = payload.map((r) => ({ id: r.id || `uuid-${nextId++}`, created_at: new Date().toISOString(), ...r }));
+          tables[name].push(...data);
+        } else if (action === 'update') {
+          data = tables[name].filter(match);
+          data.forEach((r) => Object.assign(r, payload));
+        } else if (action === 'delete') {
+          tables[name] = tables[name].filter((r) => !match(r));
+          data = [];
+        } else if (action === 'upsert') {
+          for (const row of payload.rows) {
+            const keys = String(payload.onConflict).split(',').map((s) => s.trim());
+            const idx = tables[name].findIndex((r) => keys.every((k) => r[k] === row[k]));
+            if (idx >= 0) Object.assign(tables[name][idx], row);
+            else tables[name].push({ id: `uuid-${nextId++}`, ...row });
+          }
+          data = payload.rows;
+        } else {
+          data = tables[name].filter(match);
+        }
+        resolve({ data: isSingle ? data?.[0] || null : data, error: null });
+      }
+    };
+    return q;
+  }
+
+  return {
+    tables,
+    from,
+    async rpc(fn, args) {
+      if (fn === 'consume_audit_page_credits') {
+        const limit = args.p_plan_tier === 'enterprise' ? 5000 : args.p_plan_tier === 'growth' ? 500 : 0;
+        if (pageUsed + args.p_pages > limit) {
+          return {
+            data: { allowed: false, reason: 'quota_exceeded', pool_limit: limit, pool_used: pageUsed, remaining: Math.max(limit - pageUsed, 0) },
+            error: null
+          };
+        }
+        pageUsed += args.p_pages;
+        return {
+          data: { allowed: true, pool_limit: limit, pool_used: pageUsed, remaining: limit - pageUsed, alert_80_pct: pageUsed / limit >= 0.8 },
+          error: null
+        };
+      }
+      return { data: { success: true }, error: null };
+    }
+  };
+}
+
+test('auditEngine: plan gating enforces Growth vs Enterprise flows and document types', () => {
+  assert.equal(validatePlanAccess('free', 'purchase', [{ doc_type: 'invoice' }]).allowed, false);
+  assert.equal(validatePlanAccess('basic', 'purchase', [{ doc_type: 'invoice' }]).allowed, false);
+  assert.equal(validatePlanAccess('growth', 'purchase', [{ doc_type: 'po' }, { doc_type: 'invoice' }]).allowed, true);
+  assert.equal(validatePlanAccess('growth', 'sales', [{ doc_type: 'sales_invoice' }]).allowed, false);
+  assert.equal(validatePlanAccess('growth', 'purchase', [{ doc_type: 'eway_bill' }]).allowed, false);
+  assert.equal(validatePlanAccess('enterprise', 'sales', [{ doc_type: 'sales_order' }, { doc_type: 'sales_invoice' }]).allowed, true);
+});
+
+test('auditEngine: normalizes company names, units, dates, and passes clean Purchase Audit', () => {
+  assert.ok(tokenSimilarity('Apex Alloys Pvt. Ltd.', 'Apex Alloys Private Limited') >= 0.9);
+  assert.equal(normalizeQuantityUnit(12.5, 'MT').value, 12500);
+
+  const res = evaluateAuditRun({
+    auditType: 'purchase',
+    planTier: 'growth',
+    profile: {
+      approved_bill_to_locations: ['Unit 1 Central Office'],
+      approved_ship_to_locations: ['North Hub Warehouse'],
+      tolerances: { quantity_abs: 300, date_days: 1, hsn_prefix_digits: 4 }
+    },
+    masterParties: [{ canonical_name: 'Apex Alloys Private Limited', tax_id: '27AABCA1234F1Z5', is_approved: true }],
+    documents: [
+      {
+        doc_type: 'po',
+        source_mode: 'manual',
+        extracted_header: {
+          doc_number: 'PO-101',
+          doc_date: '24-May-26',
+          party_name: 'Apex Alloys Pvt Ltd',
+          party_tax_id: '27AABCA1234F1Z5',
+          quantity: 10,
+          uom: 'MT',
+          weight: 10,
+          unit_rate: 50000,
+          total_amount: 500000
+        }
+      },
+      {
+        doc_type: 'invoice',
+        source_mode: 'manual',
+        extracted_header: {
+          doc_number: 'INV-9001',
+          doc_date: '24/05/2026',
+          party_name: 'Apex Alloys Private Limited',
+          party_tax_id: '27AABCA1234F1Z5',
+          bill_to: 'Unit 1 Central Office',
+          ship_to: 'North Hub Warehouse',
+          traceability_key: 'BATCH-778',
+          classification_code: '721420',
+          quantity: 10000,
+          uom: 'KG',
+          weight: 10050,
+          unit_rate: 50,
+          total_amount: 500000
+        }
+      }
+    ]
+  });
+
+  // 10 MT (10,000 KG) vs 10,050 KG is within ±300 KG tolerance -> partial_match on qty, 0 critical issues
+  assert.equal(res.overall_status, 'partial_match');
+  assert.equal(res.p4_handoff_candidate, true);
+  assert.equal(res.exceptions.length, 0);
+});
+
+test('auditEngine: flags critical GSTIN mismatch, duplicate traceability key, and out-of-range rate', () => {
+  const res = evaluateAuditRun({
+    auditType: 'enterprise' === 'enterprise' ? 'purchase' : 'purchase',
+    planTier: 'enterprise',
+    masterParties: [{ canonical_name: 'Delta Chem Ltd', tax_id: '27AABCD0001A1Z1', is_approved: true }],
+    masterItems: [{ item_code: 'SOL-01', canonical_name: 'Industrial Solvent', min_rate: 90, max_rate: 110 }],
+    existingTraceabilityKeys: ['LOT-DUP-99'],
+    documents: [
+      {
+        doc_type: 'invoice',
+        source_mode: 'ocr',
+        ocr_confidence: 0.62,
+        extracted_header: {
+          doc_number: 'INV-501',
+          party_name: 'Delta Chem Limited',
+          party_tax_id: '27AABCD0001A1Z1',
+          product_description: 'Industrial Solvent',
+          traceability_key: 'LOT-DUP-99',
+          quantity: 100,
+          unit_rate: 145,
+          total_amount: 14500
+        }
+      },
+      {
+        doc_type: 'eway_bill',
+        source_mode: 'ocr',
+        ocr_confidence: 0.95,
+        extracted_header: {
+          doc_number: 'EWB-11',
+          invoice_number: 'INV-501',
+          party_tax_id: '29XXXXX9999X1Z9',
+          vehicle_number: 'MH01AB1234'
+        }
+      }
+    ]
+  });
+
+  assert.equal(res.overall_status, 'critical');
+  assert.equal(res.risk_tier, 'high');
+  assert.equal(res.required_approval_levels, 3);
+  const excTypes = new Set(res.exceptions.map((e) => e.exception_type));
+  assert.ok(excTypes.has('low_ocr_confidence'));
+  assert.ok(excTypes.has('duplicate_traceability_key'));
+  assert.ok(excTypes.has('gst_mismatch'));
+  assert.ok(excTypes.has('out_of_range_rate'));
+});
+
+test('auditEngine: diverse non-metal Sales Audit detects over-invoicing and custom pharma spec mismatch', () => {
+  const res = evaluateAuditRun({
+    auditType: 'sales',
+    planTier: 'enterprise',
+    profile: {
+      tolerances: { quantity_abs: 50, date_days: 1 },
+      item_schema: [
+        { key: 'expiry_date', label: 'Expiry Date', data_type: 'text', comparison_mode: 'strict' },
+        { key: 'purity_pct', label: 'Purity %', data_type: 'numeric', tolerance_pct: 0.5 }
+      ]
+    },
+    documents: [
+      {
+        doc_type: 'sales_order',
+        source_mode: 'manual',
+        extracted_header: {
+          doc_number: 'SO-2026-88',
+          party_name: 'MedCore Pharma',
+          quantity: 1000,
+          uom: 'PCS',
+          unit_rate: 25
+        },
+        custom_fields: { expiry_date: '2028-05-01', purity_pct: 99.5 }
+      },
+      {
+        doc_type: 'sales_invoice',
+        source_mode: 'manual',
+        extracted_header: {
+          doc_number: 'SINV-440',
+          so_number: 'SO-2026-88',
+          party_name: 'MedCore Pharma',
+          quantity: 1200,
+          uom: 'PCS',
+          unit_rate: 25,
+          total_amount: 30000
+        },
+        custom_fields: { expiry_date: '2027-11-01', purity_pct: 99.4 }
+      }
+    ]
+  });
+
+  assert.equal(res.overall_status, 'critical');
+  assert.ok(res.exceptions.some((e) => e.exception_type === 'over_invoicing'));
+  const expiryCheck = res.checks.find((c) => c.check_key === 'spec_expiry_date');
+  assert.equal(expiryCheck?.status, 'mismatch');
+  const purityCheck = res.checks.find((c) => c.check_key === 'spec_purity_pct');
+  assert.equal(purityCheck?.status, 'partial_match');
+});
+
+test('auditOcr: extracts CSV spreadsheet rows cleanly via shared parser', async () => {
+  const csv = 'invoice_number,party_name,quantity,uom,unit_rate,total_amount\nINV-77,Nordic Pack,500,KG,20,10000\n';
+  const extracted = await extractAuditDocument({
+    doc: {
+      doc_type: 'invoice',
+      source_mode: 'sheet',
+      fileName: 'invoice.csv',
+      mimeType: 'text/csv',
+      fileBase64: Buffer.from(csv, 'utf8').toString('base64')
+    }
+  });
+  assert.equal(extracted.extracted_header.doc_number, 'INV-77');
+  assert.equal(extracted.extracted_header.party_name, 'Nordic Pack');
+  assert.equal(extracted.page_count, 1);
+});
+
+test('auditData: full lifecycle execute -> append-only correction -> multi-level approval -> GST recon', async () => {
+  const orgId = '11111111-1111-1111-1111-111111111111';
+  const fakeDb = createFakeAuditSupabase({
+    crr_organizations: [
+      { id: orgId, organization_name: 'Tenant Alpha', currency: 'INR', settings: { org_slug: 'alpha' } }
+    ],
+    audit_legal_entities: [{ id: 'le-1', organisation_id: orgId, entity_code: 'PRIMARY', legal_name: 'Tenant Alpha', is_default: true }],
+    audit_stock_books: [{ id: 'sb-1', organisation_id: orgId, legal_entity_id: 'le-1', book_code: 'MAIN', is_default: true }],
+    audit_profiles: [
+      {
+        id: 'prof-1',
+        organisation_id: orgId,
+        legal_entity_id: 'le-1',
+        stock_book_id: 'sb-1',
+        plan_tier: 'enterprise',
+        enabled_flows: { purchase: true, sales: true },
+        tolerances: { quantity_abs: 300, date_days: 1, hsn_prefix_digits: 4 },
+        risk_tier_rules: { high_amount_threshold: 500000, require_note_on_high_risk: true, batch_approve_clean_known_vendor: true }
+      }
+    ],
+    audit_document_types: [],
+    audit_master_parties: [{ id: 'mp-1', organisation_id: orgId, canonical_name: 'Vendor One Pvt Ltd', tax_id: '27AAACV1111A1Z5', is_approved: true }],
+    audit_master_items: [],
+    audit_usage_ledger: []
+  });
+
+  setAuditSupabaseClient(fakeDb);
+
+  // 1. Execute an audit with a mismatched GSTIN
+  const execRes = await runAuditExecute({
+    orgId,
+    orgSlug: 'alpha',
+    auditType: 'purchase',
+    sourceMode: 'manual',
+    referenceKey: 'PUR-REF-1',
+    documents: [
+      {
+        doc_type: 'po',
+        extracted_header: { doc_number: 'PO-1', party_name: 'Vendor One Pvt Ltd', party_tax_id: '27AAACV1111A1Z5', quantity: 1000, unit_rate: 100, total_amount: 100000 }
+      },
+      {
+        doc_type: 'invoice',
+        extracted_header: {
+          doc_number: 'INV-1',
+          party_name: 'Vendor One Private Limited',
+          party_tax_id: '27WRONG0000A1Z5',
+          traceability_key: 'BATCH-900',
+          quantity: 1000,
+          unit_rate: 100,
+          total_amount: 100000
+        }
+      }
+    ]
+  });
+
+  assert.equal(execRes.success, true);
+  assert.equal(execRes.run.overall_status, 'critical');
+
+  // 2. Append-only correction on the Invoice (original row preserved, new row added)
+  const invDoc = execRes.documents.find((d) => d.doc_type === 'invoice');
+  const corrRes = await runAuditCorrectDocument({
+    orgId,
+    orgSlug: 'alpha',
+    runId: execRes.run.id,
+    originalDocumentId: invDoc.id,
+    correctedFields: { party_tax_id: '27AAACV1111A1Z5' },
+    correctionReason: 'OCR misread GSTIN digit'
+  });
+
+  assert.equal(corrRes.success, true);
+  assert.equal(corrRes.evaluation.overall_status, 'match');
+  assert.equal(fakeDb.tables.org_alpha_audit_documents.length, 3); // 2 originals + 1 correction
+
+  const detail = await runAuditRunDetail({ orgId, orgSlug: 'alpha', runId: execRes.run.id });
+  assert.equal(detail.documents.length, 3);
+  assert.equal(detail.effectiveDocuments.length, 2);
+
+  // 3. Approve clean run -> becomes P4 handoff ready
+  const approveRes = await runAuditDecide({
+    orgId,
+    orgSlug: 'alpha',
+    runId: execRes.run.id,
+    decision: 'approve',
+    actor: { id: 'u1', name: 'Manager A', role: 'manager' }
+  });
+  assert.equal(approveRes.success, true);
+  assert.equal(approveRes.results[0].approval_status, 'approved');
+  assert.equal(approveRes.results[0].p4_handoff_ready, true);
+
+  // 4. Enterprise GST Reconciliation (GSTR-2B)
+  const gstRes = await runAuditGstReconcile({
+    orgId,
+    orgSlug: 'alpha',
+    returnType: 'GSTR-2B',
+    filingPeriod: '2026-12',
+    sourceMethod: 'monthly_upload',
+    records: [
+      { invoice_number: 'INV-1', counterparty_gstin: '27AAACV1111A1Z5', total_value: 100000 },
+      { invoice_number: 'INV-MISSING', counterparty_gstin: '27AAACV1111A1Z5', total_value: 5000 }
+    ]
+  });
+  assert.equal(gstRes.success, true);
+  assert.equal(gstRes.summary.matched, 1);
+  assert.equal(gstRes.summary.missing, 1);
+
+  const dashRes = await runAuditDashboard({ orgId, orgSlug: 'alpha' });
+  assert.equal(dashRes.metrics.passed_audits, 1);
+});
