@@ -162,6 +162,14 @@ export const FileDropZone: React.FC<FileDropZoneProps> = ({
         </div>
       </div>
 
+      <div className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 text-xs flex items-start gap-2">
+        <AlertCircle className="w-4 h-4 shrink-0" />
+        <span>
+          <strong>Upload files with a single sheet only.</strong> If your Excel file has several tabs, save the one you need
+          as a separate file first. Every tab is imported, so the same sales can be counted twice.
+        </span>
+      </div>
+
       <div
         onDragOver={(e) => {
           e.preventDefault();
