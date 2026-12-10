@@ -11,13 +11,29 @@ import {
   Quotation
 } from '../types';
 
+/** Reads a JSON reply; a host's plain-text error page becomes a message people can act on. */
+async function readJson(res: Response): Promise<any> {
+  const text = await res.text();
+  try {
+    return JSON.parse(text);
+  } catch {
+    if (res.status === 413 || /PAYLOAD_TOO_LARGE/i.test(text)) {
+      return { success: false, error: 'This file is too large to upload. Put it in Google Sheets and connect the link instead.' };
+    }
+    if (res.status === 504 || /TIMEOUT/i.test(text)) {
+      return { success: false, error: 'The server ran out of time. Try again, or split the data into smaller sheets.' };
+    }
+    return { success: false, error: `The server returned an error (${res.status}). Please try again.` };
+  }
+}
+
 async function postApi<T = any>(path: string, body: unknown = {}): Promise<T> {
   const res = await fetch(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body)
   });
-  const data = await res.json().catch(() => null);
+  const data = await readJson(res);
   if (!data?.success) throw new Error(data?.error || `Request to ${path} failed (${res.status})`);
   return data;
 }
@@ -119,7 +135,7 @@ export const fetchTenantRegistryFromSupabase = async (): Promise<TenantOrganizat
   });
 };
 
-export const triggerDirectCrrIngest = async (params: {
+const ingestRequest = async (params: {
   orgId: string;
   orgSlug: string;
   orgName: string;
@@ -144,10 +160,56 @@ export const triggerDirectCrrIngest = async (params: {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(params)
     });
-    return await res.json();
+    return await readJson(res);
   } catch (err: any) {
     return { success: false, error: err?.message || 'Failed to reach /api/crr/ingest' };
   }
+};
+
+/**
+ * Sends one sheet per request. Hosted servers limit how long a request may run and how big it
+ * may be, so a workbook with several tabs must not go up in one piece.
+ */
+export const triggerDirectCrrIngest = async (
+  params: Parameters<typeof ingestRequest>[0]
+): ReturnType<typeof ingestRequest> => {
+  const withData = params.sheets.filter(s => s.parsedRows?.length || s.fileBase64 || s.url?.startsWith('http'));
+  if (withData.length <= 1) {
+    return ingestRequest({ ...params, sheets: withData.length ? withData : params.sheets });
+  }
+
+  const total = {
+    success: false,
+    customersCount: 0,
+    ordersUpserted: 0,
+    recordsUpserted: 0,
+    columnsAdded: 0,
+    warnings: [] as string[],
+    skippedRows: { noCustomer: 0, noDate: 0, zeroQty: 0 }
+  };
+  const failures: string[] = [];
+
+  for (const sheet of withData) {
+    const res = await ingestRequest({ ...params, sheets: [sheet] });
+    // A column question stops here; answering it runs the whole sync again, which is safe to repeat
+    if (res.needsConfirmation) return res;
+    if (!res.success) {
+      failures.push(`${sheet.name}: ${res.error || 'failed'}`);
+      continue;
+    }
+    total.success = true;
+    total.customersCount = res.customersCount || total.customersCount;
+    total.ordersUpserted += res.ordersUpserted || 0;
+    total.recordsUpserted += res.recordsUpserted || 0;
+    total.columnsAdded += res.columnsAdded || 0;
+    total.warnings.push(...(res.warnings || []));
+    total.skippedRows.noCustomer += res.skippedRows?.noCustomer || 0;
+    total.skippedRows.noDate += res.skippedRows?.noDate || 0;
+    total.skippedRows.zeroQty += res.skippedRows?.zeroQty || 0;
+  }
+
+  if (!total.success) return { success: false, error: failures.join(' ') };
+  return { ...total, warnings: [...new Set([...total.warnings, ...failures])] };
 };
 
 export const triggerDirectCrrPredict = async (params: {
@@ -170,7 +232,7 @@ export const triggerDirectCrrPredict = async (params: {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(params)
     });
-    return await res.json();
+    return await readJson(res);
   } catch (err: any) {
     return { success: false, error: err?.message || 'Failed to reach /api/crr/predict' };
   }
