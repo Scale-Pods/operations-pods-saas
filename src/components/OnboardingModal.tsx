@@ -221,7 +221,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
         </div>
 
         {/* 3-Step Progress Bar */}
-        <div className="px-6 py-3 border-b border-white/10 bg-[#0d1322]/60 grid grid-cols-3 gap-2 text-xs">
+        <div className="px-6 py-3 border-b border-white/10 bg-[var(--raised)] grid grid-cols-3 gap-2 text-xs">
           {[
             { step: 1, label: '1. Org Baseline' },
             { step: 2, label: '2. Upload Data (AI)' },
@@ -627,7 +627,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
         </div>
 
         {/* Modal Footer Controls */}
-        <div className="px-6 py-4 border-t border-white/10 bg-[#0d1322]/80 flex items-center justify-between">
+        <div className="px-6 py-4 border-t border-white/10 bg-[var(--raised)] flex items-center justify-between">
           <div>
             {currentStep > 1 && (
               <button

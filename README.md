@@ -61,6 +61,20 @@ npm run preview
 
 ---
 
+## 🔐 Supabase keys
+
+The browser never talks to Supabase directly. It calls `/api/crr/*`, and the server uses the secret key from `.env` (see `.env.example`):
+
+- `SUPABASE_URL`
+- `SUPABASE_SERVICE_ROLE_KEY`: secret key, server only. Never prefix it with `VITE_` and never commit it.
+- `SUPABASE_ANON_KEY`: public key, used for admin panel sign-in.
+
+In the SQL Editor run, in this order: `supabase_provision_org_tables.sql`, `supabase_crr_upgrade.sql`, `supabase_security_lockdown.sql`.
+
+The CRR screens have no user sign-in yet, so anyone who can open the app can see every organization. Add sign-in before putting it on a public address.
+
+---
+
 ## 🗄️ Supabase Database Schema
 
 Open the **"Sync & DB"** button in the top navigation, navigate to the **"Supabase SQL Schema"** tab, and copy the full SQL script into your Supabase SQL Editor. It creates:
@@ -83,3 +97,14 @@ It connects:
 4. `Supabase Upsert` (syncs customers and order cycles)
 5. `If Reorder Window` (checks if next predicted order is within 7 days)
 6. `Dispatch WhatsApp / AI Voice Outreach` node
+
+---
+
+## CRR: data ingestion & prediction
+
+**One-time database upgrade:** run `supabase_crr_upgrade.sql` in the Supabase SQL Editor.
+
+- Every spreadsheet column becomes a `col_*` column in `org_<slug>_orders`; the original row is also kept in `source_data`.
+- Sheets without orders (contacts, price lists, catalogues) are stored in `org_<slug>_records`.
+- Predictions are computed by `server/predictionEngine.mjs`, which backtests several forecasting methods on each customer's own history and uses the most accurate one. Money is predicted only when the data contains prices or amounts.
+- Run the tests with `npm test`.

@@ -216,12 +216,11 @@ BEGIN
             updated_at TIMESTAMPTZ DEFAULT NOW()
         )', t_outreach, v_org_id);
 
-    -- 5. Enable RLS & policies on the 3 org tables
+    -- 5. Row level security with no public policy: only the server (service role) has access
     FOREACH v_tbl IN ARRAY ARRAY[t_orders, t_predictions, t_outreach]
     LOOP
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', v_tbl);
         EXECUTE format('DROP POLICY IF EXISTS "Allow org access" ON %I', v_tbl);
-        EXECUTE format('CREATE POLICY "Allow org access" ON %I FOR ALL USING (true) WITH CHECK (true)', v_tbl);
     END LOOP;
 
     RETURN jsonb_build_object(
@@ -233,7 +232,8 @@ BEGIN
 END;
 $$;
 
-GRANT EXECUTE ON FUNCTION provision_org_tables(TEXT, TEXT, TEXT, TEXT, INT, TEXT, TEXT) TO anon, authenticated, service_role;
+REVOKE EXECUTE ON FUNCTION provision_org_tables(TEXT, TEXT, TEXT, TEXT, INT, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION provision_org_tables(TEXT, TEXT, TEXT, TEXT, INT, TEXT, TEXT) TO service_role;
 
 -- Dynamic AI Column Extension RPC: allows Claude AI to add domain-specific columns
 -- to org_<slug>_orders or org_<slug>_predictions when needed by the uploaded dataset.
@@ -277,4 +277,5 @@ BEGIN
 END;
 $$;
 
-GRANT EXECUTE ON FUNCTION ensure_org_columns(TEXT, JSONB) TO anon, authenticated, service_role;
+REVOKE EXECUTE ON FUNCTION ensure_org_columns(TEXT, JSONB) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION ensure_org_columns(TEXT, JSONB) TO service_role;

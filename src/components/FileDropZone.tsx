@@ -2,6 +2,9 @@ import React, { useState, useRef } from 'react';
 import * as XLSX from 'xlsx';
 import { UploadCloud, FileSpreadsheet, FileText, CheckCircle2, AlertCircle } from 'lucide-react';
 import { SheetConfig } from '../types';
+import { parseWorkbook } from '../../shared/sheetParse.mjs';
+
+const MAX_ROWS = 50000;
 
 interface FileDropZoneProps {
   onFilesParsed: (newSources: SheetConfig[]) => void;
@@ -84,7 +87,7 @@ export const FileDropZone: React.FC<FileDropZoneProps> = ({
           tabName: 'JSON',
           fileName: file.name,
           parsedHeaders: headers,
-          parsedRows: jsonRows.slice(0, 10000),
+          parsedRows: jsonRows.slice(0, MAX_ROWS),
           description: `Uploaded JSON file (${jsonRows.length} records detected).`,
           columnDetails: headers.length > 0 ? headers.join(', ') : 'No headers detected',
           rowCount: jsonRows.length,
@@ -93,84 +96,38 @@ export const FileDropZone: React.FC<FileDropZoneProps> = ({
         });
         addedNames.push(`${file.name} (${jsonRows.length} rows)`);
       } else if (ext === 'csv' || ext === 'tsv' || ext === 'xlsx' || ext === 'xls') {
-        const buffer = await file.arrayBuffer();
-        const workbook = XLSX.read(buffer, { type: 'array', cellDates: true });
+        const isText = ext === 'csv' || ext === 'tsv';
+        const tabs = parseWorkbook(XLSX, isText ? await file.text() : await file.arrayBuffer(), { isText });
+        if (tabs.length === 0) {
+          setErrorMsg(`${file.name} has no data rows.`);
+          continue;
+        }
 
-        const HEADER_KEYWORDS = /party|customer|client|buyer|account|name|total|date|month|period|qty|quantity|item|product|sku|amount|value|rate|price|order|invoice|phone|email|mobile|rep|sales/i;
-        const DATE_HEADER = /^(\d{4}[-/]\d{1,2}([-/]\d{1,2})?|\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|[A-Za-z]{3,9}[\s\-/]\d{2,4}|Q[1-4][\s\-/]?\d{2,4})$/i;
-
-        // Read all non-empty sheets in the workbook (up to 5 tabs)
-        const tabsToRead = workbook.SheetNames.slice(0, 5);
-        for (const sheetTabName of tabsToRead) {
-          const worksheet = workbook.Sheets[sheetTabName];
-          const matrix = XLSX.utils.sheet_to_json<any[]>(worksheet, { header: 1, defval: '', raw: false });
-          if (matrix.length === 0) continue;
-
-          let headerRowIdx = 0;
-          let bestScore = -1;
-          const scanLimit = Math.min(20, matrix.length);
-          for (let r = 0; r < scanLimit; r++) {
-            const row = matrix[r] || [];
-            let score = 0;
-            for (const cell of row) {
-              const s = String(cell ?? '').trim();
-              if (!s || s === '-' || s === '--') continue;
-              const strippedNum = s.replace(/,/g, '');
-              if (/^-?\d+(\.\d+)?$/.test(strippedNum)) continue;
-
-              score += 1;
-              if (DATE_HEADER.test(s)) score += 3;
-              if (HEADER_KEYWORDS.test(s)) score += 2;
-            }
-            if (score > bestScore) {
-              bestScore = score;
-              headerRowIdx = r;
-            }
+        const baseName = file.name.replace(/\.[^.]+$/, '');
+        for (const tab of tabs) {
+          const { headers, rows, headerRow } = tab;
+          const displayName = tabs.length > 1 ? `${baseName} (${tab.name})` : baseName;
+          if (rows.length > MAX_ROWS) {
+            setErrorMsg(`${displayName} has ${rows.length.toLocaleString()} rows; only the first ${MAX_ROWS.toLocaleString()} will be imported. Split the file to import the rest.`);
           }
-
-          const rawHeaderRow = matrix[headerRowIdx] || [];
-          const seenHeaders = new Map<string, number>();
-          const headers = rawHeaderRow.map((cell, idx) => {
-            const base = String(cell ?? '').trim() || `Column_${idx + 1}`;
-            const count = seenHeaders.get(base) || 0;
-            seenHeaders.set(base, count + 1);
-            return count === 0 ? base : `${base}_${count + 1}`;
-          });
-
-          const jsonRows: Record<string, any>[] = [];
-          for (let r = headerRowIdx + 1; r < matrix.length; r++) {
-            const row = matrix[r] || [];
-            const hasAnyValue = row.some((cell) => String(cell ?? '').trim() !== '');
-            if (!hasAnyValue) continue;
-            const obj: Record<string, any> = {};
-            headers.forEach((h, idx) => {
-              obj[h] = row[idx] !== undefined ? String(row[idx]).trim() : '';
-            });
-            jsonRows.push(obj);
-          }
-
-          if (jsonRows.length === 0) continue;
-
-          const baseName = file.name.replace(/\.[^.]+$/, '');
-          const displayName = tabsToRead.length > 1 ? `${baseName} (${sheetTabName})` : baseName;
 
           parsedSources.push({
             id: `file-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             type: selectedType,
-            sourceKind: ext === 'csv' || ext === 'tsv' ? 'csv' : 'excel',
+            sourceKind: isText ? 'csv' : 'excel',
             name: displayName,
             url: '',
-            tabName: sheetTabName || 'Sheet1',
+            tabName: isText ? 'Sheet1' : tab.name,
             fileName: file.name,
             parsedHeaders: headers,
-            parsedRows: jsonRows.slice(0, 10000),
-            description: `Uploaded ${ext.toUpperCase()} (${sheetTabName}, ${jsonRows.length} rows, header row ${headerRowIdx + 1}).`,
-            columnDetails: headers.length > 0 ? headers.join(', ') : 'No headers detected',
-            rowCount: jsonRows.length,
+            parsedRows: rows.slice(0, MAX_ROWS),
+            description: `Uploaded ${ext.toUpperCase()} (${rows.length} rows, ${headers.length} columns, header row ${headerRow + 1}).`,
+            columnDetails: headers.join(', '),
+            rowCount: rows.length,
             lastSyncedAt: 'Not synced to Supabase yet',
             status: 'pending'
           });
-          addedNames.push(`${file.name}${tabsToRead.length > 1 ? ` [${sheetTabName}]` : ''} (${jsonRows.length} rows)`);
+          addedNames.push(`${file.name}${tabs.length > 1 ? ` [${tab.name}]` : ''} (${rows.length} rows)`);
         }
       } else {
         setErrorMsg(`Unsupported file format: .${ext}. Please drop CSV, Excel (.xlsx/.xls), PDF, or JSON files.`);

@@ -62,6 +62,15 @@ export default defineConfig(({ mode }) => {
           attachJsonHandler(server, '/api/crr/sync-analyze', () =>
             import('./server/crrAnalyzer.mjs').then((m) => m.runCrrSyncAndPredict)
           );
+          attachJsonHandler(server, '/api/crr/tenants', () =>
+            import('./server/crrData.mjs').then((m) => m.runCrrTenants)
+          );
+          attachJsonHandler(server, '/api/crr/dashboard', () =>
+            import('./server/crrData.mjs').then((m) => m.runCrrDashboard)
+          );
+          attachJsonHandler(server, '/api/crr/provision', () =>
+            import('./server/crrData.mjs').then((m) => m.runCrrProvision)
+          );
           attachAdminMiddleware(server);
         }
       }

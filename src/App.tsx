@@ -57,11 +57,8 @@ import {
   MOCK_QUOTATIONS 
 } from './lib/mockData';
 import {
-  getStoredSupabaseConfig,
-  getSupabaseClient,
   provisionOrgTablesInSupabase,
   fetchTenantRegistryFromSupabase,
-  getOrgTableNames,
   sanitizeOrgSlug,
   triggerDirectCrrIngest,
   triggerDirectCrrPredict,
@@ -77,30 +74,21 @@ import {
   OrderPreviewRow
 } from './lib/supabase';
 import { saveSheetPayload, loadAllSheetPayloads, deleteSheetPayload } from './lib/sheetPayloadCache';
-import { 
-  RefreshCw, 
-  Layers, 
-  FileSpreadsheet, 
-  Users, 
-  FileText, 
-  Sparkles, 
-  HelpCircle,
-  ExternalLink,
-  Flame,
-  Workflow,
-  Zap,
-  ArrowRight,
-  Menu,
-  Building2,
-  CheckCircle2
-} from 'lucide-react';
+import { useCrrTheme } from './lib/theme';
+import { CheckCircle2, ArrowRight } from 'lucide-react';
 
-const RECEIVABLES_RECOVERY_URL = 'https://scale-pods-receivables-recovery-saa.vercel.app/';
+const PAGES = {
+  pipeline: { title: 'Reorder pipeline', subtitle: 'Who is due to reorder, and what to send them.' },
+  customers: { title: 'Customers', subtitle: 'Buying patterns and account health.' },
+  quotes: { title: 'Quotations', subtitle: 'Create, send and track customer quotes.' },
+  sheets: { title: 'Data sources', subtitle: 'Connect Google Sheets or upload order files.' },
+  tenants: { title: 'Organizations', subtitle: 'Company workspaces and their database tables.' }
+};
 
 export const App: React.FC = () => {
   // Plan Tier State (Basic, Growth, Enterprise, Free)
   const [plan, setPlan] = useState<PlanTier>('growth');
-  const [activeModule, setActiveModule] = useState<string>('m1_p1');
+  const { theme, toggleTheme } = useCrrTheme();
   const [activeTab, setActiveTab] = useState<'pipeline' | 'customers' | 'sheets' | 'quotes' | 'tenants'>('sheets');
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(false);
 
@@ -170,8 +158,13 @@ export const App: React.FC = () => {
         );
       }
 
-      const remoteTenants = await fetchTenantRegistryFromSupabase();
-      if (remoteTenants && remoteTenants.length > 0) {
+      let remoteTenants: TenantOrganization[] = [];
+      try {
+        remoteTenants = await fetchTenantRegistryFromSupabase();
+      } catch (err: any) {
+        setPredictionBanner({ success: false, message: err?.message || 'Could not reach the database.' });
+      }
+      if (remoteTenants.length > 0) {
         setTenants(remoteTenants);
         const currentSlug = localStorage.getItem('crr_org_slug');
         const matched = remoteTenants.find(t => t.orgSlug === currentSlug) || remoteTenants[0];
@@ -249,7 +242,7 @@ export const App: React.FC = () => {
     await loadQuotationsFromServer(targetSlug);
   };
 
-  // Load quotations when active org changes & subscribe to Supabase Realtime
+  // Load quotations when active org changes, and refresh data when the user returns to the tab
   useEffect(() => {
     setOutreachByCustomer({});
     setQuotations([]);
@@ -257,33 +250,16 @@ export const App: React.FC = () => {
     loadQuotationsFromServer(activeOrgSlug);
 
     const activeTenant = tenants.find(t => t.orgSlug === activeOrgSlug);
-    const client = getSupabaseClient();
-    if (!client || !activeTenant?.id || !String(activeTenant.id).match(/^[0-9a-f-]{36}$/i)) {
-      return;
-    }
+    if (!activeTenant?.id) return;
 
-    const tables = getOrgTableNames(activeOrgSlug);
-    const channel = client
-      .channel(`crr-live-${activeOrgSlug}`)
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: tables.predictions },
-        () => {
-          refreshPipelineFromServer(activeTenant.id, activeOrgSlug);
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: tables.outreach },
-        () => {
-          refreshPipelineFromServer(activeTenant.id, activeOrgSlug);
-        }
-      )
-      .subscribe();
-
-    return () => {
-      client.removeChannel(channel);
+    let lastRefresh = Date.now();
+    const refreshOnReturn = () => {
+      if (document.visibilityState !== 'visible' || Date.now() - lastRefresh < 30000) return;
+      lastRefresh = Date.now();
+      refreshPipelineFromServer(activeTenant.id, activeOrgSlug);
     };
+    document.addEventListener('visibilitychange', refreshOnReturn);
+    return () => document.removeEventListener('visibilitychange', refreshOnReturn);
   }, [activeOrgSlug, tenants]);
 
   // Keyboard shortcut listener: Ctrl+B or Cmd+B to toggle sidebar, Esc to close
@@ -329,9 +305,11 @@ export const App: React.FC = () => {
   }, [tenants]);
 
   const handleRefreshTenants = async () => {
-    const remoteTenants = await fetchTenantRegistryFromSupabase();
-    if (remoteTenants && remoteTenants.length > 0) {
-      setTenants(remoteTenants);
+    try {
+      const remoteTenants = await fetchTenantRegistryFromSupabase();
+      if (remoteTenants.length > 0) setTenants(remoteTenants);
+    } catch (err: any) {
+      setPredictionBanner({ success: false, message: err?.message || 'Could not reach the database.' });
     }
   };
 
@@ -668,14 +646,15 @@ export const App: React.FC = () => {
         } else {
           setOrdersInDbCount(result.ordersUpserted || 0);
         }
+        const parts = [`Synced ${result.ordersUpserted || 0} orders and ${result.customersCount || 0} customers.`];
+        if (result.recordsUpserted) parts.push(`${result.recordsUpserted} reference rows saved.`);
+        if (result.columnsAdded) parts.push(`${result.columnsAdded} new column(s) added to your database.`);
         const sr = result.skippedRows;
-        const skippedMsg = sr
-          ? ` Skipped rows — no customer: ${sr.noCustomer}, no date: ${sr.noDate}, zero qty: ${sr.zeroQty}.`
-          : '';
-        return {
-          success: true,
-          message: `Synced ${result.ordersUpserted || 0} orders & ${result.customersCount || 0} customers into Supabase!${skippedMsg} Now click "2. Start Prediction".`
-        };
+        if (sr?.noCustomer) parts.push(`${sr.noCustomer} total/blank rows skipped.`);
+        if (sr?.noDate) parts.push(`${sr.noDate} row(s) have no readable date and are left out of predictions.`);
+        if (result.warnings?.length) parts.push(`Warning: ${result.warnings.join(' ')}`);
+        else parts.push('Next: run prediction.');
+        return { success: !result.warnings?.length, message: parts.join(' ') };
       }
 
       return {
@@ -720,7 +699,7 @@ export const App: React.FC = () => {
         }
         setPredictionBanner({
           success: true,
-          message: `Claude AI generated ${result.predictionsUpserted || 0} order & quantity prediction(s) in org_${activeOrgSlug}_predictions!`
+          message: `Updated predictions for ${result.predictionsUpserted || 0} customer(s).`
         });
         setActiveTab('pipeline');
       } else {
@@ -736,43 +715,26 @@ export const App: React.FC = () => {
       });
     } finally {
       setIsPredicting(false);
-      setTimeout(() => setPredictionBanner(null), 7000);
     }
   };
 
-  const storedSupabase = getStoredSupabaseConfig();
-  const supabaseConnected = Boolean(storedSupabase.url && storedSupabase.anonKey);
-  const n8nConnected = Boolean(n8nWebhookUrl);
+  const orgCurrency = tenants.find(t => t.orgSlug === activeOrgSlug)?.currency;
+
+  const setupSteps = [
+    { label: 'Set up your company', done: Boolean(activeOrgSlug), onClick: () => setIsOnboardingOpen(true) },
+    { label: 'Add a sheet or file', done: sheets.length > 0 || ordersInDbCount > 0, onClick: () => setActiveTab('sheets') },
+    { label: 'Sync your orders', done: ordersInDbCount > 0, onClick: () => setActiveTab('sheets') },
+    { label: 'Run prediction', done: reorderCycles.length > 0, onClick: () => handleRunPrediction() }
+  ];
+  const setupIncomplete = setupSteps.some(step => !step.done);
 
   return (
-    <div className="min-h-screen text-slate-100 relative pb-16">
-      
-      {/* Liquid Glass Background */}
-      <LiquidBackground />
-
-      {/* Top Navbar */}
-      <Navbar
-        plan={plan}
-        onPlanChange={setPlan}
-        activeModule={activeModule}
-        onModuleSelect={setActiveModule}
-        onOpenOnboarding={() => setIsOnboardingOpen(true)}
-        onOpenIntegrations={() => setIsIntegrationsOpen(true)}
-        onOpenHelp={() => setIsHelpOpen(true)}
-        supabaseConnected={supabaseConnected}
-        n8nConnected={n8nConnected}
-        onToggleSidebar={() => setIsSidebarOpen(prev => !prev)}
-        isSidebarOpen={isSidebarOpen}
-      />
-
-      {/* Sliding Liquid Glass Sidebar */}
+    <div className="min-h-screen text-slate-100 lg:pl-60">
       <Sidebar
         isOpen={isSidebarOpen}
         onClose={() => setIsSidebarOpen(false)}
         activeTab={activeTab}
         onTabSelect={setActiveTab}
-        activeModule={activeModule}
-        onModuleSelect={setActiveModule}
         plan={plan}
         onPlanChange={setPlan}
         onOpenOnboarding={() => setIsOnboardingOpen(true)}
@@ -781,262 +743,85 @@ export const App: React.FC = () => {
         customerCount={customers.length}
         sheetsCount={sheets.length}
         quoteCount={quotations.length}
-        tenantCount={tenants.length}
         orgName={orgName}
       />
 
-      {/* Main Content Area */}
-      <main className="relative z-10 max-w-7xl mx-auto px-4 lg:px-8 pt-6 space-y-6">
-        
-        {/* Module Sub-Header & Status Strip */}
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 liquid-glass p-5 rounded-3xl border border-white/10 shadow-glass">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => setIsSidebarOpen(true)}
-                className="lg:hidden min-w-[40px] min-h-[40px] p-2 rounded-lg liquid-glass-interactive text-cyan-300 mr-1 flex items-center justify-center"
-                title="Open Sidebar"
-                aria-label="Open Sidebar"
-              >
-                <Menu className="w-4 h-4" />
-              </button>
-              <span className="font-mono text-xs font-bold px-2 py-0.5 rounded-md bg-cyan-400/20 text-cyan-300 border border-cyan-400/30">
-                MODULE 1 • P1
-              </span>
-              <h1 className="text-xl md:text-2xl font-black text-white tracking-tight">
-                Customer Reorder & Quotation Engine
-              </h1>
-            </div>
-            <p className="text-xs text-slate-300 max-w-2xl leading-relaxed">
-              Predict each client’s replenishment cycle, launch multi-touchpoint reorder outreach (Email, WhatsApp, AI voice), alert sales reps for spot rates, and auto-dispatch instant quotations.
-            </p>
-          </div>
+      <Navbar
+        title={PAGES[activeTab].title}
+        subtitle={PAGES[activeTab].subtitle}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onToggleSidebar={() => setIsSidebarOpen(prev => !prev)}
+        onOpenHelp={() => setIsHelpOpen(true)}
+        onRunPrediction={() => handleRunPrediction()}
+        isPredicting={isPredicting}
+        canPredict={ordersInDbCount > 0}
+      />
 
-          {/* Quick Setup / Reconfigure Action Button */}
-          <div className="flex items-center gap-2.5">
-            {/* <button
-              onClick={() => setIsSidebarOpen(true)}
-              className="hidden sm:flex items-center gap-2 min-h-[40px] px-3.5 py-2 rounded-2xl text-xs font-semibold liquid-glass-interactive text-slate-300 border border-white/15 hover:text-white"
-              title="Open Navigation Sidebar (Ctrl+B)"
-            >
-              <Menu className="w-3.5 h-3.5 text-cyan-400" />
-              <span>Sidebar Navigator</span>
-              <kbd className="text-xs font-mono px-1.5 py-0.5 rounded bg-white/10 text-slate-300 border border-white/10">Ctrl+B</kbd>
-            </button> */}
-
-            <button
-              onClick={() => setIsOnboardingOpen(true)}
-              className="flex items-center gap-2 min-h-[40px] px-4 py-2 rounded-2xl text-xs font-semibold glass-btn-primary"
-              title="First time setup wizard for Google Sheets & Column descriptions"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              <span>Google Sheets & Columns</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-
-        {/* Step-by-Step Guided User Journey Bar */}
-        <div className="p-4 rounded-2xl liquid-glass border border-white/10 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          {/* Step 1: Org */}
-          <div
-            onClick={() => setIsOnboardingOpen(true)}
-            className="cursor-pointer p-3 rounded-xl bg-white/[0.03] border border-white/10 hover:border-cyan-400/40 transition-all flex items-center gap-3"
-          >
-            <div className={`w-7 h-7 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 ${
-              activeOrgSlug ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40' : 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
-            }`}>
-              {activeOrgSlug ? <CheckCircle2 className="w-4 h-4" /> : '1'}
-            </div>
-            <div className="min-w-0">
-              <p className="text-xs font-bold text-white truncate">1. Organization Setup</p>
-              <p className="text-xs text-slate-400 truncate">{orgName || 'Click to set up company'}</p>
-            </div>
-          </div>
-
-          {/* Step 2: Upload / Connect Data */}
-          <div
-            onClick={() => setActiveTab('sheets')}
-            className="cursor-pointer p-3 rounded-xl bg-white/[0.03] border border-white/10 hover:border-cyan-400/40 transition-all flex items-center gap-3"
-          >
-            <div className={`w-7 h-7 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 ${
-              sheets.length > 0 ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40' : 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
-            }`}>
-              {sheets.length > 0 ? <CheckCircle2 className="w-4 h-4" /> : '2'}
-            </div>
-            <div className="min-w-0">
-              <p className="text-xs font-bold text-white truncate">2. Upload Data Sources</p>
-              <p className="text-xs text-slate-400 truncate">{sheets.length} sheet(s) / file(s) added</p>
-            </div>
-          </div>
-
-          {/* Step 3: Sync to Supabase */}
-          <div
-            className="text-left p-3 rounded-xl bg-white/[0.03] border border-white/10 transition-all flex items-center gap-3 pointer-events-none cursor-default"
-          >
-            <div className={`w-7 h-7 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 ${
-              ordersInDbCount > 0 ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40' : 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
-            }`}>
-              {isSyncing ? <RefreshCw className="w-4 h-4 animate-spin" /> : ordersInDbCount > 0 ? <CheckCircle2 className="w-4 h-4" /> : '3'}
-            </div>
-            <div className="min-w-0">
-              <p className="text-xs font-bold text-white truncate">3. Sync to Supabase</p>
-              <p className="text-xs text-cyan-300 truncate">
-                {isSyncing ? 'Syncing via Claude...' : ordersInDbCount > 0 ? `${ordersInDbCount} orders in Supabase ✓` : 'Click to sync uploaded data'}
-              </p>
-            </div>
-          </div>
-
-          {/* Step 4: Start Prediction */}
-          <div
-            className="text-left p-3 rounded-xl bg-gradient-to-r from-cyan-500/15 to-purple-500/15 border border-cyan-400/30 transition-all flex items-center gap-3 pointer-events-none cursor-default"
-          >
-            <div className={`w-7 h-7 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 ${
-              reorderCycles.length > 0 ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40' : 'bg-purple-500/20 text-purple-300 border border-purple-500/40'
-            }`}>
-              {isPredicting ? <Sparkles className="w-4 h-4 animate-spin" /> : reorderCycles.length > 0 ? <CheckCircle2 className="w-4 h-4" /> : '4'}
-            </div>
-            <div className="min-w-0">
-              <p className="text-xs font-bold text-white truncate">4. Start AI Prediction</p>
-              <p className="text-xs text-purple-300 truncate">
-                {isPredicting ? 'Predicting patterns...' : reorderCycles.length > 0 ? `${reorderCycles.length} predictions ready ✓` : 'Click to predict orders & qty'}
-              </p>
-            </div>
-          </div>
-        </div>
-
-        {/* Header Metric Cards */}
-        <CRRHeaderMetrics
-          plan={plan}
-          reorderCycles={reorderCycles}
-          customers={customers}
-          onOpenRateModal={setRateModalItem}
-        />
-
-        {/* Tab Navigation Navigation Strip */}
-        <div className="flex items-center gap-2 border-b border-white/10 pb-2 overflow-x-auto">
-          <button
-            onClick={() => setActiveTab('pipeline')}
-            className={`min-h-[40px] flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-all ${
-              activeTab === 'pipeline'
-                ? 'bg-gradient-to-r from-cyan-500/20 to-blue-500/20 text-cyan-300 border border-cyan-400/40 shadow-glass-inset'
-                : 'text-slate-400 hover:text-white hover:bg-white/5'
-            }`}
-          >
-            <RefreshCw className="w-3.5 h-3.5 text-cyan-400" />
-            <span>Reorder Pipeline & Touchpoints</span>
-            <span className="text-xs px-2 py-0.5 rounded-full bg-cyan-400/20 text-cyan-300 font-bold">
-              {reorderCycles.length}
-            </span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('customers')}
-            className={`min-h-[40px] flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-all ${
-              activeTab === 'customers'
-                ? 'bg-gradient-to-r from-purple-500/20 to-pink-500/20 text-purple-300 border border-purple-400/40 shadow-glass-inset'
-                : 'text-slate-400 hover:text-white hover:bg-white/5'
-            }`}
-          >
-            <Users className="w-3.5 h-3.5 text-purple-400" />
-            <span>Customer Intelligence & Cadence</span>
-            <span className="text-xs px-2 py-0.5 rounded-full bg-purple-400/20 text-purple-300 font-bold">
-              {customers.length}
-            </span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('sheets')}
-            className={`min-h-[40px] flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-all ${
-              activeTab === 'sheets'
-                ? 'bg-gradient-to-r from-emerald-500/20 to-cyan-500/20 text-emerald-300 border border-emerald-400/40 shadow-glass-inset'
-                : 'text-slate-400 hover:text-white hover:bg-white/5'
-            }`}
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Connected Google Sheets ({sheets.length})</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('quotes')}
-            className={`min-h-[40px] flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-all ${
-              activeTab === 'quotes'
-                ? 'bg-gradient-to-r from-amber-500/20 to-orange-500/20 text-amber-300 border border-amber-400/40 shadow-glass-inset'
-                : 'text-slate-400 hover:text-white hover:bg-white/5'
-            }`}
-          >
-            <FileText className="w-3.5 h-3.5 text-amber-400" />
-            <span>Quotations & Delivery</span>
-            <span className="text-xs px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-300 font-bold">
-              {quotations.length}
-            </span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('tenants')}
-            className={`min-h-[40px] flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-all ${
-              activeTab === 'tenants'
-                ? 'bg-gradient-to-r from-purple-500/20 to-cyan-500/20 text-cyan-300 border border-cyan-400/40 shadow-glass-inset'
-                : 'text-slate-400 hover:text-white hover:bg-white/5'
-            }`}
-          >
-            <Building2 className="w-3.5 h-3.5 text-cyan-400" />
-            <span>Organizations</span>
-            <span className="text-xs px-2 py-0.5 rounded-full bg-cyan-400/20 text-cyan-300 font-bold">
-              {tenants.length}
-            </span>
-          </button>
-        </div>
-
-        {/* Prediction Status Banner */}
+      <main className="max-w-[1400px] mx-auto px-4 lg:px-8 py-6 space-y-5">
         {predictionBanner && (
-          <div className={`p-3.5 rounded-2xl border text-xs flex items-center justify-between gap-3 animate-in fade-in ${
-            predictionBanner.success
-              ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
-              : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
-          }`}>
-            <span className="font-medium">{predictionBanner.message}</span>
-            <button onClick={() => setPredictionBanner(null)} className="min-w-[32px] min-h-[32px] text-xs opacity-70 hover:opacity-100">✕</button>
+          <div
+            role="status"
+            className={`p-3 rounded-xl border text-sm flex items-start justify-between gap-3 ${
+              predictionBanner.success
+                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+            }`}
+          >
+            <span>{predictionBanner.message}</span>
+            <button onClick={() => setPredictionBanner(null)} aria-label="Dismiss" className="px-1 opacity-70 hover:opacity-100">✕</button>
           </div>
         )}
 
-        {/* Tab Page Header */}
-        <div className="flex flex-col gap-1 px-1">
-          <h2 className="page-title">
-            {activeTab === 'pipeline' && 'Reorder Pipeline'}
-            {activeTab === 'customers' && 'Customer Intelligence'}
-            {activeTab === 'sheets' && 'Google Sheets Hub'}
-            {activeTab === 'quotes' && 'Commercial Quotes'}
-            {activeTab === 'tenants' && 'Organizations'}
-          </h2>
-          <p className="helper-text">
-            {activeTab === 'pipeline' && 'See which customers are due to reorder and send them a quote.'}
-            {activeTab === 'customers' && 'Review customer profiles, retention risk, and historical buying patterns.'}
-            {activeTab === 'sheets' && 'Connect Google Sheets or upload order files and sync them to Supabase.'}
-            {activeTab === 'quotes' && 'Create, dispatch, and track customer quotations and order approvals.'}
-            {activeTab === 'tenants' && 'Manage company workspaces and provisioned Supabase database tables.'}
-          </p>
-        </div>
+        {setupIncomplete && (
+          <div className="liquid-glass rounded-xl p-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+            {setupSteps.map((step, i) => (
+              <button
+                key={step.label}
+                type="button"
+                onClick={step.onClick}
+                className="btn-ghost !justify-start gap-3 px-3 py-2 text-sm text-left"
+              >
+                {step.done ? (
+                  <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
+                ) : (
+                  <span className="w-5 h-5 shrink-0 rounded-full border border-[var(--line-strong)] text-xs flex items-center justify-center">{i + 1}</span>
+                )}
+                <span className={step.done ? 'text-slate-400' : 'text-white'}>{step.label}</span>
+                {!step.done && <ArrowRight className="w-3.5 h-3.5 ml-auto" />}
+              </button>
+            ))}
+          </div>
+        )}
 
-        {/* Tab Views */}
         {activeTab === 'pipeline' && (
-          <ReorderPipelineView
-            items={reorderCycles}
-            outreachByCustomer={outreachByCustomer}
-            orgCurrency={tenants.find(t => t.orgSlug === activeOrgSlug)?.currency}
-            onOpenRateModal={setRateModalItem}
-            onSimulateOutreach={handleSimulateOutreach}
-            onAdvanceStage={handleAdvanceStage}
-            onRetryOutreach={handleRetryOutreach}
-            onRefreshPipeline={() => refreshPipelineFromServer()}
-            onRunPrediction={handleRunPrediction}
-            isPredicting={isPredicting}
-          />
+          <>
+            <CRRHeaderMetrics
+              plan={plan}
+              reorderCycles={reorderCycles}
+              customers={customers}
+              currency={orgCurrency}
+              onOpenRateModal={setRateModalItem}
+            />
+            <ReorderPipelineView
+              items={reorderCycles}
+              outreachByCustomer={outreachByCustomer}
+              orgCurrency={orgCurrency}
+              onOpenRateModal={setRateModalItem}
+              onSimulateOutreach={handleSimulateOutreach}
+              onAdvanceStage={handleAdvanceStage}
+              onRetryOutreach={handleRetryOutreach}
+              onRefreshPipeline={() => refreshPipelineFromServer()}
+              onRunPrediction={handleRunPrediction}
+              isPredicting={isPredicting}
+            />
+          </>
         )}
 
         {activeTab === 'customers' && (
           <CustomerDirectoryView
             customers={customers}
+            currency={orgCurrency}
             onTriggerReorderForCustomer={handleTriggerReorderForCustomer}
             onPredictCustomer={(cid) => handleRunPrediction(cid)}
             isPredicting={isPredicting}
@@ -1116,35 +901,6 @@ export const App: React.FC = () => {
             onOpenIntegrations={() => setIsIntegrationsOpen(true)}
           />
         )}
-
-        {/* ScalePods Receivables Recovery Discovery Card (Doc Section 6 requirement) */}
-        <div className="p-4 rounded-2xl liquid-glass border border-amber-500/25 bg-gradient-to-r from-amber-500/10 via-transparent to-purple-500/10 flex flex-col sm:flex-row items-center justify-between gap-4 mt-8">
-          <div className="flex items-center gap-3">
-            <div className="p-2.5 rounded-xl bg-amber-500/20 text-amber-300 border border-amber-500/30">
-              <Flame className="w-5 h-5 text-amber-400" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h4 className="text-sm font-bold text-white">ScalePods Receivables Recovery</h4>
-                <span className="text-xs px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-300 font-semibold border border-amber-400/30">
-                  Separate Product
-                </span>
-              </div>
-              <p className="text-xs text-slate-300">
-                Automate aged debt collections, dispute resolution, and payment reconciliation with dedicated accounting integrations.
-              </p>
-            </div>
-          </div>
-          <a
-            href={RECEIVABLES_RECOVERY_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="shrink-0 flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/40 hover:bg-amber-500/30 transition-all"
-          >
-            <span>Open Receivables Recovery</span>
-            <ExternalLink className="w-3.5 h-3.5" />
-          </a>
-        </div>
 
       </main>
 

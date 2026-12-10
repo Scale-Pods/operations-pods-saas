@@ -104,6 +104,12 @@ export interface ReorderCycleItem {
   quoteAmount?: number;
   quoteValidityDays?: number;
   currency?: string;
+  /** True only when this customer's own order data contains prices or amounts */
+  hasMoney?: boolean;
+  /** Predicted value of the next order; undefined when the data has no money */
+  predictedValue?: number;
+  daysSinceLastOrder?: number;
+  lowConfidence?: boolean;
 }
 
 export type OutreachStatus = 'scheduled' | 'sent' | 'delivered' | 'read' | 'replied' | 'failed';

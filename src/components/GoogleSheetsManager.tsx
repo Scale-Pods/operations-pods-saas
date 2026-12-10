@@ -106,7 +106,6 @@ export const GoogleSheetsManager: React.FC<GoogleSheetsManagerProps> = ({
   const handleTriggerAll = async () => {
     const res = await onTriggerSync();
     setSyncFeedback(res);
-    setTimeout(() => setSyncFeedback(null), 6000);
   };
 
   return (
@@ -170,7 +169,7 @@ export const GoogleSheetsManager: React.FC<GoogleSheetsManagerProps> = ({
         </div>
         <div className="p-4 rounded-2xl liquid-glass-card border border-white/10 flex items-center justify-between gap-3">
           <div>
-            <span className="text-xs text-slate-400 block">AI Predictions Generated</span>
+            <span className="text-xs text-slate-400 block">Predictions Generated</span>
             <span className="text-lg font-black text-emerald-300 tabular-nums">{predictionsInDbCount}</span>
           </div>
           <span className="badge font-mono bg-emerald-500/15 text-emerald-300 border-emerald-500/30 truncate max-w-[140px]">
@@ -431,7 +430,7 @@ export const GoogleSheetsManager: React.FC<GoogleSheetsManagerProps> = ({
           <>
           <div className="overflow-x-auto max-h-[520px] rounded-xl border border-white/10">
             <table className="w-full text-left text-xs text-slate-300 glass-table-sticky">
-              <thead className="bg-[#0f172a] text-xs uppercase tracking-wider text-slate-400 border-b border-white/10">
+              <thead className="bg-[var(--surface)] text-xs uppercase tracking-wider text-slate-400 border-b border-white/10">
                 <tr>
                   <th className="py-2.5 px-3">Customer / Party</th>
                   <th className="py-2.5 px-3">Order Date</th>

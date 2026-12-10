@@ -280,7 +280,7 @@ export const QuotationManager: React.FC<QuotationManagerProps> = ({
 
               <div className="border border-white/10 rounded-xl overflow-hidden">
                 <table className="w-full text-left text-xs glass-table-sticky">
-                  <thead className="bg-[#0f172a] border-b border-white/10 text-slate-300">
+                  <thead className="bg-[var(--surface)] border-b border-white/10 text-slate-300">
                     <tr>
                       <th className="p-3">Description</th>
                       <th className="p-3 text-right">Qty</th>
@@ -308,7 +308,7 @@ export const QuotationManager: React.FC<QuotationManagerProps> = ({
               </div>
             </div>
 
-            <div className="px-6 py-4 border-t border-white/10 bg-[#0d1322]/70 flex justify-end gap-2">
+            <div className="px-6 py-4 border-t border-white/10 bg-[var(--raised)] flex justify-end gap-2">
               <button
                 onClick={() => setSelectedQuote(null)}
                 className="btn-secondary min-h-[40px] px-4 py-2 text-xs"

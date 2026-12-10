@@ -28,7 +28,7 @@ export const RateInputModal: React.FC<RateInputModalProps> = ({
   currency,
   onSubmitRate
 }) => {
-  const [unitRate, setUnitRate] = useState<number>(item?.suggestedUnitRate || 780);
+  const [unitRate, setUnitRate] = useState<number>(item?.suggestedUnitRate || 0);
   const [validityDays, setValidityDays] = useState<number>(item?.quoteValidityDays || 7);
   const [deliveryDays, setDeliveryDays] = useState<string>('3-5 Business Days');
   const [selectedChannel, setSelectedChannel] = useState<'whatsapp' | 'email' | 'both'>('whatsapp');
@@ -38,7 +38,7 @@ export const RateInputModal: React.FC<RateInputModalProps> = ({
 
   useEffect(() => {
     if (item) {
-      setUnitRate(item.suggestedUnitRate || 780);
+      setUnitRate(item.suggestedUnitRate || 0);
       setValidityDays(item.quoteValidityDays || 7);
       setSubmitError(null);
     }
@@ -59,7 +59,7 @@ export const RateInputModal: React.FC<RateInputModalProps> = ({
   const subtotal = resolvedQuantity !== null ? unitRate * resolvedQuantity : null;
 
   const handleConfirm = async () => {
-    if (resolvedQuantity === null || isSubmitting) return;
+    if (resolvedQuantity === null || isSubmitting || unitRate <= 0) return;
     setIsSubmitting(true);
     setSubmitError(null);
     try {
@@ -141,13 +141,17 @@ export const RateInputModal: React.FC<RateInputModalProps> = ({
                 )}
                 <input
                   type="number"
-                  value={unitRate}
+                  value={unitRate || ''}
+                  min={0}
+                  placeholder="Enter rate"
                   onChange={(e) => setUnitRate(Number(e.target.value))}
                   className={`w-full min-h-[40px] ${displayCurrency ? 'pl-12' : 'pl-3'} pr-3 py-2 rounded-xl liquid-glass-input font-bold text-white text-sm`}
                 />
               </div>
               <span className="helper-text mt-1 block">
-                Suggested base benchmark: {displayCurrency ? `${displayCurrency} ` : ''}{item.suggestedUnitRate || 760}
+                {item.suggestedUnitRate
+                  ? `Recent price from order history: ${displayCurrency ? `${displayCurrency} ` : ''}${item.suggestedUnitRate.toLocaleString()}`
+                  : 'No price in your order history. Enter the rate to quote.'}
               </span>
             </div>
 
@@ -238,7 +242,7 @@ export const RateInputModal: React.FC<RateInputModalProps> = ({
                 {resolvedQuantity !== null ? `${resolvedQuantity} ${quantityUnit}` : 'Unavailable'}
               </span>
             </div>
-            {resolvedQuantity === null ? (
+            {resolvedQuantity !== null && unitRate <= 0 ? null : resolvedQuantity === null ? (
               <p className="text-[11px] text-rose-400 pt-1">
                 Order quantity unavailable. Run prediction or enter a quantity.
               </p>
@@ -265,13 +269,13 @@ export const RateInputModal: React.FC<RateInputModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-4 border-t border-white/10 bg-[#0d1322]/80 flex items-center justify-between">
+        <div className="px-6 py-4 border-t border-white/10 bg-[var(--raised)] flex items-center justify-between">
           <button onClick={onClose} className="px-4 py-2 rounded-xl text-xs text-slate-400 hover:text-white">
             Cancel
           </button>
           <button
             onClick={handleConfirm}
-            disabled={resolvedQuantity === null || isSubmitting}
+            disabled={resolvedQuantity === null || isSubmitting || unitRate <= 0}
             className="flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-bold bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 hover:brightness-110 transition-all shadow-glass disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Send className="w-3.5 h-3.5" />

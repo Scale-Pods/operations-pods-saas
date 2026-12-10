@@ -17,8 +17,7 @@ import { TenantOrganization } from '../types';
 import {
   sanitizeOrgSlug,
   getOrgTableNames,
-  provisionOrgTablesInSupabase,
-  getStoredSupabaseConfig
+  provisionOrgTablesInSupabase
 } from '../lib/supabase';
 
 interface TenantTablesManagerProps {
@@ -55,8 +54,6 @@ export const TenantTablesManager: React.FC<TenantTablesManagerProps> = ({
 
   const effectiveSlug = sanitizeOrgSlug(customSlug || newOrgName || 'new_company');
   const previewTables = getOrgTableNames(effectiveSlug);
-  const { url, anonKey } = getStoredSupabaseConfig();
-  const hasSupabaseCreds = Boolean(url && anonKey);
 
   const handleProvision = async (e: React.FormEvent) => {
     e.preventDefault();

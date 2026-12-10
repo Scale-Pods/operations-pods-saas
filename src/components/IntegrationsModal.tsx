@@ -72,7 +72,7 @@ export const IntegrationsModal: React.FC<IntegrationsModalProps> = ({
         </div>
 
         {/* Tab switcher */}
-        <div className="px-6 py-2.5 border-b border-white/10 bg-[#0d1322]/60 flex gap-2 text-xs">
+        <div className="px-6 py-2.5 border-b border-white/10 bg-[var(--raised)] flex gap-2 text-xs">
           <button
             onClick={() => setActiveTab('config')}
             className={`px-3 py-1.5 rounded-xl font-semibold transition-all ${
@@ -158,7 +158,7 @@ export const IntegrationsModal: React.FC<IntegrationsModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-3 border-t border-white/10 bg-[#0d1322]/80 flex justify-end">
+        <div className="px-6 py-3 border-t border-white/10 bg-[var(--raised)] flex justify-end">
           <button onClick={onClose} className="btn-secondary min-h-[40px] px-4 py-2 text-xs">
             Close
           </button>

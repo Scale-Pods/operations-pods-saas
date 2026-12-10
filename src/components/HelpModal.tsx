@@ -162,19 +162,19 @@ export const HelpModal: React.FC<HelpModalProps> = ({
               <h3 className="section-title">Getting started</h3>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-              <div className="p-3 rounded-xl bg-[#0b1120]/80 border border-white/10 space-y-1">
+              <div className="p-3 rounded-xl bg-[var(--bg)] border border-white/10 space-y-1">
                 <p className="font-semibold text-cyan-300">1. Connect your data</p>
                 <p className="text-slate-300 leading-relaxed">
                   Open <span className="font-medium text-white">Google Sheets Hub</span> to link sheets or drop CSV/Excel order files.
                 </p>
               </div>
-              <div className="p-3 rounded-xl bg-[#0b1120]/80 border border-white/10 space-y-1">
+              <div className="p-3 rounded-xl bg-[var(--bg)] border border-white/10 space-y-1">
                 <p className="font-semibold text-purple-300">2. Sync &amp; run predictions</p>
                 <p className="text-slate-300 leading-relaxed">
                   Sync your data to Supabase and start AI prediction to identify upcoming reorders.
                 </p>
               </div>
-              <div className="p-3 rounded-xl bg-[#0b1120]/80 border border-white/10 space-y-1">
+              <div className="p-3 rounded-xl bg-[var(--bg)] border border-white/10 space-y-1">
                 <p className="font-semibold text-amber-300">3. Review &amp; send quotes</p>
                 <p className="text-slate-300 leading-relaxed">
                   Review due buyers in <span className="font-medium text-white">Reorder Pipeline</span>, enter spot rates, and track deals in <span className="font-medium text-white">Commercial Quotes</span>.
@@ -211,7 +211,7 @@ export const HelpModal: React.FC<HelpModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-4 border-t border-white/10 bg-[#0d1322]/70 flex flex-wrap items-center justify-between gap-3">
+        <div className="px-6 py-4 border-t border-white/10 bg-[var(--raised)] flex flex-wrap items-center justify-between gap-3">
           {/* <button
             type="button"
             onClick={() => {

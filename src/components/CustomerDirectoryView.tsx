@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
 import { Search, Download, Plus, Sparkles, TrendingUp, AlertTriangle, ShieldCheck, Phone, Mail, MapPin, ChevronLeft, ChevronRight } from 'lucide-react';
 import { CustomerHistory } from '../types';
+import { formatMoney, formatDate, downloadCsv } from '../lib/format';
 
 interface CustomerDirectoryViewProps {
   customers: CustomerHistory[];
+  currency?: string;
   onTriggerReorderForCustomer: (customerId: string) => void;
   onPredictCustomer: (customerId: string) => Promise<void>;
   isPredicting: boolean;
@@ -11,6 +13,7 @@ interface CustomerDirectoryViewProps {
 
 export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
   customers,
+  currency,
   onTriggerReorderForCustomer,
   onPredictCustomer,
   isPredicting
@@ -90,19 +93,26 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
             >
               At-Risk
             </button>
+            <button
+              onClick={() => {
+                setHealthFilter('dormant');
+                setCurrentPage(1);
+              }}
+              className={`min-h-[36px] px-3 py-1.5 rounded-lg transition-all ${
+                healthFilter === 'dormant' ? 'bg-rose-500/20 text-rose-300 font-semibold' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Dormant
+            </button>
           </div>
 
           <button
-            onClick={() => {
-              const headers = "Customer,City,Avg_Cycle,Orders,LTV,Last_Order,Next_Predicted,Sales_Rep\n";
-              const rows = filtered.map(c => `"${c.customerName}","${c.city}",${c.averageCycleDays},${c.totalOrdersCount},${c.lifetimeValue},"${c.lastOrderDate}","${c.nextPredictedDate}","${c.salesRep}"`).join("\n");
-              const blob = new Blob([headers + rows], { type: 'text/csv' });
-              const url = URL.createObjectURL(blob);
-              const a = document.createElement('a');
-              a.href = url;
-              a.download = `crr-customers-${Date.now()}.csv`;
-              a.click();
-            }}
+            onClick={() =>
+              downloadCsv(`crr-customers-${new Date().toISOString().slice(0, 10)}.csv`, [
+                ['Customer', 'Phone', 'Email', 'Average cycle (days)', 'Orders', 'Total quantity', 'Unit', ...(hasAnyLtv ? ['Lifetime value'] : []), 'Last order', 'Next predicted', 'Sales rep'],
+                ...filtered.map(c => [c.customerName, c.phone, c.email, c.averageCycleDays, c.totalOrdersCount, c.totalOrderedQuantity, c.quantityUnit, ...(hasAnyLtv ? [c.lifetimeValue] : []), c.lastOrderDate, c.nextPredictedDate, c.salesRep])
+              ])
+            }
             className="btn-secondary min-h-[40px] px-3.5 py-2 text-xs"
             title="Export filtered customers as CSV"
           >
@@ -130,13 +140,13 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
         ) : (
         <div className="overflow-x-auto max-h-[600px]">
           <table className="w-full text-left text-xs text-slate-300 glass-table-sticky">
-            <thead className="bg-[#0f172a] text-xs uppercase tracking-wider text-slate-400 border-b border-white/10 font-bold">
+            <thead className="bg-[var(--surface)] text-xs uppercase tracking-wider text-slate-400 border-b border-white/10 font-bold">
               <tr>
                 <th className="py-3.5 px-4">Client Name &amp; Legal Entity</th>
                 <th className="py-3.5 px-4">Direct Contact</th>
                 <th className="py-3.5 px-4 text-right">Replenishment Cadence</th>
                 <th className="py-3.5 px-4">Next Predicted Reorder</th>
-                <th className="py-3.5 px-4 text-right">{hasAnyLtv ? 'LTV / Volume' : 'Total Volume'}</th>
+                <th className="py-3.5 px-4 text-right">{hasAnyLtv ? 'Value / Volume' : 'Total Volume'}</th>
                 <th className="py-3.5 px-4">Account Health</th>
                 <th className="py-3.5 px-4 text-right">Quick Action</th>
               </tr>
@@ -148,17 +158,20 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
                   <td className="py-3.5 px-4">
                     <div className="font-bold text-white text-xs">{c.customerName}</div>
                     <div className="text-xs text-slate-400 truncate max-w-[220px]">{c.entityName}</div>
-                    <div className="flex items-center gap-1 text-xs text-cyan-400 mt-0.5">
-                      <MapPin className="w-3 h-3" />
-                      <span>{c.city}</span>
-                      <span className="text-slate-400">•</span>
+                    <div className="flex items-center gap-1 text-xs text-slate-400 mt-0.5">
+                      {c.city && (
+                        <>
+                          <MapPin className="w-3 h-3" />
+                          <span>{c.city} •</span>
+                        </>
+                      )}
                       <span>Owner: {c.salesRep}</span>
                     </div>
                   </td>
 
                   {/* Contact */}
                   <td className="py-3.5 px-4">
-                    <div className="text-slate-200 font-medium">{c.phone}</div>
+                    <div className="text-slate-200 font-medium">{c.phone || (c.email ? '' : '—')}</div>
                     <div className="text-xs text-slate-400 truncate max-w-[180px]">{c.email}</div>
                   </td>
 
@@ -174,21 +187,20 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
 
                   {/* Next predicted */}
                   <td className="py-3.5 px-4">
-                    <div className="font-semibold text-white">{c.nextPredictedDate}</div>
+                    <div className="font-semibold text-white">{formatDate(c.nextPredictedDate)}</div>
                     <div className="text-xs text-slate-400">
-                      Last dispatch: {c.lastOrderDate}
+                      Last order: {formatDate(c.lastOrderDate)}
                     </div>
                   </td>
 
                   {/* LTV or Volume */}
                   <td className="py-3.5 px-4 text-right">
-                    {hasAnyLtv ? (
-                      <div className="font-bold text-emerald-400 tabular-nums">${c.lifetimeValue.toLocaleString()}</div>
-                    ) : (
-                      <div className="font-bold text-emerald-400 tabular-nums">
-                        {(c.totalOrderedQuantity ?? 0).toLocaleString(undefined, { maximumFractionDigits: 2 })} {c.quantityUnit || 'units'}
-                      </div>
+                    {c.lifetimeValue > 0 && (
+                      <div className="font-bold text-emerald-400 tabular-nums">{formatMoney(c.lifetimeValue, currency)}</div>
                     )}
+                    <div className="text-slate-200 tabular-nums">
+                      {(c.totalOrderedQuantity ?? 0).toLocaleString(undefined, { maximumFractionDigits: 2 })} {c.quantityUnit || 'units'}
+                    </div>
                     <div className="text-xs text-slate-400 truncate max-w-[180px] ml-auto">
                       Top SKU: {c.preferredProducts[0]}
                     </div>
@@ -220,7 +232,7 @@ export const CustomerDirectoryView: React.FC<CustomerDirectoryViewProps> = ({
                         onClick={() => onPredictCustomer(c.id)}
                         disabled={isPredicting}
                         className="min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold bg-purple-500/15 text-purple-300 border border-purple-500/30 hover:bg-purple-500/25 transition-all inline-flex items-center gap-1 disabled:opacity-50"
-                        title="Run Claude AI Prediction for this customer"
+                        title="Recalculate this customer's prediction"
                       >
                         <TrendingUp className="w-3.5 h-3.5" />
                         <span>Predict</span>

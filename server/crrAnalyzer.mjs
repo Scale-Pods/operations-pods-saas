@@ -1,9 +1,38 @@
 import { createClient } from '@supabase/supabase-js';
+import XLSX from 'xlsx';
+import { parseWorkbook } from '../shared/sheetParse.mjs';
+import {
+  coerceValue,
+  customerKey,
+  detectDayFirst,
+  isSummaryName,
+  mergeMapping,
+  normalizeDate,
+  parseNumeric,
+  planColumns,
+  shortHash,
+  toNumber
+} from './ingestUtils.mjs';
+import { predictCustomer } from './predictionEngine.mjs';
+import { supabaseConfig } from './supabaseServer.mjs';
 
-const SUPABASE_URL = 'https://tldeojytpamsdwbgnzjc.supabase.co';
-const SUPABASE_SERVICE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRsZGVvanl0cGFtc2R3YmduempjIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc5NTgzNzg2MCwiZXhwIjoyMTExNDEzODYwfQ.jljOCH-AvYMfwUnruZVS5th8iPLwJBEVjTeoOtL-oJA';
+// Created on first use so that .env values loaded by Vite are picked up
+let client = null;
+export function db() {
+  if (!client) {
+    const { url, key } = supabaseConfig();
+    client = createClient(url, key);
+  }
+  return client;
+}
 
-const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY);
+/** Test hook: swap in a fake Supabase client. */
+export function setSupabaseClient(fake) {
+  client = fake;
+}
+
+const UPGRADE_HINT = 'Run supabase_crr_upgrade.sql once in the Supabase SQL Editor';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function extractCurrencyCode(val) {
   if (!val || typeof val !== 'string') return '';
@@ -12,87 +41,8 @@ function extractCurrencyCode(val) {
 }
 
 function extractSpreadsheetId(url) {
-  if (!url) return '';
-  const match = url.match(/\/d\/([a-zA-Z0-9-_]+)/);
+  const match = String(url || '').match(/\/d\/([a-zA-Z0-9-_]+)/);
   return match ? match[1] : '';
-}
-
-function parseNumeric(val) {
-  if (val === null || val === undefined || val === '') return 0;
-  if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
-  const cleaned = String(val).replace(/[^0-9.-]+/g, '');
-  const num = parseFloat(cleaned);
-  return Number.isFinite(num) ? num : 0;
-}
-
-function normalizeDateToIso(val) {
-  if (val === null || val === undefined || val === '') return null;
-
-  // Excel serial number (e.g. 46123)
-  if (typeof val === 'number' && val > 20000 && val < 80000) {
-    const utcDays = Math.floor(val - 25569);
-    const d = new Date(utcDays * 86400 * 1000);
-    if (!isNaN(d.getTime())) return d.toISOString().split('T')[0];
-  }
-
-  const str = String(val).trim();
-  if (!str) return null;
-
-  // Pure numeric string as Excel serial
-  if (/^\d{5}$/.test(str)) {
-    const serial = Number(str);
-    if (serial > 20000 && serial < 80000) {
-      const utcDays = Math.floor(serial - 25569);
-      const d = new Date(utcDays * 86400 * 1000);
-      if (!isNaN(d.getTime())) return d.toISOString().split('T')[0];
-    }
-  }
-
-  // Already YYYY-MM-DD
-  if (/^\d{4}-\d{2}-\d{2}/.test(str)) {
-    return str.slice(0, 10);
-  }
-
-  // YYYY-MM
-  if (/^\d{4}-\d{2}$/.test(str)) {
-    return `${str}-01`;
-  }
-
-  // MMM-YY or MMM YY (e.g. Apr-26 -> 2026-04-01)
-  const mmmYy = str.match(/^([A-Za-z]{3,9})[\s\-/](\d{2,4})$/);
-  if (mmmYy) {
-    const yr = mmmYy[2].length === 2 ? `20${mmmYy[2]}` : mmmYy[2];
-    const parsedM = new Date(`${mmmYy[1]} 1, ${yr}`);
-    if (!isNaN(parsedM.getTime())) {
-      return parsedM.toISOString().split('T')[0];
-    }
-  }
-
-  // DD/MM/YYYY or DD-MM-YYYY
-  const dmy = str.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
-  if (dmy) {
-    let day = Number(dmy[1]);
-    let month = Number(dmy[2]);
-    let year = Number(dmy[3]);
-    if (year < 100) year += 2000;
-    // If month > 12, it was MM/DD/YYYY
-    if (month > 12 && day <= 12) {
-      const tmp = day;
-      day = month;
-      month = tmp;
-    }
-    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
-      return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-    }
-  }
-
-  // Fallback JS Date parse (handles "26-Apr-2026", "Apr 26, 2026", ISO, etc.)
-  const parsed = new Date(str);
-  if (!isNaN(parsed.getTime()) && parsed.getFullYear() >= 1990 && parsed.getFullYear() <= 2100) {
-    return parsed.toISOString().split('T')[0];
-  }
-
-  return null;
 }
 
 function extractJsonObject(rawText) {
@@ -100,110 +50,60 @@ function extractJsonObject(rawText) {
   const cleaned = rawText.replace(/```json/gi, '').replace(/```/g, '').trim();
   const firstBrace = cleaned.indexOf('{');
   const lastBrace = cleaned.lastIndexOf('}');
-  if (firstBrace !== -1 && lastBrace !== -1 && lastBrace > firstBrace) {
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
     return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
   }
   return JSON.parse(cleaned);
 }
 
-function parseCsv(csvText) {
+/** Supabase returns at most 1000 rows per request; read every page. */
+export async function fetchAll(buildQuery, cap = Infinity) {
   const rows = [];
-  let currentRow = [];
-  let currentVal = '';
-  let inQuotes = false;
-
-  for (let i = 0; i < csvText.length; i++) {
-    const ch = csvText[i];
-    const next = csvText[i + 1];
-
-    if (inQuotes) {
-      if (ch === '"' && next === '"') {
-        currentVal += '"';
-        i++;
-      } else if (ch === '"') {
-        inQuotes = false;
-      } else {
-        currentVal += ch;
-      }
-    } else {
-      if (ch === '"') {
-        inQuotes = true;
-      } else if (ch === ',') {
-        currentRow.push(currentVal.trim());
-        currentVal = '';
-      } else if (ch === '\n' || ch === '\r') {
-        if (ch === '\r' && next === '\n') i++;
-        currentRow.push(currentVal.trim());
-        if (currentRow.some((cell) => cell !== '')) {
-          rows.push(currentRow);
-        }
-        currentRow = [];
-        currentVal = '';
-      } else {
-        currentVal += ch;
-      }
-    }
+  for (let from = 0; from < cap; from += 1000) {
+    const { data, error } = await buildQuery().range(from, from + 999);
+    if (error) return { data: rows, error };
+    rows.push(...(data || []));
+    if (!data || data.length < 1000) break;
   }
-
-  if (currentVal.length > 0 || currentRow.length > 0) {
-    currentRow.push(currentVal.trim());
-    if (currentRow.some((cell) => cell !== '')) {
-      rows.push(currentRow);
-    }
-  }
-
-  if (rows.length === 0) return { headers: [], records: [] };
-  const headers = rows[0];
-  const records = rows.slice(1).map((r) => {
-    const obj = {};
-    headers.forEach((h, idx) => {
-      obj[h || `col_${idx}`] = r[idx] ?? '';
-    });
-    return obj;
-  });
-
-  return { headers, records };
+  return { data: rows, error: null };
 }
 
 async function fetchGoogleSheetData(sheet) {
+  const fail = (error) => ({ error });
   const spreadsheetId = extractSpreadsheetId(sheet.url);
-  if (!spreadsheetId) {
-    return { name: sheet.name, type: sheet.type, error: 'Invalid Google Sheet URL', headers: [], records: [] };
+  if (!spreadsheetId) return fail('Invalid Google Sheet URL');
+
+  const base = `https://docs.google.com/spreadsheets/d/${spreadsheetId}/export`;
+  const wantedTab = String(sheet.tabName || '').trim();
+  const gid = String(sheet.url).match(/[#&?]gid=(\d+)/)?.[1];
+  // A link to a specific tab (gid) wins when no tab name was typed
+  const byGid = gid && (!wantedTab || wantedTab === 'Sheet1');
+
+  const res = await fetch(byGid ? `${base}?format=csv&gid=${gid}` : `${base}?format=xlsx`);
+  const type = res.headers.get('content-type') || '';
+  if (!res.ok || type.includes('text/html')) {
+    return fail('Could not read the Google Sheet. Set sharing to "Anyone with the link can view".');
   }
 
-  const tab = encodeURIComponent(sheet.tabName || 'Sheet1');
-  const csvUrl = `https://docs.google.com/spreadsheets/d/${spreadsheetId}/gviz/tq?tqx=out:csv&sheet=${tab}`;
+  const tabs = byGid
+    ? parseWorkbook(XLSX, await res.text(), { isText: true })
+    : parseWorkbook(XLSX, new Uint8Array(await res.arrayBuffer()));
+  if (tabs.length === 0) return fail('The Google Sheet has no data rows.');
 
-  const res = await fetch(csvUrl);
-  if (!res.ok) {
-    return {
-      name: sheet.name,
-      type: sheet.type,
-      error: `Failed to fetch sheet (${res.status}). Ensure sharing is set to "Anyone with the link can view".`,
-      headers: [],
-      records: []
-    };
+  let tab = tabs.find((t) => t.name.toLowerCase() === wantedTab.toLowerCase());
+  if (!tab) {
+    if (byGid || !wantedTab || wantedTab === 'Sheet1' || tabs.length === 1) tab = tabs[0];
+    else return fail(`Tab "${wantedTab}" not found. Available tabs: ${tabs.map((t) => t.name).join(', ')}`);
   }
 
-  const csvText = await res.text();
-  if (csvText.trim().startsWith('<!DOCTYPE') || csvText.trim().startsWith('<html')) {
-    return {
-      name: sheet.name,
-      type: sheet.type,
-      error: 'Google Sheet is private. Set sharing to "Anyone with the link can view".',
-      headers: [],
-      records: []
-    };
-  }
-
-  const { headers, records } = parseCsv(csvText);
   return {
     name: sheet.name,
     type: sheet.type,
     description: sheet.description || '',
     columnDetails: sheet.columnDetails || '',
-    headers,
-    records
+    tabName: tab.name,
+    headers: tab.headers,
+    records: tab.rows
   };
 }
 
@@ -229,15 +129,13 @@ async function callClaudeJson({ anthropicKey, systemPrompt, contentBlocks }) {
   }
 
   const data = await res.json();
-  const rawText = data?.content?.[0]?.text || '{}';
+  const rawText = data?.content?.find((b) => b.type === 'text')?.text || '{}';
   return extractJsonObject(rawText);
 }
 
 async function resolveOrgId(orgId, orgSlug) {
-  if (orgId && String(orgId).match(/^[0-9a-f-]{36}$/i)) {
-    return orgId;
-  }
-  const { data: orgRow } = await supabase
+  if (orgId && String(orgId).match(/^[0-9a-f-]{36}$/i)) return orgId;
+  const { data: orgRow } = await db()
     .from('crr_organizations')
     .select('id')
     .eq('settings->>org_slug', orgSlug)
@@ -246,16 +144,32 @@ async function resolveOrgId(orgId, orgSlug) {
   return orgRow?.id || null;
 }
 
-/**
- * Ask Claude ONLY for the column mapping of a tabular dataset (using headers + 5 sample rows).
- * This allows us to ingest 1,000+ rows deterministically in milliseconds with zero token truncation!
- */
-async function inferColumnMappingWithClaude({ anthropicKey, orgName, industry, source }) {
-  const sampleRows = (source.records || []).slice(0, 8);
+async function loadOrgSettings(orgId) {
+  try {
+    const { data } = await db()
+      .from('crr_organizations')
+      .select('currency, prediction_window_days')
+      .eq('id', orgId)
+      .limit(1)
+      .single();
+    return {
+      currency: extractCurrencyCode(data?.currency) || 'INR',
+      windowDays: Number(data?.prediction_window_days) || 0
+    };
+  } catch {
+    return { currency: 'INR', windowDays: 0 };
+  }
+}
+
+/** Ask Claude for the column mapping; rules fill any gap and take over if the call fails. */
+async function inferColumnMapping({ anthropicKey, orgName, industry, source, warnings }) {
+  if (!anthropicKey) return mergeMapping(null, source.headers, source.records);
+
   const systemPrompt = `You are a universal data schema mapper for Operations Pod SaaS (any industry).
 Given spreadsheet column headers, user description, and sample rows, detect whether the sheet is:
 1. "transactional": each row is a single order with an order date column.
-2. "monthly_pivot": each row is a customer/party and multiple columns represent months/periods (e.g. Apr-26, May-26, Jun-26, Jul-26, Aug-26) with quantities or amounts in each month cell.
+2. "monthly_pivot": each row is a customer/party and multiple columns represent months/periods (e.g. Apr-26, May-26, Jun-26) with quantities or amounts in each month cell.
+Only map a money field (unit_price_col, total_amount_col) when the column really contains money, never a quantity.
 Return ONLY valid JSON with exact column header names (or null if not present).`;
 
   const userPrompt = `Organization: ${orgName}
@@ -264,8 +178,8 @@ Source Name: ${source.name}
 Source Type: ${source.type}
 User Description: ${source.description || ''}
 Column Details: ${source.columnDetails || ''}
-Headers: ${JSON.stringify(source.headers || [])}
-Sample Rows: ${JSON.stringify(sampleRows, null, 2)}
+Headers: ${JSON.stringify(source.headers)}
+Sample Rows: ${JSON.stringify(source.records.slice(0, 8), null, 2)}
 
 Return a single JSON object:
 {
@@ -281,7 +195,7 @@ Return a single JSON object:
   "default_unit": "e.g. units, pcs, boxes, MT, kg",
   "unit_price_col": "exact header name or null",
   "total_amount_col": "exact header name or null",
-  "currency": "USD or INR or EUR etc.",
+  "currency": "USD or INR or EUR etc., or null",
   "pivot_periods": [
     { "col": "exact month/period header name (exclude Total column)", "date": "YYYY-MM-01" }
   ],
@@ -292,25 +206,122 @@ Return a single JSON object:
   "salesperson_col": "exact header name or null"
 }`;
 
-  return callClaudeJson({
-    anthropicKey,
-    systemPrompt,
-    contentBlocks: [{ type: 'text', text: userPrompt }]
-  });
+  try {
+    const ai = await callClaudeJson({
+      anthropicKey,
+      systemPrompt,
+      contentBlocks: [{ type: 'text', text: userPrompt }]
+    });
+    return mergeMapping(ai, source.headers, source.records);
+  } catch (err) {
+    warnings.push(`${source.name}: AI column mapping unavailable, used automatic rules (${String(err?.message || err).slice(0, 120)}).`);
+    return mergeMapping(null, source.headers, source.records);
+  }
+}
+
+/** Column names and types that already exist on a table (from the PostgREST schema). */
+async function getExistingColumns(table) {
+  try {
+    const { url, key } = supabaseConfig();
+    const res = await fetch(`${url}/rest/v1/`, { headers: { apikey: key, Authorization: `Bearer ${key}` } });
+    if (!res.ok) return {};
+    const spec = await res.json();
+    const props = spec?.definitions?.[table]?.properties || {};
+    const out = {};
+    for (const [name, info] of Object.entries(props)) {
+      const format = String(info.format || '');
+      out[name] = format === 'numeric' ? 'NUMERIC' : format === 'date' ? 'DATE' : 'TEXT';
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** Insert in chunks; waits for Supabase to notice newly added columns. */
+async function upsertRows(table, rows, warnings) {
+  let droppedColumns = false;
+  for (let i = 0; i < rows.length; i += 200) {
+    let chunk = rows.slice(i, i + 200);
+    if (droppedColumns) chunk = chunk.map(stripSheetColumns);
+    let error;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      ({ error } = await db().from(table).upsert(chunk, { onConflict: 'source_record_id' }));
+      if (!error || !isUnknownColumn(error)) break;
+      await sleep(1500);
+    }
+    if (error && isUnknownColumn(error)) {
+      droppedColumns = true;
+      warnings.push(`New sheet columns are not visible in ${table} yet; their values were saved in source_data. Re-sync in a minute.`);
+      ({ error } = await db().from(table).upsert(chunk.map(stripSheetColumns), { onConflict: 'source_record_id' }));
+    }
+    if (error) return error;
+  }
+  return null;
+}
+
+const isUnknownColumn = (error) => error.code === 'PGRST204' || /could not find the .* column/i.test(error.message || '');
+const stripSheetColumns = (row) => Object.fromEntries(Object.entries(row).filter(([k]) => !k.startsWith('col_')));
+
+/**
+ * Give every spreadsheet column its own database column on `table`.
+ * Returns the column plan, or [] (values still kept in source_data) if columns cannot be added.
+ */
+async function prepareSheetColumns(table, source, tableState, warnings) {
+  if (!tableState.existing) tableState.existing = await getExistingColumns(table);
+  const plan = planColumns(source.headers, source.records, tableState.existing);
+  const missing = plan.filter((c) => !tableState.existing[c.name]);
+  for (let i = 0; i < missing.length; i += 50) {
+    const { error } = await db().rpc('ensure_org_columns', {
+      p_table_name: table,
+      p_columns: missing.slice(i, i + 50).map(({ name, type }) => ({ name, type }))
+    });
+    if (error) {
+      warnings.push(`Could not add columns to ${table} (${error.message}). All values are kept in source_data. ${UPGRADE_HINT}.`);
+      return [];
+    }
+  }
+  for (const c of plan) tableState.existing[c.name] = c.type;
+  tableState.added += missing.length;
+  return plan;
+}
+
+const sheetValues = (row, plan) => Object.fromEntries(plan.map((c) => [c.name, coerceValue(row[c.header], c)]));
+
+/** Remove rows from an earlier import of the same source, only after the new rows are safely stored. */
+async function removeStaleRows(table, orgId, prefix, importId) {
+  await db()
+    .from(table)
+    .delete()
+    .eq('organisation_id', orgId)
+    .like('source_record_id', `${prefix.replace(/[\\%_]/g, '\\$&')}%`)
+    .neq('custom_fields->>import_id', importId);
+}
+
+/** Rows written by the previous importer used `<slug>_<source>_<row>_...` ids. */
+async function removeLegacyRows(table, orgId, orgSlug, sourceName, allSourceNames) {
+  const prefix = `${orgSlug}_${sourceName}_`;
+  const longer = allSourceNames.filter((n) => n !== sourceName && n.startsWith(`${sourceName}_`)).map((n) => `${orgSlug}_${n}_`);
+  const { data } = await fetchAll(() =>
+    db().from(table).select('id, source_record_id').eq('organisation_id', orgId).like('source_record_id', `${prefix.replace(/[\\%_]/g, '\\$&')}%`)
+  );
+  const ids = (data || [])
+    .filter((r) => /^\d+_/.test(String(r.source_record_id).slice(prefix.length)))
+    .filter((r) => !longer.some((p) => String(r.source_record_id).startsWith(p)))
+    .map((r) => r.id);
+  for (let i = 0; i < ids.length; i += 100) {
+    await db().from(table).delete().in('id', ids.slice(i, i + 100));
+  }
 }
 
 /**
  * STEP 1: Universal Data Ingestion & Normalization
- * Maps Google Sheets, CSV, Excel (any size), or PDF into crr_customers, crr_contacts, and org_<slug>_orders.
+ * Maps Google Sheets, CSV, Excel, JSON or PDF into crr_customers, crr_contacts and org_<slug>_orders.
+ * Every spreadsheet column becomes a `col_*` column; the untouched row is also kept in source_data.
+ * Sheets without orders (contact lists, catalogues, ...) are stored in org_<slug>_records.
  */
 export async function runCrrIngest({ orgId, orgSlug, orgName, industry, sheets, force = false }) {
   const anthropicKey = process.env.ANTHROPIC_API_KEY;
-  if (!anthropicKey) {
-    return {
-      success: false,
-      error: 'ANTHROPIC_API_KEY is not set in .env. Add ANTHROPIC_API_KEY=sk-ant-... to your .env file and restart npm run dev.'
-    };
-  }
 
   const resolvedOrgId = await resolveOrgId(orgId, orgSlug);
   if (!resolvedOrgId) {
@@ -320,26 +331,12 @@ export async function runCrrIngest({ orgId, orgSlug, orgName, industry, sheets, 
     };
   }
 
-  let orgCurrency = 'INR';
-  try {
-    const { data: orgRow, error: orgCurrErr } = await supabase
-      .from('crr_organizations')
-      .select('currency')
-      .eq('id', resolvedOrgId)
-      .limit(1)
-      .single();
-    if (!orgCurrErr) {
-      const parsedOrgCurrency = extractCurrencyCode(orgRow?.currency);
-      if (parsedOrgCurrency) orgCurrency = parsedOrgCurrency;
-    }
-  } catch {
-    // Fallback to INR
-  }
-
+  const { currency: orgCurrency } = await loadOrgSettings(resolvedOrgId);
   const ordersTable = `org_${orgSlug}_orders`;
+  const recordsTable = `org_${orgSlug}_records`;
   const tabularSources = [];
   const pdfDocuments = [];
-  const errors = [];
+  const warnings = [];
 
   for (const sheet of sheets || []) {
     if ((sheet.sourceKind === 'pdf' || sheet.fileName?.toLowerCase().endsWith('.pdf')) && sheet.fileBase64) {
@@ -350,319 +347,279 @@ export async function runCrrIngest({ orgId, orgSlug, orgName, industry, sheets, 
         name: sheet.name,
         type: sheet.type,
         url: sheet.url || '',
+        tabName: sheet.tabName,
         description: sheet.description || '',
         columnDetails: sheet.columnDetails || '',
-        headers: sheet.parsedHeaders || (sheet.parsedRows[0] ? Object.keys(sheet.parsedRows[0]) : []),
+        headers: sheet.parsedHeaders?.length ? sheet.parsedHeaders : Object.keys(sheet.parsedRows[0]),
         records: sheet.parsedRows
       });
     } else if (sheet.url && sheet.url.startsWith('http')) {
       const fetched = await fetchGoogleSheetData(sheet);
-      if (fetched.error) {
-        errors.push(`${sheet.name}: ${fetched.error}`);
-      } else {
-        tabularSources.push({ ...fetched, id: sheet.id, url: sheet.url });
-      }
+      if (fetched.error) warnings.push(`${sheet.name}: ${fetched.error}`);
+      else tabularSources.push({ ...fetched, id: sheet.id, url: sheet.url });
     }
   }
 
   if (tabularSources.length === 0 && pdfDocuments.length === 0) {
-    const debugInfo = (sheets || [])
-      .map((s) => `${s.name}(kind=${s.sourceKind || 'none'},rows=${s.parsedRows?.length || 0})`)
-      .join(', ');
     return {
       success: false,
-      error:
-        errors[0] ||
-        `No valid data sources found (${sheets?.length || 0} queued: ${debugInfo || 'none'}). Drop a CSV/Excel/PDF file or connect a shared Google Sheet.`
+      error: warnings[0] || 'No data found. Drop a CSV/Excel/PDF file or connect a shared Google Sheet.'
     };
   }
-
-  // Load existing customers for this org
-  const customerIdMap = new Map();
-  const { data: existingCustomers, error: custLoadErr } = await supabase
-    .from('crr_customers')
-    .select('id, party_name')
-    .eq('organisation_id', resolvedOrgId);
-
-  if (custLoadErr) {
-    return { success: false, error: `Supabase crr_customers error: ${custLoadErr.message}` };
+  if (pdfDocuments.length > 0 && !anthropicKey) {
+    return { success: false, error: 'Reading PDFs needs ANTHROPIC_API_KEY in .env. Add it and restart the server.' };
   }
 
-  for (const c of existingCustomers || []) {
-    if (c.party_name) customerIdMap.set(c.party_name.toLowerCase().trim(), c.id);
-  }
-
-  const normalizedOrders = [];
-  const contactRecords = [];
-  const skippedRows = { noCustomer: 0, noDate: 0, zeroQty: 0 };
-  const SKIP_NAMES = new Set(['total', 'grand total', 'sub total', 'subtotal', 'particulars', 'party name', 'customer name', 'sr no', 's.no', '-']);
-
-  // Process each tabular source (Excel / CSV / Google Sheet) using Claude Column Mapping
+  // Map every source first so that a mapping question is raised before anything is written
+  const mapped = [];
   for (const src of tabularSources) {
-    if (!src.records || src.records.length === 0) continue;
-
-    const mapping = await inferColumnMappingWithClaude({
-      anthropicKey,
-      orgName: orgName || orgSlug,
-      industry,
-      source: src
-    });
-
-    const headers = Array.isArray(src.headers) ? src.headers : [];
+    const mapping = await inferColumnMapping({ anthropicKey, orgName: orgName || orgSlug, industry, source: src, warnings });
+    const isPivot = mapping.dataset_shape === 'monthly_pivot' && mapping.pivot_periods?.length > 0;
+    const hasOrders = isPivot || Boolean(mapping.order_date_col);
+    // A sheet declared as orders must be usable as orders; anything else without dates is reference data
+    const expectsOrders = src.type === 'previous_orders' || ['orders', 'both'].includes(mapping.dataset_role);
     const missing = [];
-    if (!mapping?.customer_name_col || !headers.includes(mapping.customer_name_col)) {
-      missing.push('customer_name_col');
+    if (expectsOrders) {
+      if (!mapping.customer_name_col) missing.push('customer_name_col');
+      if (!hasOrders) missing.push(mapping.dataset_shape === 'monthly_pivot' ? 'pivot_periods' : 'order_date_col');
     }
-    if (mapping?.dataset_shape === 'monthly_pivot') {
-      if (!Array.isArray(mapping?.pivot_periods) || mapping.pivot_periods.length === 0) {
-        missing.push('pivot_periods');
-      }
-    } else {
-      if (!mapping?.order_date_col || !headers.includes(mapping.order_date_col)) {
-        missing.push('order_date_col');
-      }
-    }
-
     if (missing.length > 0 && !force) {
-      return {
-        success: false,
-        needsConfirmation: true,
-        mappingWarning: {
-          source: src.name,
-          mapping: mapping || {},
-          missing
-        }
-      };
+      return { success: false, needsConfirmation: true, mappingWarning: { source: src.name, mapping, missing } };
     }
+    const kind =
+      mapping.dataset_role === 'contacts' && !isPivot ? 'contacts' : hasOrders || expectsOrders ? 'orders' : 'reference';
+    mapped.push({ src, mapping, isPivot, kind });
+  }
 
-    const defaultCurrency = extractCurrencyCode(mapping?.currency) || orgCurrency || 'INR';
+  const { data: existingCustomers, error: custLoadErr } = await fetchAll(() =>
+    db().from('crr_customers').select('id, party_name').eq('organisation_id', resolvedOrgId).order('id')
+  );
+  if (custLoadErr) return { success: false, error: `Supabase crr_customers error: ${custLoadErr.message}` };
 
-    // Save detected mapping into crr_sheets_config
-    const sheetConfigPayload = {
-      organisation_id: resolvedOrgId,
-      source_name: src.name,
-      source_type: src.type || 'custom',
-      sheet_purpose: mapping?.dataset_role || 'orders',
-      sheet_url: src.url && String(src.url).trim() ? String(src.url).trim() : src.name,
-      tab_name: 'Sheet1',
-      description: src.description || '',
-      detected_columns: src.headers || [],
-      column_mappings: mapping,
-      mapping_status: 'mapped',
-      is_active: true,
-      last_synced_at: new Date().toISOString(),
-      sync_status: 'connected'
-    };
+  const customerIdMap = new Map();
+  for (const c of existingCustomers) {
+    if (c.party_name) customerIdMap.set(customerKey(c.party_name), c.id);
+  }
 
-    const { data: existingSheetRows, error: sheetLookupErr } = await supabase
-      .from('crr_sheets_config')
-      .select('id')
-      .eq('organisation_id', resolvedOrgId)
-      .eq('source_name', src.name)
-      .limit(1);
-
-    if (!sheetLookupErr && Array.isArray(existingSheetRows) && existingSheetRows.length > 0 && existingSheetRows[0]?.id) {
-      const { error: sheetUpdateErr } = await supabase
-        .from('crr_sheets_config')
-        .update(sheetConfigPayload)
-        .eq('id', existingSheetRows[0].id);
-      if (sheetUpdateErr) {
-        await supabase.from('crr_sheets_config').insert(sheetConfigPayload);
-      }
-    } else {
-      await supabase.from('crr_sheets_config').insert(sheetConfigPayload);
-    }
-
-    // 1. Collect & batch-insert all new unique customers first (super fast!)
-    const newCustomersMap = new Map();
-    const resolveRowCustomerName = (row) => {
-      const raw =
-        (mapping.customer_name_col && row[mapping.customer_name_col]) ||
-        (mapping.contact_person_col && row[mapping.contact_person_col]) ||
-        (mapping.phone_col && row[mapping.phone_col]) ||
-        (mapping.email_col && row[mapping.email_col]) ||
-        (mapping.dataset_role === 'orders' ? 'General Customer' : '');
-      return String(raw || '').trim();
-    };
-
-    for (const row of src.records) {
-      const custName = resolveRowCustomerName(row);
-      const custKey = custName.toLowerCase();
-      if (!custName || SKIP_NAMES.has(custKey) || custKey.startsWith('total ')) continue;
-      if (!customerIdMap.has(custKey) && !newCustomersMap.has(custKey)) {
-        const salesRep = mapping.salesperson_col ? String(row[mapping.salesperson_col] || '').trim() : '';
-        newCustomersMap.set(custKey, {
+  const createCustomers = async (list) => {
+    const fresh = new Map();
+    for (const { name, salesRep } of list) {
+      const key = customerKey(name);
+      if (key && !isSummaryName(name) && !customerIdMap.has(key) && !fresh.has(key)) {
+        fresh.set(key, {
           organisation_id: resolvedOrgId,
-          party_name: custName,
-          company_name: custName,
-          salesperson_name: salesRep,
+          party_name: name,
+          company_name: name,
+          salesperson_name: salesRep || '',
           status: 'active'
         });
       }
     }
+    const rows = [...fresh.values()];
+    for (let i = 0; i < rows.length; i += 100) {
+      const { data, error } = await db().from('crr_customers').insert(rows.slice(i, i + 100)).select('id, party_name');
+      if (error) warnings.push(`Customer insert failed: ${error.message}`);
+      for (const c of data || []) customerIdMap.set(customerKey(c.party_name), c.id);
+    }
+  };
 
-    const newCustomersList = Array.from(newCustomersMap.values());
-    for (let i = 0; i < newCustomersList.length; i += 100) {
-      const chunk = newCustomersList.slice(i, i + 100);
-      const { data: insertedBatch, error: batchErr } = await supabase
-        .from('crr_customers')
-        .insert(chunk)
-        .select('id, party_name');
-      if (batchErr) {
-        errors.push(`Customer batch insert: ${batchErr.message}`);
-      } else {
-        for (const c of insertedBatch || []) {
-          if (c.party_name) customerIdMap.set(c.party_name.toLowerCase().trim(), c.id);
-        }
+  const importId = `${Date.now()}`;
+  const normalizedOrders = [];
+  const referenceRows = [];
+  const contactRecords = [];
+  const skippedRows = { noCustomer: 0, noDate: 0, zeroQty: 0 };
+  const tableState = { orders: { added: 0 }, records: { added: 0 } };
+  const sourceSummaries = [];
+  let recordsReady = null;
+
+  for (const { src, mapping, isPivot, kind } of mapped) {
+    const prefix = `${orgSlug}:${shortHash(src.name)}:`;
+    const text = (row, col) => (col ? String(row[col] ?? '').trim() : '');
+    const customerNameOf = (row) =>
+      text(row, mapping.customer_name_col) ||
+      text(row, mapping.contact_person_col) ||
+      text(row, mapping.phone_col) ||
+      text(row, mapping.email_col) ||
+      (kind === 'orders' && !mapping.customer_name_col ? 'General Customer' : '');
+
+    if (kind !== 'reference') {
+      await createCustomers(src.records.map((row) => ({ name: customerNameOf(row), salesRep: text(row, mapping.salesperson_col) })));
+    }
+
+    let plan = [];
+    let table = null;
+    if (kind === 'orders') {
+      table = ordersTable;
+      plan = await prepareSheetColumns(ordersTable, src, tableState.orders, warnings);
+    } else {
+      if (recordsReady === null) {
+        const { error } = await db().rpc('ensure_org_records_table', { p_org_slug: orgSlug, p_org_id: resolvedOrgId });
+        recordsReady = !error;
+        if (error) warnings.push(`Non-order sheets need the ${recordsTable} table. ${UPGRADE_HINT} (${error.message}).`);
+      }
+      if (recordsReady) {
+        table = recordsTable;
+        plan = await prepareSheetColumns(recordsTable, src, tableState.records, warnings);
       }
     }
 
-    // 2. Map rows (both transactional & monthly_pivot)
-    const isPivot = mapping.dataset_shape === 'monthly_pivot' && Array.isArray(mapping.pivot_periods) && mapping.pivot_periods.length > 0;
+    const dayFirst = mapping.order_date_col ? detectDayFirst(src.records.map((r) => r[mapping.order_date_col])) : true;
+    const currency = extractCurrencyCode(mapping.currency) || orgCurrency;
+    let stored = 0;
 
-    for (let idx = 0; idx < src.records.length; idx++) {
-      const row = src.records[idx];
-      const custName = resolveRowCustomerName(row);
-      const custKey = custName.toLowerCase();
-      if (!custName || SKIP_NAMES.has(custKey) || custKey.startsWith('total ')) {
-        skippedRows.noCustomer += 1;
-        continue;
+    src.records.forEach((row, idx) => {
+      const custName = customerNameOf(row);
+      const custId = custName && !isSummaryName(custName) ? customerIdMap.get(customerKey(custName)) : null;
+
+      if (kind !== 'reference' && custId) {
+        const phone = text(row, mapping.phone_col);
+        const email = text(row, mapping.email_col);
+        const person = text(row, mapping.contact_person_col);
+        if (phone || email || person) {
+          contactRecords.push({
+            organisation_id: resolvedOrgId,
+            customer_id: custId,
+            contact_person: person || custName,
+            phone,
+            email,
+            is_primary: true,
+            preferred_channel: phone ? 'whatsapp' : 'email'
+          });
+        }
       }
 
-      const custId = customerIdMap.get(custKey);
-      if (!custId) {
-        skippedRows.noCustomer += 1;
-        continue;
-      }
-
-      // Collect contact if phone/email/contact_person present
-      const phone = mapping?.phone_col ? String(row[mapping.phone_col] || '').trim() : '';
-      const email = mapping?.email_col ? String(row[mapping.email_col] || '').trim() : '';
-      const contactPerson = mapping?.contact_person_col ? String(row[mapping.contact_person_col] || '').trim() : '';
-      if (phone || email || contactPerson) {
-        contactRecords.push({
+      if (kind !== 'orders') {
+        if (!table) return;
+        stored++;
+        referenceRows.push({
           organisation_id: resolvedOrgId,
-          customer_id: custId,
-          contact_person: contactPerson || custName,
-          phone,
-          email,
-          is_primary: true,
-          preferred_channel: phone ? 'whatsapp' : 'email'
+          customer_id: custId || null,
+          source_name: src.name,
+          row_number: idx + 1,
+          source_record_id: `${prefix}${idx + 1}`,
+          source_data: row,
+          custom_fields: { import_id: importId },
+          ...sheetValues(row, plan)
         });
+        return;
       }
 
-      if (mapping?.dataset_role === 'contacts') continue;
+      if (!custId) {
+        skippedRows.noCustomer++;
+        return;
+      }
 
-      const productName = mapping?.product_name_col ? String(row[mapping.product_name_col] || '').trim() : '';
-      const productCode = mapping?.product_code_col ? String(row[mapping.product_code_col] || '').trim() : '';
-      const unit = mapping?.quantity_unit_col
-        ? String(row[mapping.quantity_unit_col] || mapping?.default_unit || 'units').trim()
-        : mapping?.default_unit || 'units';
+      const unit = text(row, mapping.quantity_unit_col) || mapping.default_unit || 'units';
+      const base = {
+        organisation_id: resolvedOrgId,
+        customer_id: custId,
+        order_line_number: idx + 1,
+        product_name: text(row, mapping.product_name_col) || src.name,
+        product_code: text(row, mapping.product_code_col),
+        quantity_unit: unit,
+        currency,
+        order_status: 'completed',
+        custom_fields: { import_id: importId, source_name: src.name },
+        ...sheetValues(row, plan)
+      };
 
       if (isPivot) {
-        // Unpivot each month/period column into a chronological order row
-        for (const period of mapping.pivot_periods) {
-          const rawVal = row[period.col];
-          const numVal = parseNumeric(rawVal);
-          if (numVal <= 0) {
-            skippedRows.zeroQty += 1;
-            continue;
-          }
-
-          const periodDate = normalizeDateToIso(period.date);
-          const isAmount = mapping?.pivot_value_type === 'amount';
-
+        // One order per month that has a value; the full original row travels with each
+        let any = false;
+        mapping.pivot_periods.forEach((period, p) => {
+          const value = toNumber(row[period.col]);
+          if (value === null || value <= 0) return;
+          any = true;
+          stored++;
+          const isAmount = mapping.pivot_value_type === 'amount';
           normalizedOrders.push({
-            organisation_id: resolvedOrgId,
-            customer_id: custId,
+            ...base,
             order_number: `${src.name.slice(0, 8)}_${period.col}_${idx + 1}`,
-            order_line_number: idx + 1,
-            order_date: periodDate,
-            product_name: productName || src.name,
-            product_code: productCode,
-            quantity: isAmount ? 1 : numVal,
-            quantity_unit: unit,
-            unit_price: isAmount ? numVal : 0,
-            total_amount: isAmount ? numVal : 0,
-            currency: defaultCurrency,
-            order_status: 'completed',
-            source_record_id: `${orgSlug}_${src.name}_${idx + 1}_${period.col}_${custKey}`.slice(0, 140),
-            source_data: { period: period.col, value: rawVal, row }
+            order_date: normalizeDate(period.col) || normalizeDate(period.date),
+            quantity: isAmount ? null : value,
+            unit_price: null,
+            total_amount: isAmount ? value : null,
+            source_record_id: `${prefix}${idx + 1}:${p}`,
+            source_data: { ...row, _period: period.col }
           });
-        }
-      } else {
-        // Transactional (1 row = 1 order)
-        const orderDate = mapping?.order_date_col ? normalizeDateToIso(row[mapping.order_date_col]) : null;
-        const quantity = mapping?.quantity_col ? parseNumeric(row[mapping.quantity_col]) : 0;
-        const unitPrice = mapping?.unit_price_col ? parseNumeric(row[mapping.unit_price_col]) : 0;
-        const totalAmount = mapping?.total_amount_col
-          ? parseNumeric(row[mapping.total_amount_col])
-          : quantity * unitPrice;
-        const orderNumber = mapping?.order_number_col
-          ? String(row[mapping.order_number_col] || '').trim()
-          : `${src.name.slice(0, 10)}_${idx + 1}`;
-
-        if (orderDate || productName || quantity > 0 || totalAmount > 0) {
+        });
+        if (!any) {
+          // Customers with no activity keep their row (and columns), with no quantity or date
+          stored++;
+          skippedRows.zeroQty++;
           normalizedOrders.push({
-            organisation_id: resolvedOrgId,
-            customer_id: custId,
-            order_number: orderNumber,
-            order_line_number: idx + 1,
-            order_date: orderDate,
-            product_name: productName || src.name,
-            product_code: productCode,
-            quantity,
-            quantity_unit: unit,
-            unit_price: unitPrice,
-            total_amount: totalAmount,
-            currency: defaultCurrency,
-            order_status: 'completed',
-            source_record_id: `${orgSlug}_${src.name}_${idx + 1}_${orderNumber}_${custKey}`.slice(0, 140),
+            ...base,
+            order_number: `${src.name.slice(0, 8)}_${idx + 1}`,
+            order_date: null,
+            quantity: null,
+            unit_price: null,
+            total_amount: null,
+            source_record_id: `${prefix}${idx + 1}`,
             source_data: row
           });
-        } else {
-          if (!orderDate) skippedRows.noDate += 1;
-          else if (quantity <= 0) skippedRows.zeroQty += 1;
         }
+        return;
       }
-    }
+
+      const orderDate = mapping.order_date_col ? normalizeDate(row[mapping.order_date_col], { dayFirst }) : null;
+      const quantity = mapping.quantity_col ? toNumber(row[mapping.quantity_col]) : null;
+      const unitPrice = mapping.unit_price_col ? toNumber(row[mapping.unit_price_col]) : null;
+      let total = mapping.total_amount_col ? toNumber(row[mapping.total_amount_col]) : null;
+      if (total === null && quantity !== null && unitPrice !== null) total = Number((quantity * unitPrice).toFixed(2));
+      if (!orderDate) skippedRows.noDate++;
+      stored++;
+      normalizedOrders.push({
+        ...base,
+        order_number: text(row, mapping.order_number_col) || `${src.name.slice(0, 10)}_${idx + 1}`,
+        order_date: orderDate,
+        quantity,
+        unit_price: unitPrice,
+        total_amount: total,
+        source_record_id: `${prefix}${idx + 1}`,
+        source_data: row
+      });
+    });
+
+    sourceSummaries.push({
+      name: src.name,
+      kind,
+      table,
+      prefix,
+      mapping,
+      rows: src.records.length,
+      stored,
+      columns: src.headers.length,
+      columnMap: plan.map(({ header, name, type }) => ({ header, column: name, type }))
+    });
   }
 
-  // Process PDF documents directly via Claude
+  // PDF documents are extracted directly by Claude
+  const pdfPrefixes = [];
   for (const pdf of pdfDocuments) {
-    const pdfPrompt = `Extract all customers, contacts, and historical orders from this PDF document for ${orgName || orgSlug} (${industry || 'General Business'}).
+    const pdfRes = await callClaudeJson({
+      anthropicKey,
+      systemPrompt: 'Extract structured customer and order JSON from the attached PDF. Return ONLY valid JSON. Use null for anything the document does not state; never invent prices.',
+      contentBlocks: [
+        { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: pdf.fileBase64 } },
+        {
+          type: 'text',
+          text: `Extract all customers, contacts, and historical orders from this PDF document for ${orgName || orgSlug} (${industry || 'General Business'}).
 Return ONLY valid JSON:
 {
   "customers": [{ "party_name": "string", "contact_person": "string", "phone": "string", "email": "string", "salesperson_name": "string" }],
-  "orders": [{ "customer_name": "string", "order_number": "string", "order_date": "YYYY-MM-DD", "product_name": "string", "quantity": 0, "quantity_unit": "units", "unit_price": 0, "total_amount": 0 }]
-}`;
-    const pdfRes = await callClaudeJson({
-      anthropicKey,
-      systemPrompt: 'Extract structured customer and order JSON from the attached PDF. Return ONLY valid JSON.',
-      contentBlocks: [
-        { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: pdf.fileBase64 } },
-        { type: 'text', text: pdfPrompt }
+  "orders": [{ "customer_name": "string", "order_number": "string", "order_date": "YYYY-MM-DD", "product_name": "string", "quantity": null, "quantity_unit": "units", "unit_price": null, "total_amount": null }]
+}`
+        }
       ]
     });
 
+    const orders = pdfRes.orders || [];
+    await createCustomers([
+      ...(pdfRes.customers || []).map((c) => ({ name: String(c.party_name || '').trim(), salesRep: c.salesperson_name })),
+      ...orders.map((o) => ({ name: String(o.customer_name || '').trim() }))
+    ]);
     for (const c of pdfRes.customers || []) {
-      const key = (c.party_name || '').toLowerCase().trim();
-      if (!key) continue;
-      if (!customerIdMap.has(key)) {
-        const { data: insertedCust } = await supabase
-          .from('crr_customers')
-          .insert({
-            organisation_id: resolvedOrgId,
-            party_name: c.party_name.trim(),
-            company_name: c.party_name.trim(),
-            salesperson_name: c.salesperson_name || '',
-            status: 'active'
-          })
-          .select('id')
-          .single();
-        if (insertedCust?.id) customerIdMap.set(key, insertedCust.id);
-      }
-      const cid = customerIdMap.get(key);
+      const cid = customerIdMap.get(customerKey(c.party_name));
       if (cid && (c.phone || c.email || c.contact_person)) {
         contactRecords.push({
           organisation_id: resolvedOrgId,
@@ -676,11 +633,12 @@ Return ONLY valid JSON:
       }
     }
 
-    (pdfRes.orders || []).forEach((o, idx) => {
-      const key = (o.customer_name || '').toLowerCase().trim();
-      const cid = customerIdMap.get(key) || null;
+    const prefix = `${orgSlug}:${shortHash(`pdf:${pdf.name}`)}:`;
+    pdfPrefixes.push(prefix);
+    orders.forEach((o, idx) => {
+      const cid = customerIdMap.get(customerKey(o.customer_name));
       if (!cid) {
-        skippedRows.noCustomer += 1;
+        skippedRows.noCustomer++;
         return;
       }
       normalizedOrders.push({
@@ -688,77 +646,81 @@ Return ONLY valid JSON:
         customer_id: cid,
         order_number: o.order_number || `PDF_${idx + 1}`,
         order_line_number: idx + 1,
-        order_date: normalizeDateToIso(o.order_date),
+        order_date: normalizeDate(o.order_date),
         product_name: o.product_name || 'Order Item',
-        quantity: parseNumeric(o.quantity),
+        quantity: toNumber(o.quantity),
         quantity_unit: o.quantity_unit || 'units',
-        unit_price: parseNumeric(o.unit_price),
-        total_amount: parseNumeric(o.total_amount),
+        unit_price: toNumber(o.unit_price),
+        total_amount: toNumber(o.total_amount),
         currency: orgCurrency,
         order_status: 'completed',
-        source_record_id: `${orgSlug}_pdf_${pdf.name}_${idx + 1}_${key}`.slice(0, 140),
-        source_data: o
+        source_record_id: `${prefix}${idx + 1}`,
+        source_data: o,
+        custom_fields: { import_id: importId, source_name: pdf.name }
       });
     });
   }
 
-  // Batch insert contacts (deduplicated by customer_id in memory and against existing DB rows)
-  const seenContactCust = new Set();
-  const uniqueContacts = contactRecords.filter((c) => {
-    if (seenContactCust.has(c.customer_id)) return false;
-    seenContactCust.add(c.customer_id);
-    return true;
-  });
+  // Contacts: one per customer, skipping customers that already have one
+  const uniqueContacts = [...new Map(contactRecords.map((c) => [c.customer_id, c])).values()];
   if (uniqueContacts.length > 0) {
-    let contactsToInsert = uniqueContacts;
-    const { data: existingContacts, error: contactsFetchErr } = await supabase
-      .from('crr_contacts')
-      .select('customer_id')
-      .eq('organisation_id', resolvedOrgId)
-      .range(0, 4999);
-
-    if (!contactsFetchErr && Array.isArray(existingContacts)) {
-      const existingCustIds = new Set(existingContacts.map((c) => c?.customer_id).filter(Boolean));
-      contactsToInsert = uniqueContacts.filter((c) => !existingCustIds.has(c.customer_id));
-    }
-
-    if (contactsToInsert.length > 0) {
-      await supabase.from('crr_contacts').insert(contactsToInsert);
+    const { data: existingContacts, error } = await fetchAll(() =>
+      db().from('crr_contacts').select('customer_id').eq('organisation_id', resolvedOrgId).order('customer_id')
+    );
+    const have = new Set((error ? [] : existingContacts).map((c) => c.customer_id));
+    const toInsert = uniqueContacts.filter((c) => !have.has(c.customer_id));
+    for (let i = 0; i < toInsert.length; i += 100) {
+      const { error: insErr } = await db().from('crr_contacts').insert(toInsert.slice(i, i + 100));
+      if (insErr) warnings.push(`Contact insert failed: ${insErr.message}`);
     }
   }
 
-  // Clean up any legacy unmapped rows or previous rows from the same uploaded file names
-  if (normalizedOrders.length > 0) {
-    await supabase
-      .from(ordersTable)
-      .delete()
-      .eq('organisation_id', resolvedOrgId)
-      .is('order_date', null)
-      .eq('product_name', 'Order Item');
-
-    for (const src of tabularSources) {
-      await supabase
-        .from(ordersTable)
-        .delete()
-        .eq('organisation_id', resolvedOrgId)
-        .like('source_record_id', `${orgSlug}_${src.name}_%`);
-    }
+  const orderError = await upsertRows(ordersTable, normalizedOrders, warnings);
+  if (orderError) {
+    return {
+      success: false,
+      error: `Failed inserting into ${ordersTable}: ${orderError.message}. Make sure ${ordersTable} exists in Supabase.`
+    };
   }
+  const recordError = await upsertRows(recordsTable, referenceRows, warnings);
+  if (recordError) warnings.push(`Could not save rows into ${recordsTable}: ${recordError.message}`);
 
-  // Batch upsert orders into org_<slug>_orders (chunks of 200)
-  let ordersUpserted = 0;
-  for (let i = 0; i < normalizedOrders.length; i += 200) {
-    const chunk = normalizedOrders.slice(i, i + 200);
-    const { error: upsertErr } = await supabase
-      .from(ordersTable)
-      .upsert(chunk, { onConflict: 'source_record_id' });
-    if (upsertErr) {
-      return {
-        success: false,
-        error: `Failed inserting into ${ordersTable}: ${upsertErr.message}. Make sure ${ordersTable} exists in Supabase.`
-      };
-    }
-    ordersUpserted += chunk.length;
+  const allNames = mapped.map((m) => m.src.name);
+  for (const s of sourceSummaries) {
+    if (!s.table || (s.table === recordsTable && recordError)) continue;
+    await removeStaleRows(s.table, resolvedOrgId, s.prefix, importId);
+    if (s.table === ordersTable) await removeLegacyRows(ordersTable, resolvedOrgId, orgSlug, s.name, allNames);
+  }
+  for (const prefix of pdfPrefixes) await removeStaleRows(ordersTable, resolvedOrgId, prefix, importId);
+
+  // Remember each sheet's mapping, including which database column holds which header
+  for (const { src, mapping } of mapped) {
+    const summary = sourceSummaries.find((s) => s.name === src.name);
+    const payload = {
+      organisation_id: resolvedOrgId,
+      source_name: src.name,
+      source_type: src.type || 'custom',
+      sheet_purpose: mapping.dataset_role || 'orders',
+      sheet_url: String(src.url || '').trim() || src.name,
+      tab_name: src.tabName || 'Sheet1',
+      description: src.description || '',
+      detected_columns: src.headers,
+      column_mappings: { ...mapping, database_columns: summary?.columnMap || [] },
+      mapping_status: 'mapped',
+      is_active: true,
+      last_synced_at: new Date().toISOString(),
+      sync_status: 'connected'
+    };
+    const { data: found } = await db()
+      .from('crr_sheets_config')
+      .select('id')
+      .eq('organisation_id', resolvedOrgId)
+      .eq('source_name', src.name)
+      .limit(1);
+    const { error } = found?.[0]?.id
+      ? await db().from('crr_sheets_config').update(payload).eq('id', found[0].id)
+      : await db().from('crr_sheets_config').insert(payload);
+    if (error) warnings.push(`Could not save sheet settings for ${src.name}: ${error.message}`);
   }
 
   return {
@@ -767,352 +729,163 @@ Return ONLY valid JSON:
     orgSlug,
     ordersTable,
     customersCount: customerIdMap.size,
-    ordersUpserted,
-    warnings: errors,
+    ordersUpserted: normalizedOrders.length,
+    recordsUpserted: recordError ? 0 : referenceRows.length,
+    columnsAdded: tableState.orders.added + tableState.records.added,
+    sources: sourceSummaries.map(({ name, kind, table, rows, stored, columns }) => ({ name, kind, table, rows, stored, columns })),
+    warnings: [...new Set(warnings)],
     skippedRows
   };
 }
 
 /**
- * STEP 2: Universal Reorder & Quantity Prediction Engine
- * Reads clean orders from org_<slug>_orders, groups by customer, and runs Claude in batches of 15
- * to predict next order date, predicted quantity, cadence, trend, and reasoning.
+ * STEP 2: Reorder prediction.
+ * Reads every order for the organisation and runs the backtested forecasting engine per customer.
  */
-export async function runCrrPredict({ orgId, orgSlug, orgName, industry, predictionWindowDays, customerId }) {
-  const anthropicKey = process.env.ANTHROPIC_API_KEY;
-  if (!anthropicKey) {
-    return {
-      success: false,
-      error: 'ANTHROPIC_API_KEY is not set in .env. Add ANTHROPIC_API_KEY=sk-ant-... to your .env file and restart npm run dev.'
-    };
-  }
-
+export async function runCrrPredict({ orgId, orgSlug, predictionWindowDays, customerId }) {
   const resolvedOrgId = await resolveOrgId(orgId, orgSlug);
   if (!resolvedOrgId) {
-    return {
-      success: false,
-      error: `Organization "${orgSlug}" not found in crr_organizations.`
-    };
+    return { success: false, error: `Organization "${orgSlug}" not found in crr_organizations.` };
   }
 
   const ordersTable = `org_${orgSlug}_orders`;
   const predictionsTable = `org_${orgSlug}_predictions`;
+  const settings = await loadOrgSettings(resolvedOrgId);
+  const windowDays = settings.windowDays || predictionWindowDays || 7;
 
-  let custQuery = supabase.from('crr_customers').select('*').eq('organisation_id', resolvedOrgId).range(0, 4999);
-  if (customerId) custQuery = custQuery.eq('id', customerId);
-  const { data: customers } = await custQuery;
+  const scoped = (query, column) => (customerId ? query.eq(column, customerId) : query);
 
-  let ordQuery = supabase
-    .from(ordersTable)
-    .select('*')
-    .eq('organisation_id', resolvedOrgId)
-    .order('order_date', { ascending: true })
-    .range(0, 4999);
-  if (customerId) ordQuery = ordQuery.eq('customer_id', customerId);
-  const { data: orders, error: ordErr } = await ordQuery;
+  const { data: customers } = await fetchAll(() =>
+    scoped(db().from('crr_customers').select('*').eq('organisation_id', resolvedOrgId), 'id').order('id')
+  );
+  const { data: orders, error: ordErr } = await fetchAll(() =>
+    scoped(
+      db()
+        .from(ordersTable)
+        .select('id, customer_id, order_date, product_name, quantity, quantity_unit, unit_price, total_amount')
+        .eq('organisation_id', resolvedOrgId),
+      'customer_id'
+    ).order('id')
+  );
 
   if (ordErr) {
-    return {
-      success: false,
-      error: `Could not read ${ordersTable}: ${ordErr.message}. Run Step 1 (Ingest Data to Supabase) first.`
-    };
+    return { success: false, error: `Could not read ${ordersTable}: ${ordErr.message}. Sync your data first.` };
+  }
+  if (orders.length === 0) {
+    return { success: false, error: `No orders found in ${ordersTable}. Upload a file or sheet and sync it first.` };
   }
 
-  if (!orders || orders.length === 0) {
-    return {
-      success: false,
-      error: `0 orders found in ${ordersTable}. Upload your file/sheet and click "1. Ingest Data to Supabase" first.`
-    };
-  }
+  const { data: existing } = await fetchAll(() =>
+    scoped(db().from(predictionsTable).select('*').eq('organisation_id', resolvedOrgId), 'customer_id').order('customer_id')
+  );
+  const existingByCust = new Map((existing || []).map((p) => [p.customer_id, p]));
 
-  // Group orders by customer_id & summarize history
-  const custById = new Map((customers || []).map((c) => [c.id, c]));
+  const { error: colErr } = await db().rpc('ensure_org_columns', {
+    p_table_name: predictionsTable,
+    p_columns: [
+      { name: 'active_months_count', type: 'INT' },
+      { name: 'total_period_volume', type: 'NUMERIC' },
+      { name: 'monthly_consistency_pct', type: 'INT' },
+      { name: 'churn_risk', type: 'TEXT' }
+    ]
+  });
+
+  const custById = new Map(customers.map((c) => [c.id, c]));
   const grouped = new Map();
   for (const o of orders) {
     if (!o.customer_id) continue;
     if (!grouped.has(o.customer_id)) grouped.set(o.customer_id, []);
-    grouped.get(o.customer_id).push({
-      order_date: o.order_date,
-      product_name: o.product_name,
-      quantity: Number(o.quantity) || 0,
-      quantity_unit: o.quantity_unit || 'units',
-      unit_price: Number(o.unit_price) || 0,
-      total_amount: Number(o.total_amount) || 0
-    });
+    grouped.get(o.customer_id).push(o);
   }
 
-  const customerSummaries = Array.from(grouped.entries()).map(([cid, hist]) => {
+  const today = new Date().toISOString().slice(0, 10);
+  const rows = [];
+  let skippedNoHistory = 0;
+
+  for (const [cid, history] of grouped) {
+    const p = predictCustomer(history, { today, windowDays });
+    if (!p) {
+      skippedNoHistory++;
+      continue;
+    }
     const cust = custById.get(cid);
-    const recent = hist.slice(-12);
-    const totalVolume = Number(hist.reduce((s, o) => s + (Number(o.quantity) || 0), 0).toFixed(2));
-    return {
-      customer_id: cid,
-      customer_name: cust?.party_name || 'Customer',
-      salesperson_name: cust?.salesperson_name || '',
-      total_orders: hist.length,
-      total_volume: totalVolume,
-      recent_orders: recent
-    };
-  });
-
-  // Sort by most active / highest volume first so top customers always get rich Claude reasoning
-  customerSummaries.sort((a, b) => b.total_orders - a.total_orders || b.total_volume - a.total_volume);
-
-  // Dynamically extend org_<slug>_predictions with extra analytical columns for monthly/pattern tracking
-  let extraColumnsReady = false;
-  try {
-    const { error: colErr } = await supabase.rpc('ensure_org_columns', {
-      p_table_name: predictionsTable,
-      p_columns: [
-        { name: 'active_months_count', type: 'INT' },
-        { name: 'total_period_volume', type: 'NUMERIC' },
-        { name: 'monthly_consistency_pct', type: 'INT' },
-        { name: 'churn_risk', type: 'TEXT' }
-      ]
-    });
-    if (!colErr) extraColumnsReady = true;
-  } catch {
-    // RPC optional; custom_fields JSONB always stores these too
-  }
-
-  const today = new Date().toISOString().split('T')[0];
-  const systemPrompt = `You are a universal B2B/B2C Reorder & Quantity Prediction AI for Operations Pod SaaS.
-You work across ANY industry (including monthly aggregated trend data and transactional order logs).
-Analyze each customer's chronological order history to identify:
-1. Purchase interval cadence (e.g., if they order monthly, compute average_order_interval_days = 30). CRITICAL: predicted_next_order_date MUST ALWAYS be strictly in the FUTURE (> Today's date). If last_order_date + average_order_interval_days is on or before Today's date, advance forward by multiples of average_order_interval_days until predicted_next_order_date > Today's date.
-2. Order quantity pattern (use weighted recent orders + median consistency so steady customers get accurate quantities and growing/declining customers reflect their trajectory). Preserve the exact quantity_unit from the customer's orders (e.g., MT, kg, g, L, pcs).
-3. Churn/dormant risk if they stopped ordering in recent months.
-4. Confidence score (0-100) and clear reasoning.
-Return ONLY valid JSON with no markdown fences or prose.`;
-
-  let predictionsUpserted = 0;
-  let lastUpsertError = null;
-
-  // Send top 60 customers (in batches of 20) to Claude for deep AI reasoning;
-  // all customers (including 61+) get full deterministic cadence + quantity + trend predictions.
-  const claudeResultsById = new Map();
-  const claudeResultsByName = new Map();
-  const claudeLimit = Math.min(customerSummaries.length, 60);
-
-  for (let i = 0; i < claudeLimit; i += 20) {
-    const batch = customerSummaries.slice(i, i + 20);
-    const userPrompt = `Today's date: ${today}
-Organization: ${orgName || orgSlug}
-Industry: ${industry || 'General Business'}
-Outreach Alert Window: ${predictionWindowDays || 7} days
-
-Customer Order Summaries (${batch.length} customers):
-${JSON.stringify(batch, null, 2)}
-
-Return a single JSON object with a prediction for EVERY customer in the batch:
-{
-  "predictions": [
-    {
-      "customer_id": "exact uuid from input",
-      "customer_name": "string",
-      "primary_product": "most likely product/SKU they will reorder next",
-      "last_order_date": "YYYY-MM-DD",
-      "last_order_quantity": 0,
-      "average_order_quantity": 0,
-      "average_order_interval_days": 30,
-      "predicted_next_order_date": "YYYY-MM-DD (MUST be strictly > ${today})",
-      "predicted_order_quantity": 0,
-      "quantity_unit": "string",
-      "cadence": "e.g. Monthly (~30 days)",
-      "trend": "growing | stable | declining",
-      "confidence_score": 85,
-      "alert_type": "reorder_due | upcoming | overdue | dormant_winback",
-      "tier": "tier_1 | tier_2 | tier_3",
-      "churn_risk": "low | medium | high",
-      "reasoning": "1-2 concise sentences explaining the pattern, active months, and quantity prediction",
-      "action_message": "Recommended outreach action",
-      "pipeline_stage": "prediction_due",
-      "assigned_salesperson": "string",
-      "suggested_unit_price": 0
-    }
-  ]
-}`;
-
-    try {
-      const result = await callClaudeJson({
-        anthropicKey,
-        systemPrompt,
-        contentBlocks: [{ type: 'text', text: userPrompt }]
-      });
-      for (const p of result.predictions || []) {
-        if (p.customer_id) claudeResultsById.set(String(p.customer_id), p);
-        if (p.customer_name) claudeResultsByName.set(String(p.customer_name).toLowerCase().trim(), p);
-      }
-    } catch (claudeErr) {
-      lastUpsertError = claudeErr?.message || 'Claude call failed';
-    }
-  }
-
-  // Build predictions for ALL customers and batch upsert in chunks of 100
-  const allRowsToUpsert = customerSummaries.map((custSummary) => {
-    const pred =
-      claudeResultsById.get(String(custSummary.customer_id)) ||
-      claudeResultsByName.get(String(custSummary.customer_name).toLowerCase().trim()) ||
-      {};
-
-    const hist = custSummary.recent_orders || [];
-    const lastOrd = hist[hist.length - 1] || {};
-    const avgQty =
-      hist.length > 0
-        ? Number((hist.reduce((s, o) => s + (Number(o.quantity) || 0), 0) / hist.length).toFixed(2))
-        : 0;
-
-    // Weighted recent quantity + median consistency for better accuracy
-    const nonZeroQtys = hist.map((o) => Number(o.quantity) || 0).filter((q) => q > 0);
-    const sortedQtys = [...nonZeroQtys].sort((a, b) => a - b);
-    const medianQty =
-      sortedQtys.length > 0
-        ? sortedQtys.length % 2 === 1
-          ? sortedQtys[Math.floor(sortedQtys.length / 2)]
-          : Number(((sortedQtys[sortedQtys.length / 2 - 1] + sortedQtys[sortedQtys.length / 2]) / 2).toFixed(2))
-        : avgQty;
-
-    let weightedQty = avgQty;
-    if (nonZeroQtys.length >= 3) {
-      const last = nonZeroQtys[nonZeroQtys.length - 1];
-      const prev = nonZeroQtys[nonZeroQtys.length - 2];
-      const prev2 = nonZeroQtys[nonZeroQtys.length - 3];
-      weightedQty = Number((last * 0.45 + prev * 0.3 + prev2 * 0.15 + medianQty * 0.1).toFixed(2));
-    } else if (nonZeroQtys.length === 2) {
-      const last = nonZeroQtys[1];
-      const prev = nonZeroQtys[0];
-      weightedQty = Number((last * 0.6 + prev * 0.4).toFixed(2));
-    } else if (nonZeroQtys.length === 1) {
-      weightedQty = Number(nonZeroQtys[0].toFixed(2));
-    }
-
-    // Trend detection
-    let calcTrend = 'stable';
-    if (hist.length >= 2) {
-      const firstHalf = hist.slice(0, Math.floor(hist.length / 2));
-      const secondHalf = hist.slice(Math.floor(hist.length / 2));
-      const avg1 = firstHalf.reduce((s, o) => s + (Number(o.quantity) || 0), 0) / firstHalf.length;
-      const avg2 = secondHalf.reduce((s, o) => s + (Number(o.quantity) || 0), 0) / secondHalf.length;
-      if (avg2 > avg1 * 1.15) calcTrend = 'growing';
-      else if (avg2 < avg1 * 0.85) calcTrend = 'declining';
-    }
-
-    // Deterministic interval calculation from dated orders
-    const dated = hist.filter((o) => o.order_date).map((o) => new Date(o.order_date).getTime()).sort((a, b) => a - b);
-    let calcInterval = 30;
-    if (dated.length >= 2) {
-      const diffs = [];
-      for (let d = 1; d < dated.length; d++) {
-        const days = Math.round((dated[d] - dated[d - 1]) / 86400000);
-        if (days > 0) diffs.push(days);
-      }
-      if (diffs.length > 0) {
-        calcInterval = Math.max(1, Math.round(diffs.reduce((a, b) => a + b, 0) / diffs.length));
-      }
-    }
-
-    const intervalDays = Math.max(1, Math.round(parseNumeric(pred.average_order_interval_days) || calcInterval));
-    const lastDateIso = normalizeDateToIso(pred.last_order_date) || normalizeDateToIso(lastOrd.order_date);
-    const todayStartMs = new Date(`${today}T00:00:00Z`).getTime();
-    let nextDateIso = normalizeDateToIso(pred.predicted_next_order_date);
-    let nextMs = nextDateIso ? new Date(`${nextDateIso}T00:00:00Z`).getTime() : NaN;
-    if (!Number.isFinite(nextMs) && lastDateIso) {
-      nextMs = new Date(`${lastDateIso}T00:00:00Z`).getTime() + intervalDays * 86400000;
-    }
-    if (!Number.isFinite(nextMs)) {
-      nextMs = todayStartMs + intervalDays * 86400000;
-    }
-    // Guarantee predicted_next_order_date is ALWAYS strictly in the future (> today)
-    while (nextMs <= todayStartMs) {
-      nextMs += intervalDays * 86400000;
-    }
-    nextDateIso = new Date(nextMs).toISOString().split('T')[0];
-
-    const histUnit =
-      [...hist].reverse().find(
-        (o) => o.quantity_unit && String(o.quantity_unit).trim() && String(o.quantity_unit).toLowerCase() !== 'units'
-      )?.quantity_unit ||
-      lastOrd.quantity_unit ||
-      'units';
-    const resolvedUnit =
-      pred.quantity_unit && String(pred.quantity_unit).trim() && String(pred.quantity_unit).toLowerCase() !== 'units'
-        ? pred.quantity_unit
-        : histUnit;
-
-    const activeMonths = new Set(hist.filter((o) => o.order_date).map((o) => String(o.order_date).slice(0, 7))).size;
-    const consistencyPct = Math.min(100, Math.round((activeMonths / Math.max(activeMonths, 5)) * 100));
-    const churnRisk = pred.churn_risk || (activeMonths <= 1 ? 'high' : calcTrend === 'declining' ? 'medium' : 'low');
+    const prev = existingByCust.get(cid);
+    // Keep the sales stage the team set, unless a newer order has arrived since (a new cycle starts)
+    const newOrderArrived = prev?.last_order_date && p.lastOrderDate > prev.last_order_date;
+    const stage = prev && !newOrderArrived ? prev.pipeline_stage || 'prediction_due' : 'prediction_due';
 
     const row = {
       organisation_id: resolvedOrgId,
-      customer_id: custSummary.customer_id,
+      customer_id: cid,
       prediction_date: today,
-      last_order_date: lastDateIso,
-      last_order_quantity: parseNumeric(pred.last_order_quantity) || Number(lastOrd.quantity) || 0,
-      average_order_quantity: parseNumeric(pred.average_order_quantity) || avgQty,
-      average_order_interval_days: intervalDays,
-      predicted_next_order_date: nextDateIso,
-      predicted_order_quantity: parseNumeric(pred.predicted_order_quantity) || weightedQty,
-      quantity_unit: resolvedUnit,
-      cadence: pred.cadence || `Every ~${intervalDays} days (${activeMonths} active months)`,
-      trend: pred.trend || calcTrend,
-      confidence_score: parseNumeric(pred.confidence_score) || Math.min(95, 55 + activeMonths * 8),
-      alert_type: pred.alert_type || (churnRisk === 'high' ? 'dormant_winback' : 'upcoming'),
-      tier: pred.tier || (custSummary.total_volume > 100 ? 'tier_1' : 'tier_2'),
-      reasoning:
-        pred.reasoning ||
-        `Ordered in ${activeMonths} month(s) totaling ${custSummary.total_volume} ${resolvedUnit} (avg ${avgQty} ${resolvedUnit}/order every ~${intervalDays} days).`,
-      action_message: pred.action_message || (churnRisk === 'high' ? 'Win-back outreach' : 'Send reorder check-in'),
-      pipeline_stage: pred.pipeline_stage || 'prediction_due',
-      assigned_salesperson: pred.assigned_salesperson || custSummary.salesperson_name || '',
-      salesperson_rate: parseNumeric(pred.suggested_unit_price) || Number(lastOrd.unit_price) || 0,
-      product_data: { product_name: pred.primary_product || lastOrd.product_name || '' },
+      last_order_date: p.lastOrderDate,
+      last_order_quantity: p.lastOrderQuantity,
+      average_order_quantity: p.averageOrderQuantity,
+      average_order_interval_days: p.intervalDays,
+      predicted_next_order_date: p.nextDate,
+      predicted_order_quantity: p.quantity,
+      quantity_unit: p.quantityUnit,
+      cadence: p.cadence,
+      trend: p.trend,
+      confidence_score: p.confidence,
+      alert_type: p.alertType,
+      tier: p.totalOrders >= 6 && p.confidence >= 60 ? 'tier_1' : p.totalOrders >= 3 ? 'tier_2' : 'tier_3',
+      reasoning: p.reasoning,
+      action_message: p.actionMessage,
+      pipeline_stage: stage,
+      assigned_salesperson: prev?.assigned_salesperson || cust?.salesperson_name || '',
+      salesperson_rate: stage !== 'prediction_due' && prev?.salesperson_rate ? prev.salesperson_rate : p.unitPrice,
+      rate_currency: settings.currency,
+      product_data: { product_name: p.primaryProduct },
       custom_fields: {
-        active_months_count: activeMonths,
-        total_period_volume: custSummary.total_volume,
-        monthly_consistency_pct: consistencyPct,
-        churn_risk: churnRisk
+        has_money: p.hasMoney,
+        predicted_value: p.predictedValue,
+        unit_price: p.unitPrice,
+        currency: p.hasMoney ? settings.currency : null,
+        orders_analyzed: p.totalOrders,
+        missed_cycles: p.missedCycles,
+        days_since_last_order: p.daysSinceLast,
+        timing_error_days: p.timingErrorDays,
+        quantity_error_pct: p.quantityErrorPct,
+        active_months_count: p.activeMonths,
+        total_period_volume: p.totalVolume,
+        monthly_consistency_pct: p.consistencyPct,
+        churn_risk: p.churnRisk,
+        low_confidence: p.totalOrders < 3
       },
       processed_at: new Date().toISOString()
     };
 
-    const daysUntilNext = Math.round((nextMs - todayStartMs) / 86400000);
-    if (daysUntilNext <= (predictionWindowDays || 7) && row.alert_type !== 'dormant_winback') {
-      row.alert_type = 'reorder_due';
+    if (!colErr) {
+      row.active_months_count = p.activeMonths;
+      row.total_period_volume = p.totalVolume;
+      row.monthly_consistency_pct = p.consistencyPct;
+      row.churn_risk = p.churnRisk;
     }
-
-    if (custSummary.total_orders < 3) {
-      row.confidence_score = Math.min(row.confidence_score, 40);
-      row.custom_fields.low_confidence = true;
-      row.reasoning = `${row.reasoning} Low confidence: fewer than 3 orders.`;
-    }
-
-    if (extraColumnsReady) {
-      row.active_months_count = activeMonths;
-      row.total_period_volume = custSummary.total_volume;
-      row.monthly_consistency_pct = consistencyPct;
-      row.churn_risk = churnRisk;
-    }
-
-    return row;
-  });
-
-  for (let i = 0; i < allRowsToUpsert.length; i += 100) {
-    const chunk = allRowsToUpsert.slice(i, i + 100);
-    const { error: predErr } = await supabase
-      .from(predictionsTable)
-      .upsert(chunk, { onConflict: 'customer_id' });
-    if (predErr) {
-      lastUpsertError = predErr.message;
-    } else {
-      predictionsUpserted += chunk.length;
-    }
+    rows.push(row);
   }
 
-  if (predictionsUpserted === 0 && lastUpsertError) {
+  if (rows.length === 0) {
+    return { success: false, error: 'No customer has a dated order, so nothing can be predicted. Check the order date column.' };
+  }
+
+  let predictionsUpserted = 0;
+  let lastError = null;
+  for (let i = 0; i < rows.length; i += 100) {
+    const chunk = rows.slice(i, i + 100);
+    let { error } = await db().from(predictionsTable).upsert(chunk, { onConflict: 'customer_id' });
+    for (let attempt = 0; error && isUnknownColumn(error) && attempt < 3; attempt++) {
+      await sleep(1500);
+      ({ error } = await db().from(predictionsTable).upsert(chunk, { onConflict: 'customer_id' }));
+    }
+    if (error) lastError = error.message;
+    else predictionsUpserted += chunk.length;
+  }
+
+  if (lastError) {
     return {
       success: false,
-      error: `Failed saving predictions to ${predictionsTable}: ${lastUpsertError}`
+      error: `Saved ${predictionsUpserted} of ${rows.length} predictions to ${predictionsTable}: ${lastError}`
     };
   }
 
@@ -1121,7 +894,8 @@ Return a single JSON object with a prediction for EVERY customer in the batch:
     orgId: resolvedOrgId,
     orgSlug,
     predictionsTable,
-    predictionsUpserted
+    predictionsUpserted,
+    skippedNoHistory
   };
 }
 
@@ -1132,8 +906,6 @@ export async function runCrrSyncAndPredict(params) {
   const predictRes = await runCrrPredict({
     orgId: ingestRes.orgId,
     orgSlug: params.orgSlug,
-    orgName: params.orgName,
-    industry: params.industry,
     predictionWindowDays: params.predictionWindowDays
   });
   if (!predictRes.success) return predictRes;

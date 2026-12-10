@@ -1,3 +1,13 @@
+import colors from 'tailwindcss/colors';
+
+// Each themed color reads a CSS variable and falls back to the stock Tailwind value,
+// so only screens that set the variables (the CRR app, see index.css) are re-colored.
+const rgb = (hex) => hex.match(/[0-9a-f]{2}/gi).map((h) => parseInt(h, 16)).join(' ');
+const themed = (name) =>
+  Object.fromEntries(
+    Object.entries(colors[name]).map(([shade, hex]) => [shade, `rgb(var(--c-${name}-${shade}, ${rgb(hex)}) / <alpha-value>)`])
+  );
+
 /** @type {import('tailwindcss').Config} */
 export default {
   content: [
@@ -8,6 +18,14 @@ export default {
   theme: {
     extend: {
       colors: {
+        white: 'rgb(var(--c-white, 255 255 255) / <alpha-value>)',
+        black: 'rgb(var(--c-black, 0 0 0) / <alpha-value>)',
+        slate: themed('slate'),
+        cyan: themed('cyan'),
+        emerald: themed('emerald'),
+        amber: themed('amber'),
+        rose: themed('rose'),
+        purple: themed('purple'),
         glass: {
           surface: 'rgba(255, 255, 255, 0.08)',
           'surface-hover': 'rgba(255, 255, 255, 0.14)',

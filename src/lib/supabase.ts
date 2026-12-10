@@ -1,4 +1,5 @@
-import { createClient, SupabaseClient } from '@supabase/supabase-js';
+// Browser-side data layer. All database access goes through the server (/api/crr/*),
+// so no Supabase key is ever shipped to the browser.
 import {
   SheetConfig,
   TenantOrganization,
@@ -10,40 +11,16 @@ import {
   Quotation
 } from '../types';
 
-const HARDCODED_SUPABASE_URL = 'https://tldeojytpamsdwbgnzjc.supabase.co';
-const HARDCODED_SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InRsZGVvanl0cGFtc2R3YmduempjIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc5NTgzNzg2MCwiZXhwIjoyMTExNDEzODYwfQ.jljOCH-AvYMfwUnruZVS5th8iPLwJBEVjTeoOtL-oJA';
-
-export const getStoredSupabaseConfig = () => {
-  return {
-    url: HARDCODED_SUPABASE_URL,
-    anonKey: HARDCODED_SUPABASE_KEY
-  };
-};
-
-let clientInstance: SupabaseClient | null = null;
-
-export const resetSupabaseClient = () => {
-  clientInstance = null;
-};
-
-export const saveSupabaseConfig = (_url: string, _anonKey: string) => {
-  resetSupabaseClient();
-};
-
-export const getSupabaseClient = (): SupabaseClient | null => {
-  const { url, anonKey } = getStoredSupabaseConfig();
-  if (!url || !anonKey) return null;
-
-  if (!clientInstance) {
-    try {
-      clientInstance = createClient(url, anonKey);
-    } catch (e) {
-      console.warn('Failed to initialize Supabase client:', e);
-      return null;
-    }
-  }
-  return clientInstance;
-};
+async function postApi<T = any>(path: string, body: unknown = {}): Promise<T> {
+  const res = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  const data = await res.json().catch(() => null);
+  if (!data?.success) throw new Error(data?.error || `Request to ${path} failed (${res.status})`);
+  return data;
+}
 
 export const sanitizeOrgSlug = (input: string): string => {
   const cleaned = input
@@ -63,55 +40,12 @@ export const getOrgTableNames = (orgSlug: string) => {
   };
 };
 
-const extractSpreadsheetId = (url: string): string => {
-  const match = url.match(/\/d\/([a-zA-Z0-9-_]+)/);
-  return match ? match[1] : '';
-};
-
 export interface ProvisionResult {
   success: boolean;
   mode: 'supabase_live' | 'local_fallback';
   message: string;
   tenant: TenantOrganization;
 }
-
-export const testSupabaseConnection = async (): Promise<{
-  connected: boolean;
-  rpcReady: boolean;
-  message: string;
-}> => {
-  const client = getSupabaseClient();
-  if (!client) {
-    return {
-      connected: false,
-      rpcReady: false,
-      message: 'Missing Supabase credentials.'
-    };
-  }
-
-  try {
-    const { error } = await client.from('crr_organizations').select('id').limit(1);
-    if (!error) {
-      return {
-        connected: true,
-        rpcReady: true,
-        message: 'Connected to Supabase (crr_organizations reachable).'
-      };
-    }
-
-    return {
-      connected: false,
-      rpcReady: false,
-      message: `Supabase error: ${error.message}`
-    };
-  } catch (err: any) {
-    return {
-      connected: false,
-      rpcReady: false,
-      message: err?.message || 'Network error connecting to Supabase.'
-    };
-  }
-};
 
 export const provisionOrgTablesInSupabase = async (params: {
   orgName: string;
@@ -141,131 +75,48 @@ export const provisionOrgTablesInSupabase = async (params: {
     createdAt: new Date().toISOString()
   };
 
-  const client = getSupabaseClient();
-  if (!client) {
-    return {
-      success: true,
-      mode: 'local_fallback',
-      message: 'Saved locally (Supabase client unavailable).',
-      tenant: baseTenant
-    };
-  }
-
   try {
-    const { data, error } = await client.rpc('provision_org_tables', {
-      p_org_name: params.orgName,
-      p_org_slug: slug,
-      p_industry: params.industry || '',
-      p_currency: params.currency || 'USD',
-      p_prediction_window_days: params.predictionWindowDays || 7,
-      p_sales_contact: params.salesEmail || params.salesRep || '',
-      p_n8n_webhook: params.n8nWebhookUrl || ''
-    } as any);
-
-    if (error) {
-      return {
-        success: false,
-        mode: 'local_fallback',
-        message: `Supabase RPC provision_org_tables not installed yet (${error.message}). Run src/lib/supabaseSchema.ts in your Supabase SQL Editor once.`,
-        tenant: baseTenant
-      };
-    }
-
-    const rpcResult = data as any;
-    const orgId = rpcResult?.org_id || baseTenant.id;
-    const provisionedTenant: TenantOrganization = {
-      ...baseTenant,
-      id: orgId,
-      orgSlug: rpcResult?.org_slug || slug,
-      provisionedInSupabase: true
-    };
-
-    // Save Google Sheets configs into existing shared crr_sheets_config table
-    if (params.sheets && params.sheets.length > 0 && rpcResult?.org_id) {
-      const sheetRows = params.sheets.map(s => ({
-        organisation_id: orgId,
-        source_name: s.name,
-        source_type: s.type,
-        sheet_purpose: s.type === 'previous_orders' ? 'orders' : s.type === 'customer_contacts' ? 'contacts' : 'custom',
-        spreadsheet_id: extractSpreadsheetId(s.url || ''),
-        sheet_url: s.url || 'pending',
-        tab_name: s.tabName || 'Sheet1',
-        description: `${s.description || ''}\n\nColumns:\n${s.columnDetails || ''}`.trim(),
-        detected_columns: s.columnDetails
-          ? s.columnDetails.split(/[\n,]+/).map(c => c.trim()).filter(Boolean)
-          : [],
-        column_mappings: {},
-        mapping_status: 'pending',
-        is_active: true,
-        sync_status: s.status || 'connected'
-      }));
-
-      await client.from('crr_sheets_config').insert(sheetRows as any);
-    }
-
-    if (params.touchpoints && params.touchpoints.length > 0 && rpcResult?.org_id) {
-      try {
-        const { data: orgRow } = await client
-          .from('crr_organizations')
-          .select('settings')
-          .eq('id', rpcResult.org_id)
-          .maybeSingle();
-        const nextSettings = { ...(orgRow?.settings || {}), touchpoints: params.touchpoints };
-        await client
-          .from('crr_organizations')
-          .update({ settings: nextSettings })
-          .eq('id', rpcResult.org_id);
-      } catch {
-        // Non-blocking: touchpoints persistence is best-effort
-      }
-    }
-
+    const res = await postApi('/api/crr/provision', { ...params, orgSlug: slug });
+    const warnings: string[] = res.warnings || [];
     return {
       success: true,
       mode: 'supabase_live',
-      message: `Created ${tables.orders}, ${tables.predictions}, and ${tables.outreach} in Supabase for ${params.orgName}!`,
-      tenant: provisionedTenant
+      message: [`Created ${tables.orders}, ${tables.predictions}, and ${tables.outreach} in Supabase for ${params.orgName}!`, ...warnings].join(' '),
+      tenant: {
+        ...baseTenant,
+        id: res.orgId || baseTenant.id,
+        orgSlug: res.orgSlug || slug,
+        provisionedInSupabase: true
+      }
     };
   } catch (err: any) {
     return {
       success: false,
       mode: 'local_fallback',
-      message: err?.message || 'Failed to call Supabase RPC.',
+      message: err?.message || 'Failed to create the organization.',
       tenant: baseTenant
     };
   }
 };
 
-export const fetchTenantRegistryFromSupabase = async (): Promise<TenantOrganization[] | null> => {
-  const client = getSupabaseClient();
-  if (!client) return null;
-
-  try {
-    const { data, error } = await client
-      .from('crr_organizations')
-      .select('*')
-      .order('created_at', { ascending: false });
-
-    if (error || !data) return null;
-
-    return data.map((row: any) => {
-      const slug = row.settings?.org_slug || sanitizeOrgSlug(row.organization_name || 'org');
-      return {
-        id: row.id,
-        orgName: row.organization_name,
-        orgSlug: slug,
-        industry: row.industry_vertical || '',
-        currency: row.currency || 'USD',
-        salesRep: row.salesperson_notification_contact || '',
-        salesEmail: row.salesperson_notification_contact || '',
-        tables: getOrgTableNames(slug),
-        provisionedInSupabase: Boolean(row.settings?.tables),
-        createdAt: row.created_at
-      };
-    });
-  } catch {
-    return null;
-  }
+/** Throws with a readable message when the server cannot reach the database. */
+export const fetchTenantRegistryFromSupabase = async (): Promise<TenantOrganization[]> => {
+  const { organizations } = await postApi('/api/crr/tenants');
+  return organizations.map((row: any) => {
+    const slug = row.settings?.org_slug || sanitizeOrgSlug(row.organization_name || 'org');
+    return {
+      id: row.id,
+      orgName: row.organization_name,
+      orgSlug: slug,
+      industry: row.industry_vertical || '',
+      currency: row.currency || 'USD',
+      salesRep: row.salesperson_notification_contact || '',
+      salesEmail: row.salesperson_notification_contact || '',
+      tables: getOrgTableNames(slug),
+      provisionedInSupabase: Boolean(row.settings?.tables),
+      createdAt: row.created_at
+    };
+  });
 };
 
 export const triggerDirectCrrIngest = async (params: {
@@ -280,6 +131,8 @@ export const triggerDirectCrrIngest = async (params: {
   error?: string;
   customersCount?: number;
   ordersUpserted?: number;
+  recordsUpserted?: number;
+  columnsAdded?: number;
   warnings?: string[];
   needsConfirmation?: boolean;
   mappingWarning?: { source: string; mapping: Record<string, any>; missing: string[] };
@@ -579,40 +432,19 @@ export const fetchOrgLiveDashboardData = async (
   ordersPreview: OrderPreviewRow[];
   sheets: SheetConfig[];
 } | null> => {
-  const client = getSupabaseClient();
-  if (!client || !orgId || !String(orgId).match(/^[0-9a-f-]{36}$/i)) return null;
+  if (!orgId || !String(orgId).match(/^[0-9a-f-]{36}$/i)) return null;
 
   try {
-    const tables = getOrgTableNames(orgSlug);
-    const [
-      { data: custRows },
-      { data: contactRows },
-      { data: predRows },
-      { count: ordersCount },
-      { data: sheetRows },
-      { data: orderRows }
-    ] = await Promise.all([
-      client.from('crr_customers').select('*').eq('organisation_id', orgId),
-      client.from('crr_contacts').select('*').eq('organisation_id', orgId),
-      client.from(tables.predictions).select('*').eq('organisation_id', orgId),
-      client.from(tables.orders).select('id', { count: 'exact', head: true }).eq('organisation_id', orgId),
-      client.from('crr_sheets_config').select('*').eq('organisation_id', orgId).order('created_at', { ascending: false }),
-      client.from(tables.orders).select('id, customer_id, total_amount, order_date, product_name, quantity, quantity_unit').eq('organisation_id', orgId).order('order_date', { ascending: false }).range(0, 999)
-    ]);
+    const {
+      customers: custRows,
+      contacts: contactRows,
+      predictions: predRows,
+      orders: allOrderRows,
+      sheets: sheetRows,
+      ordersCount
+    } = await postApi('/api/crr/dashboard', { orgId, orgSlug: sanitizeOrgSlug(orgSlug) });
 
-    // Fetch remaining historical orders in chunks of 1000 so all historical months/years load cleanly
-    const allOrderRows: any[] = [...(orderRows || [])];
-    const targetOrdersTotal = Math.min(ordersCount || allOrderRows.length, 25000);
-    for (let offset = 1000; offset < targetOrdersTotal && allOrderRows.length >= offset; offset += 1000) {
-      const { data: extraOrders } = await client
-        .from(tables.orders)
-        .select('id, customer_id, total_amount, order_date, product_name, quantity, quantity_unit')
-        .eq('organisation_id', orgId)
-        .order('order_date', { ascending: false })
-        .range(offset, offset + 999);
-      if (!extraOrders || extraOrders.length === 0) break;
-      allOrderRows.push(...extraOrders);
-    }
+    const orderValue = (o: any) => Number(o.total_amount || 0) || Number(o.quantity || 0) * Number(o.unit_price || 0);
 
     const custNameById = new Map<string, string>();
     for (const c of custRows || []) {
@@ -626,12 +458,12 @@ export const fetchOrgLiveDashboardData = async (
       productName: o.product_name || 'Order Item',
       quantity: Number(o.quantity || 0),
       quantityUnit: o.quantity_unit || 'units',
-      totalAmount: Number(o.total_amount || 0)
+      totalAmount: orderValue(o)
     }));
 
     const orderStatsByCust = new Map<
       string,
-      { count: number; totalValue: number; totalQty: number; unit: string; lastDate: string; products: Set<string> }
+      { count: number; totalValue: number; totalQty: number; unit: string; lastDate: string; lastValue: number; hasMoney: boolean; products: Set<string> }
     >();
     for (const o of allOrderRows) {
       if (!o.customer_id) continue;
@@ -641,16 +473,25 @@ export const fetchOrgLiveDashboardData = async (
         totalQty: 0,
         unit: '',
         lastDate: '',
+        lastValue: 0,
+        hasMoney: false,
         products: new Set<string>()
       };
       cur.count += 1;
-      cur.totalValue += Number(o.total_amount || 0);
+      const value = orderValue(o);
+      cur.totalValue += value;
+      if (value > 0 || Number(o.unit_price || 0) > 0) cur.hasMoney = true;
       cur.totalQty += Number(o.quantity || 0);
       const u = String(o.quantity_unit || '').trim();
       if (u && (!cur.unit || cur.unit.toLowerCase() === 'units')) {
         cur.unit = u;
       }
-      if (o.order_date && o.order_date > cur.lastDate) cur.lastDate = o.order_date;
+      if (o.order_date && o.order_date > cur.lastDate) {
+        cur.lastDate = o.order_date;
+        cur.lastValue = value;
+      } else if (o.order_date && o.order_date === cur.lastDate) {
+        cur.lastValue += value;
+      }
       if (o.product_name) cur.products.add(o.product_name);
       orderStatsByCust.set(o.customer_id, cur);
     }
@@ -688,17 +529,31 @@ export const fetchOrgLiveDashboardData = async (
           : [pred?.product_data?.product_name || 'Pending prediction'],
         lastOrderDate: pred?.last_order_date || stats?.lastDate || '',
         nextPredictedDate: pred?.predicted_next_order_date || 'Run prediction',
-        healthScore: pred?.trend === 'declining' ? 'at_risk' : 'healthy',
+        healthScore:
+          pred?.alert_type === 'dormant_winback'
+            ? 'dormant'
+            : pred?.trend === 'declining' || pred?.alert_type === 'overdue'
+            ? 'at_risk'
+            : 'healthy',
         salesRep: c.salesperson_name || pred?.assigned_salesperson || 'Unassigned'
       };
     });
 
-    const todayMs = Date.now();
+    const todayMs = Date.parse(new Date().toISOString().slice(0, 10));
+    const custById = new Map<string, any>((custRows || []).map((c: any) => [c.id, c]));
     const predictions: ReorderCycleItem[] = (predRows || []).map((p: any) => {
-      const cust = (custRows || []).find((c: any) => c.id === p.customer_id);
+      const cust = custById.get(p.customer_id);
       const contact = contactByCust.get(p.customer_id);
-      const nextMs = p.predicted_next_order_date ? new Date(p.predicted_next_order_date).getTime() : todayMs;
+      const nextMs = p.predicted_next_order_date ? Date.parse(p.predicted_next_order_date) : todayMs;
       const daysUntil = Math.round((nextMs - todayMs) / 86400000);
+      // Money is shown only if the customer's own orders contain it, never from stored guesses
+      const stats = orderStatsByCust.get(p.customer_id);
+      const hasMoney = Boolean(stats?.hasMoney);
+      const rate = hasMoney ? Number(p.salesperson_rate || 0) : 0;
+      const storedValue = Number(p.custom_fields?.predicted_value || 0);
+      const predictedValue = hasMoney
+        ? storedValue || rate * Number(p.predicted_order_quantity || 0) || undefined
+        : undefined;
 
       return {
         id: p.id,
@@ -711,7 +566,11 @@ export const fetchOrgLiveDashboardData = async (
         productPreference: p.product_data?.product_name || p.cadence || 'Reorder Item',
         lastOrderDate: p.last_order_date || '',
         lastOrderQuantity: `${p.last_order_quantity || 0} ${p.quantity_unit || 'units'}`,
-        lastOrderValue: Number(p.last_order_quantity || 0) * Number(p.salesperson_rate || 0),
+        lastOrderValue: hasMoney ? stats?.lastValue || 0 : 0,
+        hasMoney,
+        predictedValue,
+        daysSinceLastOrder: p.custom_fields?.days_since_last_order,
+        lowConfidence: Boolean(p.custom_fields?.low_confidence),
         predictedReorderDate: p.predicted_next_order_date || '',
         predictedOrderQuantity: Number(p.predicted_order_quantity || 0) || undefined,
         quantityUnit: p.quantity_unit || 'units',
@@ -724,13 +583,13 @@ export const fetchOrgLiveDashboardData = async (
         aiReasoning: p.reasoning || '',
         actionMessage: p.action_message || '',
         daysUntilReorder: daysUntil,
-        reorderProbability: Number(p.confidence_score || 85),
+        reorderProbability: Number(p.confidence_score || 0),
         stage: (p.pipeline_stage as any) || 'prediction_due',
         currentTouchpoint: p.reasoning || '',
         nextScheduledTouchpoint: p.action_message || '',
         interestCapturedNote: p.interest_notes || p.reasoning || '',
-        suggestedUnitRate: Number(p.salesperson_rate || 0) || undefined,
-        currency: p.currency || undefined
+        suggestedUnitRate: rate || undefined,
+        currency: p.rate_currency || undefined
       };
     });
 
