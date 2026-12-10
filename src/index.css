@@ -319,3 +319,23 @@ html[data-crr-theme='light'] .bg-black\/30,
 html[data-crr-theme='light'] .bg-black\/40 {
   background-color: var(--raised);
 }
+
+/* Theme switch (see src/lib/theme.ts) */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 0.35s;
+  animation-timing-function: ease-in-out;
+}
+
+html.theme-switching *,
+html.theme-switching *::before,
+html.theme-switching *::after {
+  transition: none !important;
+}
+
+html.theme-fading *,
+html.theme-fading *::before,
+html.theme-fading *::after {
+  transition: background-color 0.35s ease, border-color 0.35s ease, color 0.35s ease,
+    fill 0.35s ease, stroke 0.35s ease, box-shadow 0.35s ease !important;
+}

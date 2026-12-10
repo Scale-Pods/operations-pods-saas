@@ -1,6 +1,7 @@
 import React from 'react';
 import { X, Layers, TrendingUp, Users, Database, FileText, Building2, Wand2, Workflow, ExternalLink } from 'lucide-react';
 import { PlanTier } from '../types';
+import { ProductSwitcher } from './ProductSwitcher';
 
 const RECEIVABLES_RECOVERY_URL = 'https://scale-pods-receivables-recovery-saa.vercel.app/';
 
@@ -93,6 +94,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <X className="w-4 h-4" />
           </button>
         </div>
+
+        <ProductSwitcher />
 
         <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
           {groups.map((group) => (
