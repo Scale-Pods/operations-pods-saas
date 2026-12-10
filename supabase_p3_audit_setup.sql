@@ -10,9 +10,8 @@
 --   2. Per-organization isolated tables (org_<slug>_audit_*) provisioned via
 --      provision_org_audit_tables(p_org_slug, p_org_id) + dynamic column
 --      expansion via ensure_org_audit_columns(p_table_name, p_columns).
---   3. Dev/testing mode: no RLS, policies, or immutability triggers enabled yet
---      so you can freely edit, delete, or reset test records. Lock down before
---      production in a separate security script.
+--   3. Security lockdown: RLS enabled, access restricted to service_role
+--      (no mutation triggers yet so you can freely reset test data in SQL Editor).
 -- ============================================================================
 
 -- 1. Legal Entities & Stock Books per Organization (tags set once, never merged)
@@ -283,6 +282,7 @@ DECLARE
     t_approvals TEXT;
     t_gst TEXT;
     v_audit_tables JSONB;
+    v_tbl TEXT;
 BEGIN
     v_slug := lower(regexp_replace(trim(p_org_slug), '[^a-zA-Z0-9_]+', '_', 'g'));
     v_slug := regexp_replace(v_slug, '^_+|_+$', '', 'g');
@@ -514,6 +514,14 @@ BEGIN
     EXECUTE format('CREATE INDEX IF NOT EXISTS %I ON %I (resolution_status, severity, created_at DESC)', v_slug || '_audit_exc_status_idx', t_exceptions);
     EXECUTE format('CREATE INDEX IF NOT EXISTS %I ON %I (audit_run_id, created_at ASC)', v_slug || '_audit_appr_run_idx', t_approvals);
 
+    -- Enable RLS & restrict per-org P3 tables to service_role (removes Supabase Unrestricted banner)
+    FOREACH v_tbl IN ARRAY ARRAY[t_runs, t_docs, t_checks, t_exceptions, t_approvals, t_gst]
+    LOOP
+        EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', v_tbl);
+        EXECUTE format('REVOKE ALL ON TABLE %I FROM PUBLIC, anon, authenticated', v_tbl);
+        EXECUTE format('GRANT ALL ON TABLE %I TO service_role', v_tbl);
+    END LOOP;
+
     NOTIFY pgrst, 'reload schema';
 
     RETURN jsonb_build_object(
@@ -681,5 +689,30 @@ BEGIN
     );
 END;
 $$;
+
+-- 10. Security Lockdown on all shared audit_* and existing org_*_audit_* tables & RPCs
+DO $$
+DECLARE
+    t RECORD;
+BEGIN
+    FOR t IN
+        SELECT tablename FROM pg_tables
+        WHERE schemaname = 'public'
+          AND (tablename LIKE 'audit\_%' OR tablename ~ '^org_[a-z0-9_]+_audit_(runs|documents|checks|exceptions|approvals|gst)$')
+    LOOP
+        EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t.tablename);
+        EXECUTE format('REVOKE ALL ON TABLE public.%I FROM PUBLIC, anon, authenticated', t.tablename);
+        EXECUTE format('GRANT ALL ON TABLE public.%I TO service_role', t.tablename);
+    END LOOP;
+END $$;
+
+REVOKE EXECUTE ON FUNCTION public.provision_org_audit_tables(TEXT, UUID, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.provision_org_audit_tables(TEXT, UUID, TEXT, TEXT) TO service_role;
+
+REVOKE EXECUTE ON FUNCTION public.ensure_org_audit_columns(TEXT, JSONB) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.ensure_org_audit_columns(TEXT, JSONB) TO service_role;
+
+REVOKE EXECUTE ON FUNCTION public.consume_audit_page_credits(UUID, INT, TEXT, TEXT, UUID, UUID) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.consume_audit_page_credits(UUID, INT, TEXT, TEXT, UUID, UUID) TO service_role;
 
 NOTIFY pgrst, 'reload schema';
