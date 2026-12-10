@@ -3,7 +3,11 @@
  *
  * For each customer it tries several forecasting methods against that customer's own history
  * (walk-forward backtest: predict order N using only orders before N) and uses whichever was
- * most accurate. The same backtest error drives the confidence score.
+ * most accurate.
+ *
+ * "Confidence" is the chance the customer orders in the next period, learned across all customers
+ * (see reorderModel.mjs). When there is too little data to learn from, it falls back to how well
+ * the methods did on this customer's own history.
  */
 
 const DAY = 86400000;
@@ -59,6 +63,18 @@ export function forecastSeries(series) {
     }
   }
   return { method: best.method, value: best.fn(series), error: best.error, tests: best.tests };
+}
+
+/**
+ * Order size. Backtests on real data showed that with a short history the plain average beats
+ * picking a "best" method from a handful of points; with a longer one the backtest decides.
+ */
+export function forecastQuantity(series) {
+  const forecast = forecastSeries(series);
+  if (!forecast || series.length >= 8) return forecast;
+  const errors = [];
+  for (let i = 2; i < series.length; i++) errors.push(Math.abs(mean(series.slice(0, i)) - series[i]));
+  return { method: 'average of past orders', value: mean(series), error: errors.length ? mean(errors) : null, tests: errors.length };
 }
 
 /** Relative error 0..1: from the backtest when possible, otherwise from how scattered the data is. */
@@ -137,17 +153,21 @@ function detectTrend(series) {
 
 /**
  * @param orders rows with order_date, quantity, quantity_unit, unit_price, total_amount, product_name
+ * @param options.dataEnd the date up to which the organisation's data is complete (default: today).
+ *        Lateness is judged against it, so old data does not make every customer look lost.
+ * @param options.probability learned chance (0..1) of an order in the next period, if available
  * @returns prediction, or null when the customer has no dated order
  */
-export function predictCustomer(orders, { today, windowDays = 7 } = {}) {
+export function predictCustomer(orders, { today, windowDays = 7, dataEnd, probability = null, monthlyData } = {}) {
   const todayIso = today || toIso(Date.now());
+  const asOf = dataEnd && dataEnd < todayIso ? dataEnd : todayIso;
   const { unit, events: all } = toEvents(orders);
   const events = all.filter((e) => e.date <= todayIso);
   if (events.length === 0) return null;
 
   const last = events[events.length - 1];
   // Monthly summary data: every row is dated the 1st, so reason in whole months
-  const monthly = events.length >= 2 && events.every((e) => e.date.endsWith('-01'));
+  const monthly = monthlyData ?? (events.length >= 2 && events.every((e) => e.date.endsWith('-01')));
 
   const gaps = [];
   for (let i = 1; i < events.length; i++) {
@@ -170,7 +190,7 @@ export function predictCustomer(orders, { today, windowDays = 7 } = {}) {
 
   const qtySeries = events.map((e) => e.qty).filter((q) => q > 0);
   const valueSeries = events.map((e) => e.value).filter((v) => v > 0);
-  const qtyForecast = forecastSeries(qtySeries);
+  const qtyForecast = forecastQuantity(qtySeries);
   const quantity = qtyForecast ? round(qtyForecast.value) : null;
 
   // Money is only predicted when the customer's own data contains money
@@ -183,11 +203,13 @@ export function predictCustomer(orders, { today, windowDays = 7 } = {}) {
   const sizeSeries = qtySeries.length ? qtySeries : valueSeries;
   const trend = detectTrend(sizeSeries);
 
-  // Silence measured against this customer's own rhythm
+  // Silence measured against this customer's own rhythm, up to where the data ends
   const daysSinceLast = Math.round((toMs(todayIso) - toMs(last.date)) / DAY);
-  // Monthly data is stamped on the 1st, so allow a month of slack before calling it late
-  const lateness = (daysSinceLast - (monthly ? 30 : 0)) / Math.max(intervalDays, 1);
-  const dormant = lateness > 3 && daysSinceLast > 45;
+  const silentDays = monthly
+    ? Math.max(0, monthIndex(asOf) - monthIndex(last.date)) * 30.44
+    : Math.max(0, Math.round((toMs(asOf) - toMs(last.date)) / DAY));
+  const lateness = silentDays / Math.max(intervalDays, 1);
+  const dormant = lateness > 3 && silentDays > 45;
   const churnRisk = dormant ? 'high' : lateness > 1.75 || trend === 'declining' ? 'medium' : 'low';
 
   const dateError = gaps.length ? relativeError(gaps, gapForecast) : 1;
@@ -197,7 +219,9 @@ export function predictCustomer(orders, { today, windowDays = 7 } = {}) {
   let confidence = Math.round(100 * (0.65 * (1 - dateError) + 0.35 * (1 - sizeError)) * evidence * stale);
   if (events.length < 3) confidence = Math.min(confidence, 40);
   if (events.length < 2) confidence = Math.min(confidence, 20);
-  confidence = clamp(confidence, 5, 97);
+  if (probability !== null) confidence = Math.round(100 * probability);
+  confidence = clamp(confidence, 3, 97);
+  const dataIsOld = (toMs(todayIso) - toMs(asOf)) / DAY > 45;
 
   const alertType = dormant
     ? 'dormant_winback'
@@ -231,8 +255,13 @@ export function predictCustomer(orders, { today, windowDays = 7 } = {}) {
     );
     if (quantity) reasons.push(`Expected quantity ${quantity} ${unit} (${qtyForecast.method}), trend ${trend}.`);
   }
-  if (dormant) reasons.push(`No order for ${daysSinceLast} days, far beyond the usual cycle.`);
-  else if (missedCycles > 0 && lateness > 1.25) reasons.push(`Overdue: ${daysSinceLast} days since the last order.`);
+  if (probability !== null) {
+    reasons.push(`Customers with a similar buying pattern ordered in the following month about ${confidence}% of the time.`);
+  }
+  const silent = Math.round(silentDays);
+  if (dormant) reasons.push(`No order for ${silent} days, far beyond the usual cycle.`);
+  else if (lateness > 1.25) reasons.push(`Overdue: ${silent} days without an order.`);
+  if (dataIsOld) reasons.push(`Your order data ends on ${asOf}; add newer orders for an up-to-date view.`);
 
   const activeMonths = new Set(events.map((e) => e.date.slice(0, 7))).size;
   const spanMonths = monthIndex(last.date) - monthIndex(events[0].date) + 1;

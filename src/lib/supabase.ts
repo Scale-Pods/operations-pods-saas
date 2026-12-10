@@ -162,6 +162,7 @@ export const triggerDirectCrrPredict = async (params: {
   error?: string;
   predictionsUpserted?: number;
   customersWithoutPurchases?: number;
+  dataEndsOn?: string;
 }> => {
   try {
     const res = await fetch('/api/crr/predict', {

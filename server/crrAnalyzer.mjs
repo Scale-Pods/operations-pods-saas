@@ -15,6 +15,7 @@ import {
   toNumber
 } from './ingestUtils.mjs';
 import { predictCustomer } from './predictionEngine.mjs';
+import { findDataEnd, isMonthlyData, trainReorderModel } from './reorderModel.mjs';
 import { supabaseConfig } from './supabaseServer.mjs';
 
 // Created on first use so that .env values loaded by Vite are picked up
@@ -758,14 +759,13 @@ export async function runCrrPredict({ orgId, orgSlug, predictionWindowDays, cust
   const { data: customers } = await fetchAll(() =>
     scoped(db().from('crr_customers').select('*').eq('organisation_id', resolvedOrgId), 'id').order('id')
   );
+  // Every order is read even for a single customer: the model learns from all of them
   const { data: orders, error: ordErr } = await fetchAll(() =>
-    scoped(
-      db()
-        .from(ordersTable)
-        .select('id, customer_id, order_date, product_name, quantity, quantity_unit, unit_price, total_amount')
-        .eq('organisation_id', resolvedOrgId),
-      'customer_id'
-    ).order('id')
+    db()
+      .from(ordersTable)
+      .select('id, customer_id, order_date, product_name, quantity, quantity_unit, unit_price, total_amount')
+      .eq('organisation_id', resolvedOrgId)
+      .order('id')
   );
 
   if (ordErr) {
@@ -799,11 +799,21 @@ export async function runCrrPredict({ orgId, orgSlug, predictionWindowDays, cust
   }
 
   const today = new Date().toISOString().slice(0, 10);
+  const dataEnd = findDataEnd(orders, today);
+  const monthlyData = isMonthlyData(orders);
+  const model = trainReorderModel(grouped, { dataEnd });
   const rows = [];
   let skippedNoHistory = 0;
 
   for (const [cid, history] of grouped) {
-    const p = predictCustomer(history, { today, windowDays });
+    if (customerId && cid !== customerId) continue;
+    const p = predictCustomer(history, {
+      today,
+      windowDays,
+      dataEnd,
+      monthlyData: monthlyData || undefined,
+      probability: model ? model.probability(history) : null
+    });
     if (!p) {
       skippedNoHistory++;
       continue;
@@ -851,7 +861,9 @@ export async function runCrrPredict({ orgId, orgSlug, predictionWindowDays, cust
         total_period_volume: p.totalVolume,
         monthly_consistency_pct: p.consistencyPct,
         churn_risk: p.churnRisk,
-        low_confidence: p.totalOrders < 3
+        low_confidence: p.totalOrders < 3,
+        data_ends_on: dataEnd,
+        confidence_basis: model ? 'learned_from_all_customers' : 'own_history'
       },
       processed_at: new Date().toISOString()
     };
@@ -896,6 +908,7 @@ export async function runCrrPredict({ orgId, orgSlug, predictionWindowDays, cust
     predictionsTable,
     predictionsUpserted,
     skippedNoHistory,
+    dataEndsOn: dataEnd,
     // Customers with no dated purchase (for example only on the contact list) cannot be predicted
     customersWithoutPurchases: customerId ? 0 : Math.max(0, customers.length - rows.length)
   };

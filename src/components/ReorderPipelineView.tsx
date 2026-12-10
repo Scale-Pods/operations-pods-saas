@@ -43,7 +43,7 @@ const STATUS: Record<string, { label: string; className: string }> = {
   dormant_winback: { label: 'Gone quiet', className: 'bg-rose-500/15 text-rose-300 border-rose-500/30' }
 };
 
-const confidenceColor = (score: number) => (score >= 70 ? 'bg-emerald-500' : score >= 45 ? 'bg-amber-500' : 'bg-rose-500');
+const confidenceColor = (score: number) => (score >= 60 ? 'bg-emerald-500' : score >= 35 ? 'bg-amber-500' : 'bg-rose-500');
 
 function getOutreachBadgeClass(status: string): string {
   switch (status) {
@@ -190,7 +190,7 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
 
   const exportCsv = () =>
     downloadCsv(`reorder-predictions-${new Date().toISOString().slice(0, 10)}.csv`, [
-      ['Customer', 'Product', 'Status', 'Predicted date', 'Predicted quantity', 'Unit', ...(hasAnyAmount ? ['Expected value'] : []), 'Confidence %', 'Last order date', 'Sales rep', 'Why'],
+      ['Customer', 'Product', 'Status', 'Predicted date', 'Predicted quantity', 'Unit', ...(hasAnyAmount ? ['Expected value'] : []), 'Order chance %', 'Last order date', 'Sales rep', 'Why'],
       ...filteredItems.map((i) => [
         i.customerName,
         i.productPreference,
@@ -269,7 +269,7 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
             >
               <option value="date_asc">Soonest Predicted Date</option>
               <option value="qty_desc">Highest Predicted Qty</option>
-              <option value="confidence_desc">Highest Confidence</option>
+              <option value="confidence_desc">Most likely to order</option>
             </select>
           )}
 
@@ -409,7 +409,7 @@ export const ReorderPipelineView: React.FC<ReorderPipelineViewProps> = ({
                   <th className="py-3 px-4 text-right">Expected qty</th>
                   {hasAnyAmount && <th className="py-3 px-4 text-right">Expected value</th>}
                   <th className="py-3 px-4">Last order</th>
-                  <th className="py-3 px-4">Confidence</th>
+                  <th className="py-3 px-4" title="Chance this customer orders in the next month, based on how similar customers behaved">Order chance</th>
                   <th className="py-3 px-4 text-right">Action</th>
                 </tr>
               </thead>

@@ -703,6 +703,10 @@ export const App: React.FC = () => {
             result.customersWithoutPurchases
               ? ` ${result.customersWithoutPurchases} customer(s) have no purchases in your data, so there is nothing to predict for them yet.`
               : ''
+          }${
+            result.dataEndsOn && Date.now() - Date.parse(result.dataEndsOn) > 45 * 86400000
+              ? ` Your order data ends on ${result.dataEndsOn}; upload newer orders for more accurate predictions.`
+              : ''
           }`
         });
         setActiveTab('pipeline');

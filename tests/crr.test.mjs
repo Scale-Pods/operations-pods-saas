@@ -260,3 +260,54 @@ test('sheet settings only use values the database accepts', async () => {
     }
   }
 });
+
+const { findDataEnd, trainReorderModel } = await import('../server/reorderModel.mjs');
+const dayAfter = (start, n) => new Date(Date.parse(start) + n * 86400000).toISOString().slice(0, 10);
+const everyN = (start, gap, count) => Array.from({ length: count }, (_, i) => ({ order_date: dayAfter(start, i * gap), quantity: 10, quantity_unit: 'units' }));
+
+test('old data does not make a regular customer look lost', () => {
+  const orders = history(['2026-04-01', '2026-05-01', '2026-06-01', '2026-07-01', '2026-08-01']);
+  const p = predictCustomer(orders, { today: '2026-12-10', dataEnd: '2026-08-31' });
+  assert.notEqual(p.alertType, 'dormant_winback');
+  assert.notEqual(p.alertType, 'overdue');
+  assert.ok(p.nextDate > '2026-12-10');
+  assert.match(p.reasoning, /data ends on 2026-08-31/);
+});
+
+test('a few stray later rows do not move the end of the data', () => {
+  const rows = [];
+  for (const month of ['04', '05', '06', '07', '08']) for (let i = 0; i < 100; i++) rows.push({ order_date: `2026-${month}-01` });
+  rows.push({ order_date: '2026-11-20' });
+  assert.equal(findDataEnd(rows, '2026-12-10'), '2026-08-31');
+  assert.equal(findDataEnd(everyN('2026-09-01', 3, 30), '2026-12-10'), '2026-11-27');
+});
+
+for (const [label, gap] of [['weekly', 7], ['fortnightly', 14], ['monthly', 30], ['quarterly', 91]]) {
+  test(`${label} buyers get the next date right`, () => {
+    const orders = everyN('2025-01-06', gap, 8);
+    const last = orders.at(-1).order_date;
+    const p = predictCustomer(orders, { today: dayAfter(last, 1), dataEnd: last });
+    assert.equal(p.nextDate, dayAfter(last, gap));
+    assert.equal(p.quantity, 10);
+  });
+}
+
+test('the learned model rates active customers above lapsed ones, for day-level data', () => {
+  const customers = new Map();
+  // Active customers order every 20-29 days right up to the end of the data; lapsed ones stopped long ago
+  for (let i = 0; i < 30; i++) {
+    const gap = 20 + (i % 10);
+    customers.set(`active${i}`, everyN(dayAfter('2026-09-30', -13 * gap - (i % 7)), gap, 14));
+  }
+  for (let i = 0; i < 30; i++) customers.set(`lapsed${i}`, everyN(dayAfter('2025-09-01', i % 20), 30, 3));
+  const dataEnd = findDataEnd([...customers.values()].flat(), '2026-09-30');
+  const model = trainReorderModel(customers, { dataEnd });
+  assert.ok(model);
+  assert.ok(model.probability(customers.get('active0')) > 0.6);
+  assert.ok(model.probability(customers.get('lapsed0')) < 0.2);
+});
+
+test('too little data means no learned model rather than a made-up one', () => {
+  const customers = new Map([['a', everyN('2026-01-01', 30, 4)]]);
+  assert.equal(trainReorderModel(customers, { dataEnd: '2026-04-01' }), null);
+});
