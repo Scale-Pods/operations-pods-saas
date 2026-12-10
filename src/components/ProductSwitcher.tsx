@@ -1,21 +1,28 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
 
-// P1 (CRR) is this app; the others are not built yet
 const PRODUCTS = [
-  { code: 'P1', name: 'CRR', current: true },
-  { code: 'P2', name: '' },
-  { code: 'P3', name: '' },
-  { code: 'P4', name: '' },
-  { code: 'P5', name: '' }
+  { id: 'm1_p1', code: 'P1', name: 'CRR', enabled: true },
+  { id: 'm1_p2', code: 'P2', name: 'Customer Care', enabled: true },
+  { id: 'm2_p3', code: 'P3', name: '', enabled: false },
+  { id: 'm3_p4', code: 'P4', name: '', enabled: false },
+  { id: 'm4_p5', code: 'P5', name: '', enabled: false },
 ];
 
 const label = (p: { code: string; name: string }) => (p.name ? `${p.code} (${p.name})` : p.code);
 
-export const ProductSwitcher: React.FC = () => {
+interface ProductSwitcherProps {
+  activeModule?: string;
+  onModuleSelect?: (moduleId: string) => void;
+}
+
+export const ProductSwitcher: React.FC<ProductSwitcherProps> = ({
+  activeModule = 'm1_p1',
+  onModuleSelect,
+}) => {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
-  const current = PRODUCTS.find((p) => p.current)!;
+  const current = PRODUCTS.find((p) => p.id === activeModule) || PRODUCTS[0];
 
   useEffect(() => {
     if (!open) return;
@@ -57,24 +64,38 @@ export const ProductSwitcher: React.FC = () => {
           aria-label="All products"
           className="absolute left-3 right-3 top-full mt-1 z-10 p-1 rounded-lg border border-[var(--line)] bg-[var(--surface)] shadow-xl max-h-[60vh] overflow-y-auto"
         >
-          {PRODUCTS.map((product) => (
-            <li key={product.code}>
-              <button
-                type="button"
-                disabled={!product.current}
-                aria-current={product.current ? 'true' : undefined}
-                onClick={() => setOpen(false)}
-                className={`${rowClass} ${product.current ? 'bg-indigo-500/15 text-cyan-300 font-medium' : 'text-slate-500 cursor-default'}`}
-              >
-                <span className="flex-1">{label(product)}</span>
-                {product.current ? (
-                  <Check className="w-3.5 h-3.5 shrink-0" />
-                ) : (
-                  <span className="text-[10px] uppercase tracking-wider">Soon</span>
-                )}
-              </button>
-            </li>
-          ))}
+          {PRODUCTS.map((product) => {
+            const isCurrent = product.id === current.id;
+            return (
+              <li key={product.code}>
+                <button
+                  type="button"
+                  disabled={!product.enabled}
+                  aria-current={isCurrent ? 'true' : undefined}
+                  onClick={() => {
+                    if (product.enabled) {
+                      onModuleSelect?.(product.id);
+                    }
+                    setOpen(false);
+                  }}
+                  className={`${rowClass} ${
+                    isCurrent
+                      ? 'bg-indigo-500/15 text-cyan-300 font-medium'
+                      : product.enabled
+                      ? 'text-slate-200 hover:bg-[var(--raised)] hover:text-white cursor-pointer'
+                      : 'text-slate-500 cursor-default'
+                  }`}
+                >
+                  <span className="flex-1">{label(product)}</span>
+                  {isCurrent ? (
+                    <Check className="w-3.5 h-3.5 shrink-0" />
+                  ) : !product.enabled ? (
+                    <span className="text-[10px] uppercase tracking-wider">Soon</span>
+                  ) : null}
+                </button>
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>

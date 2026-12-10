@@ -1,6 +1,25 @@
-import React from 'react';
-import { X, Layers, TrendingUp, Users, Database, FileText, Building2, Wand2, Workflow, ExternalLink } from 'lucide-react';
+﻿import React from 'react';
+import {
+  X,
+  Layers,
+  TrendingUp,
+  Users,
+  Database,
+  FileText,
+  Building2,
+  Wand2,
+  Workflow,
+  ExternalLink,
+  Headphones,
+  LayoutDashboard,
+  Ticket,
+  BookOpen,
+  CalendarClock,
+  Megaphone,
+  Settings,
+} from 'lucide-react';
 import { PlanTier } from '../types';
+import { P2Tab } from '../types/customerCare';
 import { ProductSwitcher } from './ProductSwitcher';
 
 const RECEIVABLES_RECOVERY_URL = 'https://scale-pods-receivables-recovery-saa.vercel.app/';
@@ -12,6 +31,10 @@ interface SidebarProps {
   onClose: () => void;
   activeTab: CrrTab;
   onTabSelect: (tab: CrrTab) => void;
+  activeP2Tab: P2Tab;
+  onP2TabSelect: (tab: P2Tab) => void;
+  activeModule: string;
+  onModuleSelect: (moduleId: string) => void;
   plan: PlanTier;
   onPlanChange: (plan: PlanTier) => void;
   onOpenOnboarding: () => void;
@@ -28,6 +51,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onClose,
   activeTab,
   onTabSelect,
+  activeP2Tab,
+  onP2TabSelect,
+  activeModule,
+  onModuleSelect,
   plan,
   onPlanChange,
   onOpenOnboarding,
@@ -95,21 +122,39 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
         </div>
 
-        <ProductSwitcher />
+        <ProductSwitcher
+          activeModule={activeModule}
+          onModuleSelect={(modId) => {
+            onModuleSelect(modId);
+            if (modId === 'm1_p2') {
+              onP2TabSelect('overview');
+            }
+          }}
+        />
 
         <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
-          {groups.map((group) => (
-            <div key={group.label} className="space-y-0.5">
-              <p className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">{group.label}</p>
-              {group.items.map(({ tab, label, icon: Icon, count }) => {
-                const active = activeTab === tab;
+          {activeModule === 'm1_p2' ? (
+            <div className="space-y-0.5">
+              <p className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-cyan-400">
+                P2 · Customer Care
+              </p>
+              {[
+                { id: 'overview' as P2Tab, label: 'Overview', icon: LayoutDashboard },
+                { id: 'tickets' as P2Tab, label: 'Tickets', icon: Ticket },
+                { id: 'customers' as P2Tab, label: 'Customers', icon: Users },
+                { id: 'knowledge_base' as P2Tab, label: 'Knowledge Base', icon: BookOpen },
+                { id: 'renewals' as P2Tab, label: 'Renewals', icon: CalendarClock },
+                { id: 'campaigns' as P2Tab, label: 'Campaigns', icon: Megaphone },
+                { id: 'settings' as P2Tab, label: 'Settings', icon: Settings },
+              ].map(({ id, label, icon: Icon }) => {
+                const active = activeP2Tab === id;
                 return (
                   <button
-                    key={tab}
+                    key={id}
                     type="button"
                     aria-current={active ? 'page' : undefined}
                     onClick={() => {
-                      onTabSelect(tab);
+                      onP2TabSelect(id);
                       onClose();
                     }}
                     className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
@@ -118,14 +163,71 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   >
                     <Icon className="w-4 h-4" />
                     <span className="flex-1 text-left">{label}</span>
-                    {count !== undefined && count > 0 && (
-                      <span className="text-xs tabular-nums text-slate-400">{count.toLocaleString()}</span>
-                    )}
                   </button>
                 );
               })}
             </div>
-          ))}
+          ) : (
+            groups.map((group) => (
+              <div key={group.label} className="space-y-0.5">
+                <p className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">{group.label}</p>
+                {group.items.map(({ tab, label, icon: Icon, count }) => {
+                  const active = activeTab === tab;
+                  return (
+                    <button
+                      key={tab}
+                      type="button"
+                      aria-current={active ? 'page' : undefined}
+                      onClick={() => {
+                        onTabSelect(tab);
+                        onClose();
+                      }}
+                      className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
+                        active ? 'bg-indigo-500/15 text-cyan-300' : 'text-slate-300 hover:bg-[var(--raised)] hover:text-white'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4" />
+                      <span className="flex-1 text-left">{label}</span>
+                      {count !== undefined && count > 0 && (
+                        <span className="text-xs tabular-nums text-slate-400">{count.toLocaleString()}</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            ))
+          )}
+
+          <div className="space-y-0.5">
+            <p className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">Modules</p>
+            <button
+              type="button"
+              onClick={() => {
+                onModuleSelect('m1_p1');
+                onClose();
+              }}
+              className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
+                activeModule !== 'm1_p2' ? 'bg-indigo-500/15 text-cyan-300' : 'text-slate-300 hover:bg-[var(--raised)] hover:text-white'
+              }`}
+            >
+              <TrendingUp className="w-4 h-4" />
+              <span className="flex-1 text-left">P1 · Reorder Engine</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onModuleSelect('m1_p2');
+                onP2TabSelect('overview');
+                onClose();
+              }}
+              className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
+                activeModule === 'm1_p2' ? 'bg-indigo-500/15 text-cyan-300' : 'text-slate-300 hover:bg-[var(--raised)] hover:text-white'
+              }`}
+            >
+              <Headphones className="w-4 h-4" />
+              <span className="flex-1 text-left">P2 · Customer Care</span>
+            </button>
+          </div>
 
           <div className="space-y-0.5">
             <p className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">Setup</p>
@@ -154,9 +256,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
             className="liquid-glass-input w-full rounded-lg px-2.5 py-2 text-xs font-medium cursor-pointer"
           >
             <option value="free">Free</option>
-            <option value="basic">Basic · WhatsApp</option>
-            <option value="growth">Growth · 450 voice credits</option>
-            <option value="enterprise">Enterprise · 2,250 voice credits</option>
+            <option value="basic">Basic Â· WhatsApp</option>
+            <option value="growth">Growth Â· 450 voice credits</option>
+            <option value="enterprise">Enterprise Â· 2,250 voice credits</option>
           </select>
         </div>
       </aside>
