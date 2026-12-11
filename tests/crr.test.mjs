@@ -311,3 +311,15 @@ test('too little data means no learned model rather than a made-up one', () => {
   const customers = new Map([['a', everyN('2026-01-01', 30, 4)]]);
   assert.equal(trainReorderModel(customers, { dataEnd: '2026-04-01' }), null);
 });
+
+test('one unusually large order does not inflate the expected quantity', () => {
+  const orders = everyN('2026-01-05', 30, 6).map((o, i) => ({ ...o, quantity: i === 2 ? 200 : 10 }));
+  const p = predictCustomer(orders, { today: '2026-06-10' });
+  assert.ok(p.quantity < 20, String(p.quantity));
+});
+
+test('expected quantity follows a customer whose orders have shrunk', () => {
+  const orders = everyN('2025-01-05', 30, 14).map((o, i) => ({ ...o, quantity: i < 8 ? 100 : 20 }));
+  const p = predictCustomer(orders, { today: '2026-02-10' });
+  assert.equal(p.quantity, 20);
+});

@@ -66,15 +66,25 @@ export function forecastSeries(series) {
 }
 
 /**
- * Order size. Backtests on real data showed that with a short history the plain average beats
- * picking a "best" method from a handful of points; with a longer one the backtest decides.
+ * Order size: the customer's typical (geometric mean) size over their last 6 orders.
+ * Order sizes are lopsided - a few very large ones pull a plain average up - and backtests on
+ * real data showed this runs far less high than averages or picking a method per customer,
+ * while following customers whose volumes rise or fall.
  */
 export function forecastQuantity(series) {
-  const forecast = forecastSeries(series);
-  if (!forecast || series.length >= 8) return forecast;
+  const sizes = series.filter((v) => v > 0);
+  if (sizes.length === 0) return null;
+  const typical = (s) => Math.exp(mean(s.slice(-6).map(Math.log)));
   const errors = [];
-  for (let i = 2; i < series.length; i++) errors.push(Math.abs(mean(series.slice(0, i)) - series[i]));
-  return { method: 'average of past orders', value: mean(series), error: errors.length ? mean(errors) : null, tests: errors.length };
+  for (let i = Math.max(2, sizes.length - 12); i < sizes.length; i++) {
+    errors.push(Math.abs(typical(sizes.slice(0, i)) - sizes[i]));
+  }
+  return {
+    method: sizes.length > 1 ? 'typical size of recent orders' : 'based on the only order so far',
+    value: typical(sizes),
+    error: errors.length ? mean(errors) : null,
+    tests: errors.length
+  };
 }
 
 /** Relative error 0..1: from the backtest when possible, otherwise from how scattered the data is. */
@@ -198,7 +208,7 @@ export function predictCustomer(orders, { today, windowDays = 7, dataEnd, probab
   const unitPrice = priced.length ? round(median(priced.slice(-3).map((e) => e.pricedValue / e.pricedQty))) : null;
   let value = null;
   if (unitPrice && quantity) value = round(unitPrice * quantity);
-  else if (valueSeries.length) value = round(forecastSeries(valueSeries).value);
+  else if (valueSeries.length) value = round(forecastQuantity(valueSeries).value);
 
   const sizeSeries = qtySeries.length ? qtySeries : valueSeries;
   const trend = detectTrend(sizeSeries);
