@@ -71,6 +71,9 @@ export default defineConfig(({ mode }) => {
           attachJsonHandler(server, '/api/crr/provision', () =>
             import('./server/crrData.mjs').then((m) => m.runCrrProvision)
           );
+          attachJsonHandler(server, '/api/cc', () =>
+            import('./server/ccApi.mjs').then((m) => m.runCcAction)
+          );
           attachJsonHandler(server, '/api/audit/tenants', () =>
             import('./server/auditData.mjs').then((m) => m.runAuditTenants)
           );

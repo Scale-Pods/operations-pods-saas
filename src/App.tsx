@@ -38,6 +38,8 @@ import {
 import {
   TenantTablesManager
 } from './components/TenantTablesManager';
+import { P2CustomerCareShell } from './components/customerCare/P2CustomerCareShell';
+import { P2Tab } from './types/customerCare';
 
 import { 
   PlanTier, 
@@ -90,6 +92,8 @@ export const App: React.FC = () => {
   const [plan, setPlan] = useState<PlanTier>('growth');
   const { theme, toggleTheme } = useCrrTheme();
   const [activeTab, setActiveTab] = useState<'pipeline' | 'customers' | 'sheets' | 'quotes' | 'tenants'>('sheets');
+  const [activeModule, setActiveModule] = useState<string>('m1_p1');
+  const [activeP2Tab, setActiveP2Tab] = useState<P2Tab>('overview');
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(false);
 
   // Core Data State (Real data only — no dummy/mock data)
@@ -743,6 +747,10 @@ export const App: React.FC = () => {
         onClose={() => setIsSidebarOpen(false)}
         activeTab={activeTab}
         onTabSelect={setActiveTab}
+        activeP2Tab={activeP2Tab}
+        onP2TabSelect={setActiveP2Tab}
+        activeModule={activeModule}
+        onModuleSelect={setActiveModule}
         plan={plan}
         onPlanChange={setPlan}
         onOpenOnboarding={() => setIsOnboardingOpen(true)}
@@ -755,8 +763,8 @@ export const App: React.FC = () => {
       />
 
       <Navbar
-        title={PAGES[activeTab].title}
-        subtitle={PAGES[activeTab].subtitle}
+        title={activeModule === 'm1_p2' ? 'Customer Care & Service Desk' : PAGES[activeTab].title}
+        subtitle={activeModule === 'm1_p2' ? 'Support tickets, customers, knowledge base, renewals, and campaigns' : PAGES[activeTab].subtitle}
         theme={theme}
         onToggleTheme={toggleTheme}
         onToggleSidebar={() => setIsSidebarOpen(prev => !prev)}
@@ -767,6 +775,14 @@ export const App: React.FC = () => {
       />
 
       <main className="max-w-[1400px] mx-auto px-4 lg:px-8 py-6 space-y-5">
+        {activeModule === 'm1_p2' ? (
+          <P2CustomerCareShell
+            organizationId={(tenants.find(t => t.orgSlug === activeOrgSlug) || tenants[0])?.id || ''}
+            activeTab={activeP2Tab}
+            onTabSelect={setActiveP2Tab}
+          />
+        ) : (
+        <>
         {predictionBanner && (
           <div
             role="status"
@@ -910,6 +926,8 @@ export const App: React.FC = () => {
           />
         )}
 
+        </>
+        )}
       </main>
 
       {/* FIRST-TIME USER SETUP WIZARD MODAL */}
