@@ -1,10 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
 
-const PRODUCTS = [
-  { id: 'm1_p1', code: 'P1', name: 'CRR', enabled: true },
-  { id: 'm1_p2', code: 'P2', name: 'Customer Care', enabled: true },
-  { id: 'm2_p3', code: 'P3', name: '', enabled: false },
+const PRODUCTS: Array<{
+  id: string;
+  code: 'P1' | 'P2' | 'P3' | 'P4' | 'P5';
+  name: string;
+  path?: string;
+  enabled: boolean;
+}> = [
+  { id: 'm1_p1', code: 'P1', name: 'CRR', path: '/', enabled: true },
+  { id: 'm1_p2', code: 'P2', name: 'Customer Care', path: '/', enabled: true },
+  { id: 'm2_p3', code: 'P3', name: 'Audit Checker', path: '/p3', enabled: true },
   { id: 'm3_p4', code: 'P4', name: '', enabled: false },
   { id: 'm4_p5', code: 'P5', name: '', enabled: false },
 ];
@@ -14,15 +20,23 @@ const label = (p: { code: string; name: string }) => (p.name ? `${p.code} (${p.n
 interface ProductSwitcherProps {
   activeModule?: string;
   onModuleSelect?: (moduleId: string) => void;
+  currentCode?: 'P1' | 'P2' | 'P3';
+  onNavigatePath?: (path: string) => void;
 }
 
 export const ProductSwitcher: React.FC<ProductSwitcherProps> = ({
-  activeModule = 'm1_p1',
+  activeModule,
   onModuleSelect,
+  currentCode = 'P1',
+  onNavigatePath,
 }) => {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
-  const current = PRODUCTS.find((p) => p.id === activeModule) || PRODUCTS[0];
+
+  const current =
+    (activeModule ? PRODUCTS.find((p) => p.id === activeModule) : undefined) ||
+    PRODUCTS.find((p) => p.code === currentCode) ||
+    PRODUCTS[0];
 
   useEffect(() => {
     if (!open) return;
@@ -41,6 +55,24 @@ export const ProductSwitcher: React.FC<ProductSwitcherProps> = ({
   }, [open]);
 
   const rowClass = 'w-full flex items-center gap-2 px-2 py-2 rounded-lg text-[13px] text-left';
+
+  const handleSelect = (product: (typeof PRODUCTS)[number]) => {
+    if (!product.enabled) return;
+    setOpen(false);
+
+    if (product.id === 'm1_p1' || product.id === 'm1_p2') {
+      onModuleSelect?.(product.id);
+    }
+
+    if (product.path && window.location.pathname !== product.path) {
+      if (onNavigatePath) {
+        onNavigatePath(product.path);
+      } else {
+        window.history.pushState({}, '', product.path);
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      }
+    }
+  };
 
   return (
     <div ref={ref} className="relative px-3 pt-3">
@@ -62,7 +94,7 @@ export const ProductSwitcher: React.FC<ProductSwitcherProps> = ({
         <ul
           id="crr-products"
           aria-label="All products"
-          className="absolute left-3 right-3 top-full mt-1 z-10 p-1 rounded-lg border border-[var(--line)] bg-[var(--surface)] shadow-xl max-h-[60vh] overflow-y-auto"
+          className="absolute left-3 right-3 top-full mt-1 z-30 p-1 rounded-lg border border-[var(--line)] bg-[var(--surface)] shadow-xl max-h-[60vh] overflow-y-auto"
         >
           {PRODUCTS.map((product) => {
             const isCurrent = product.id === current.id;
@@ -72,12 +104,7 @@ export const ProductSwitcher: React.FC<ProductSwitcherProps> = ({
                   type="button"
                   disabled={!product.enabled}
                   aria-current={isCurrent ? 'true' : undefined}
-                  onClick={() => {
-                    if (product.enabled) {
-                      onModuleSelect?.(product.id);
-                    }
-                    setOpen(false);
-                  }}
+                  onClick={() => handleSelect(product)}
                   className={`${rowClass} ${
                     isCurrent
                       ? 'bg-indigo-500/15 text-cyan-300 font-medium'

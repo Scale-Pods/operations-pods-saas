@@ -1,6 +1,20 @@
 // The /api routes for hosted deployments. In local development vite.config.ts serves the same ones.
 import { runCrrIngest, runCrrPredict, runCrrSyncAndPredict } from './crrAnalyzer.mjs';
 import { runCrrDashboard, runCrrProvision, runCrrTenants } from './crrData.mjs';
+import {
+  runAuditAnalytics,
+  runAuditCorrectDocument,
+  runAuditDashboard,
+  runAuditDecide,
+  runAuditExecute,
+  runAuditGstReconcile,
+  runAuditProfileGet,
+  runAuditProfileSave,
+  runAuditProvision,
+  runAuditResolveException,
+  runAuditRunDetail,
+  runAuditTenants
+} from './auditData.mjs';
 import { attachAdminMiddleware } from './adminApi.mjs';
 
 const CRR_ROUTES = {
@@ -9,7 +23,20 @@ const CRR_ROUTES = {
   '/api/crr/sync-analyze': runCrrSyncAndPredict,
   '/api/crr/tenants': runCrrTenants,
   '/api/crr/dashboard': runCrrDashboard,
-  '/api/crr/provision': runCrrProvision
+  '/api/crr/provision': runCrrProvision,
+  '/api/audit/tenants': runAuditTenants,
+  '/api/audit/provision': runAuditProvision,
+  '/api/audit/profile': runAuditProfileGet,
+  '/api/audit/profile/save': runAuditProfileSave,
+  '/api/audit/execute': runAuditExecute,
+  '/api/audit/ingest': runAuditExecute,
+  '/api/audit/dashboard': runAuditDashboard,
+  '/api/audit/run': runAuditRunDetail,
+  '/api/audit/correct': runAuditCorrectDocument,
+  '/api/audit/decide': runAuditDecide,
+  '/api/audit/exception/resolve': runAuditResolveException,
+  '/api/audit/gst/reconcile': runAuditGstReconcile,
+  '/api/audit/analytics': runAuditAnalytics
 };
 
 let adminHandler = null;

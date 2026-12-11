@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import App from './App';
 import { AdminRouter } from './admin/AdminRouter';
+import { AuditApp } from './audit/AuditApp';
 
 export const RootRouter: React.FC = () => {
   const [pathname, setPathname] = useState<string>(() => window.location.pathname);
@@ -21,9 +22,14 @@ export const RootRouter: React.FC = () => {
   }, []);
 
   const isAdminPath = pathname === '/admin' || pathname.startsWith('/admin/');
+  const isAuditPath = pathname === '/p3' || pathname.startsWith('/p3/');
 
   if (isAdminPath) {
     return <AdminRouter pathname={pathname} onNavigatePath={navigatePath} />;
+  }
+
+  if (isAuditPath) {
+    return <AuditApp onNavigatePath={navigatePath} />;
   }
 
   return <App />;

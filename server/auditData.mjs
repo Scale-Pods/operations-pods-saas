@@ -1,0 +1,1095 @@
+/**
+ * P3 Document Verification & Audit Control — Server API handlers & Supabase orchestration.
+ */
+import { createClient } from '@supabase/supabase-js';
+import { evaluateAuditRun, getPlanCapabilities, normalizeIdentifier, validatePlanAccess } from './auditEngine.mjs';
+import { extractAuditDocument } from './auditOcr.mjs';
+import { normalizeDate, toNumber } from './ingestUtils.mjs';
+import { supabaseConfig } from './supabaseServer.mjs';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SLUG_RE = /^[a-z0-9_]{2,32}$/;
+
+let overrideClient = null;
+let defaultClient = null;
+
+export function setAuditSupabaseClient(client) {
+  overrideClient = client;
+}
+
+function getDb() {
+  if (overrideClient) return overrideClient;
+  if (!defaultClient) {
+    const { url, key } = supabaseConfig();
+    defaultClient = createClient(url, key);
+  }
+  return defaultClient;
+}
+
+function orgTables(orgSlug) {
+  return {
+    runs: `org_${orgSlug}_audit_runs`,
+    docs: `org_${orgSlug}_audit_documents`,
+    checks: `org_${orgSlug}_audit_checks`,
+    exceptions: `org_${orgSlug}_audit_exceptions`,
+    approvals: `org_${orgSlug}_audit_approvals`,
+    gst: `org_${orgSlug}_audit_gst`
+  };
+}
+
+function fail(error) {
+  return { success: false, error };
+}
+
+async function resolveOrgContext({ orgId, orgSlug, legalEntityId, stockBookId } = {}) {
+  const supabase = getDb();
+  let orgRow = null;
+  if (orgId && UUID_RE.test(String(orgId))) {
+    const { data } = await supabase.from('crr_organizations').select('*').eq('id', orgId).limit(1).single();
+    orgRow = data || null;
+  } else if (orgSlug && SLUG_RE.test(String(orgSlug))) {
+    const { data } = await supabase
+      .from('crr_organizations')
+      .select('*')
+      .eq('settings->>org_slug', orgSlug)
+      .limit(1)
+      .single();
+    orgRow = data || null;
+  }
+
+  if (!orgRow) return { error: 'Organization not found.' };
+  const resolvedSlug = orgRow.settings?.org_slug || orgSlug;
+  if (!SLUG_RE.test(String(resolvedSlug || ''))) {
+    return { error: 'Valid organization slug is required.' };
+  }
+
+  let [{ data: entities }, { data: books }, { data: profiles }] = await Promise.all([
+    supabase.from('audit_legal_entities').select('*').eq('organisation_id', orgRow.id),
+    supabase.from('audit_stock_books').select('*').eq('organisation_id', orgRow.id),
+    supabase.from('audit_profiles').select('*').eq('organisation_id', orgRow.id)
+  ]);
+
+  let p3Provisioned = Boolean(orgRow.settings?.tables?.audit_runs && orgRow.settings?.tables?.audit_documents);
+
+  // Auto-provision P3 tables, default entity, stock book, and profile when missing for this org
+  if (!p3Provisioned || !(entities || []).length || !(books || []).length) {
+    const { data: rpcData, error: rpcErr } = await supabase.rpc('provision_org_audit_tables', {
+      p_org_slug: resolvedSlug,
+      p_org_id: orgRow.id,
+      p_plan_tier: (profiles || [])[0]?.plan_tier || 'growth',
+      p_industry: orgRow.industry_vertical || 'general'
+    });
+    if (!rpcErr && rpcData?.success) {
+      if (rpcData?.tables?.audit_runs) p3Provisioned = true;
+      const [e2, b2, p2] = await Promise.all([
+        supabase.from('audit_legal_entities').select('*').eq('organisation_id', orgRow.id),
+        supabase.from('audit_stock_books').select('*').eq('organisation_id', orgRow.id),
+        supabase.from('audit_profiles').select('*').eq('organisation_id', orgRow.id)
+      ]);
+      entities = e2.data;
+      books = b2.data;
+      profiles = p2.data;
+    }
+  }
+
+  const entity =
+    (legalEntityId && (entities || []).find((e) => e.id === legalEntityId)) ||
+    (entities || []).find((e) => e.is_default) ||
+    (entities || [])[0] ||
+    null;
+
+  const book =
+    (stockBookId && (books || []).find((b) => b.id === stockBookId)) ||
+    (books || []).find((b) => b.legal_entity_id === entity?.id && b.is_default) ||
+    (books || [])[0] ||
+    null;
+
+  const profile =
+    (profiles || []).find((p) => p.legal_entity_id === entity?.id && p.stock_book_id === book?.id) ||
+    (profiles || [])[0] ||
+    {
+      organisation_id: orgRow.id,
+      legal_entity_id: entity?.id || null,
+      stock_book_id: book?.id || null,
+      plan_tier: 'growth',
+      industry_vertical: orgRow.industry_vertical || 'general',
+      enabled_flows: { purchase: true, sales: false },
+      item_schema: [],
+      tolerances: {}
+    };
+
+  return {
+    org: orgRow,
+    orgId: orgRow.id,
+    orgSlug: resolvedSlug,
+    p3Provisioned,
+    entityId: entity?.id || profile.legal_entity_id || null,
+    stockBookId: book?.id || profile.stock_book_id || null,
+    entities: entities || [],
+    stockBooks: books || [],
+    profile
+  };
+}
+
+/** Collapse append-only superseded documents so only the latest version of each document participates in checks. */
+export function getEffectiveDocuments(allDocs = []) {
+  const supersededIds = new Set(
+    allDocs.map((d) => d.supersedes_document_id).filter(Boolean)
+  );
+  return allDocs.filter((d) => !supersededIds.has(d.id));
+}
+
+async function computeQuotaSummary(orgId, planTier) {
+  const caps = getPlanCapabilities(planTier);
+  const period = new Date().toISOString().slice(0, 7);
+  if (!caps.allowed) {
+    return { billing_period: period, pool_limit: 0, pool_used: 0, topup_remaining: 0, remaining: 0, usage_pct: 0, alert_80_pct: false };
+  }
+  const { data: ledger } = await getDb()
+    .from('audit_usage_ledger')
+    .select('*')
+    .eq('organisation_id', orgId);
+
+  const rows = ledger || [];
+  const poolUsed = rows
+    .filter((r) => r.billing_period === period && r.entry_type === 'page_consumption' && !r.is_topup)
+    .reduce((acc, r) => acc + Math.abs(Number(r.pages_delta || 0)), 0);
+
+  const now = Date.now();
+  const topupRemaining = rows
+    .filter((r) => r.is_topup && (!r.expires_at || Date.parse(r.expires_at) > now))
+    .reduce((acc, r) => acc + Number(r.pages_delta || 0), 0);
+
+  const remaining = Math.max(caps.monthlyPages - poolUsed, 0) + Math.max(topupRemaining, 0);
+  const usagePct = caps.monthlyPages > 0 ? Number(((poolUsed / caps.monthlyPages) * 100).toFixed(2)) : 0;
+
+  return {
+    billing_period: period,
+    pool_limit: caps.monthlyPages,
+    pool_used: poolUsed,
+    topup_remaining: Math.max(topupRemaining, 0),
+    remaining,
+    usage_pct: usagePct,
+    alert_80_pct: usagePct >= 80
+  };
+}
+
+export async function runAuditTenants() {
+  const supabase = getDb();
+  const { data: orgs, error } = await supabase
+    .from('crr_organizations')
+    .select('id, organization_name, industry_vertical, currency, created_at, settings')
+    .order('created_at', { ascending: false });
+  if (error) return fail(`Supabase error: ${error.message}`);
+
+  const { data: profiles } = await supabase.from('audit_profiles').select('organisation_id, plan_tier, industry_vertical, enabled_flows');
+  const profileMap = new Map((profiles || []).map((p) => [p.organisation_id, p]));
+
+  const organizations = (orgs || []).map((o) => {
+    const prof = profileMap.get(o.id);
+    const tables = o.settings?.tables || {};
+    return {
+      id: o.id,
+      organization_name: o.organization_name,
+      org_slug: o.settings?.org_slug || '',
+      industry_vertical: prof?.industry_vertical || o.industry_vertical || 'general',
+      currency: o.currency || 'INR',
+      plan_tier: prof?.plan_tier || 'growth',
+      p3_provisioned: Boolean(tables.audit_runs && tables.audit_documents),
+      tables
+    };
+  });
+
+  return { success: true, organizations };
+}
+
+export async function runAuditProvision(params = {}) {
+  const orgId = params.orgId;
+  const orgSlug = String(params.orgSlug || '').trim().toLowerCase();
+  if (!UUID_RE.test(String(orgId || '')) || !SLUG_RE.test(orgSlug)) {
+    return fail('Valid orgId (UUID) and orgSlug (2-32 lowercase chars) are required.');
+  }
+
+  const { data, error } = await getDb().rpc('provision_org_audit_tables', {
+    p_org_slug: orgSlug,
+    p_org_id: orgId,
+    p_plan_tier: params.planTier || 'growth',
+    p_industry: params.industry || 'general'
+  });
+
+  if (error) {
+    return fail(`Could not provision P3 audit tables (${error.message}). Run supabase_p3_audit_setup.sql first.`);
+  }
+  return { success: true, ...(data || {}) };
+}
+
+export async function runAuditProfileGet(params = {}) {
+  const ctx = await resolveOrgContext(params);
+  if (ctx.error) return fail(ctx.error);
+
+  const supabase = getDb();
+  const [docTypesRes, partiesRes, itemsRes, quota] = await Promise.all([
+    supabase.from('audit_document_types').select('*'),
+    supabase.from('audit_master_parties').select('*').eq('organisation_id', ctx.orgId),
+    supabase.from('audit_master_items').select('*').eq('organisation_id', ctx.orgId),
+    computeQuotaSummary(ctx.orgId, ctx.profile.plan_tier)
+  ]);
+
+  const docTypes = (docTypesRes.data || []).filter(
+    (dt) => dt.organisation_id === null || dt.organisation_id === ctx.orgId
+  );
+
+  return {
+    success: true,
+    p3Provisioned: ctx.p3Provisioned,
+    org: { id: ctx.orgId, slug: ctx.orgSlug, name: ctx.org.organization_name },
+    entities: ctx.entities,
+    stockBooks: ctx.stockBooks,
+    profile: ctx.profile,
+    documentTypes: docTypes,
+    masterParties: partiesRes.data || [],
+    masterItems: itemsRes.data || [],
+    quota
+  };
+}
+
+export async function runAuditProfileSave(params = {}) {
+  const ctx = await resolveOrgContext(params);
+  if (ctx.error) return fail(ctx.error);
+  const supabase = getDb();
+
+  if (params.newEntity?.entity_code && params.newEntity?.legal_name) {
+    const { error } = await supabase.from('audit_legal_entities').insert({
+      organisation_id: ctx.orgId,
+      entity_code: params.newEntity.entity_code,
+      legal_name: params.newEntity.legal_name,
+      tax_registration_no: params.newEntity.tax_registration_no || '',
+      country_code: params.newEntity.country_code || 'IN',
+      is_default: Boolean(params.newEntity.is_default)
+    });
+    if (error) return fail(`Could not add legal entity: ${error.message}`);
+  }
+
+  if (params.newStockBook?.book_code && params.newStockBook?.book_name) {
+    const { error } = await supabase.from('audit_stock_books').insert({
+      organisation_id: ctx.orgId,
+      legal_entity_id: params.newStockBook.legal_entity_id || ctx.entityId,
+      book_code: params.newStockBook.book_code,
+      book_name: params.newStockBook.book_name,
+      is_default: Boolean(params.newStockBook.is_default)
+    });
+    if (error) return fail(`Could not add stock book: ${error.message}`);
+  }
+
+  if (params.profilePatch && typeof params.profilePatch === 'object') {
+    const nextPlan = params.profilePatch.plan_tier || ctx.profile.plan_tier || 'growth';
+    const nextFlows = params.profilePatch.enabled_flows || {
+      purchase: true,
+      sales: nextPlan === 'enterprise'
+    };
+
+    const payload = {
+      organisation_id: ctx.orgId,
+      legal_entity_id: ctx.entityId,
+      stock_book_id: ctx.stockBookId,
+      profile_name: params.profilePatch.profile_name || ctx.profile.profile_name || 'Default Audit Profile',
+      industry_vertical: params.profilePatch.industry_vertical || ctx.profile.industry_vertical || 'general',
+      plan_tier: nextPlan,
+      enabled_flows: nextFlows,
+      item_schema: params.profilePatch.item_schema ?? ctx.profile.item_schema ?? [],
+      unit_conversions: params.profilePatch.unit_conversions ?? ctx.profile.unit_conversions,
+      approved_bill_to_locations: params.profilePatch.approved_bill_to_locations ?? ctx.profile.approved_bill_to_locations ?? [],
+      approved_ship_to_locations: params.profilePatch.approved_ship_to_locations ?? ctx.profile.approved_ship_to_locations ?? [],
+      tolerances: params.profilePatch.tolerances ?? ctx.profile.tolerances,
+      risk_tier_rules: params.profilePatch.risk_tier_rules ?? ctx.profile.risk_tier_rules,
+      gst_config: params.profilePatch.gst_config ?? ctx.profile.gst_config,
+      n8n_webhook_url: params.profilePatch.n8n_webhook_url ?? ctx.profile.n8n_webhook_url ?? '',
+      updated_at: new Date().toISOString()
+    };
+
+    if (ctx.profile?.id) {
+      const { error } = await supabase.from('audit_profiles').update(payload).eq('id', ctx.profile.id);
+      if (error) return fail(`Could not update profile: ${error.message}`);
+    } else {
+      const { error } = await supabase.from('audit_profiles').insert(payload);
+      if (error) return fail(`Could not create profile: ${error.message}`);
+    }
+  }
+
+  if (Array.isArray(params.customDocTypes) && params.customDocTypes.length > 0) {
+    for (const dt of params.customDocTypes) {
+      if (!dt.code || !dt.display_name) continue;
+      const code = String(dt.code).trim().toLowerCase().replace(/[^a-z0-9_]+/g, '_');
+      const fullCode = code.startsWith('custom_') ? code : `custom_${code}`;
+      await supabase.from('audit_document_types').upsert(
+        {
+          organisation_id: ctx.orgId,
+          code: fullCode,
+          display_name: dt.display_name,
+          flow: dt.flow || 'purchase',
+          min_plan: dt.min_plan || 'growth',
+          field_schema: Array.isArray(dt.field_schema) ? dt.field_schema : [],
+          is_system: false,
+          is_active: dt.is_active !== false
+        },
+        { onConflict: 'organisation_id,code' }
+      );
+    }
+  }
+
+  if (Array.isArray(params.masterParties) && params.masterParties.length > 0) {
+    const rows = params.masterParties.map((p) => ({
+      organisation_id: ctx.orgId,
+      legal_entity_id: ctx.entityId,
+      party_type: p.party_type || 'vendor',
+      party_code: p.party_code || '',
+      canonical_name: p.canonical_name,
+      aliases: Array.isArray(p.aliases) ? p.aliases : [],
+      tax_id: p.tax_id || '',
+      pan: p.pan || '',
+      payment_terms: p.payment_terms || '',
+      is_approved: p.is_approved !== false
+    }));
+    const { error } = await supabase.from('audit_master_parties').insert(rows);
+    if (error) return fail(`Could not save master parties: ${error.message}`);
+  }
+
+  if (Array.isArray(params.masterItems) && params.masterItems.length > 0) {
+    const rows = params.masterItems.map((it) => ({
+      organisation_id: ctx.orgId,
+      legal_entity_id: ctx.entityId,
+      item_code: it.item_code,
+      canonical_name: it.canonical_name,
+      aliases: Array.isArray(it.aliases) ? it.aliases : [],
+      classification_code: it.classification_code || '',
+      default_unit: it.default_unit || 'KG',
+      min_rate: it.min_rate ?? null,
+      max_rate: it.max_rate ?? null,
+      currency: it.currency || 'INR',
+      specs: it.specs || {}
+    }));
+    const { error } = await supabase.from('audit_master_items').upsert(rows, { onConflict: 'organisation_id,item_code' });
+    if (error) return fail(`Could not save master items: ${error.message}`);
+  }
+
+  return runAuditProfileGet({ orgId: ctx.orgId, orgSlug: ctx.orgSlug, legalEntityId: ctx.entityId, stockBookId: ctx.stockBookId });
+}
+
+/**
+ * Ingest documents (from UI upload, manual entry, CSV/XLSX, or n8n webhook) and run audit verification.
+ */
+export async function runAuditExecute(params = {}) {
+  const ctx = await resolveOrgContext(params);
+  if (ctx.error) return fail(ctx.error);
+
+  const auditType = String(params.auditType || 'purchase').toLowerCase();
+  if (!['purchase', 'sales'].includes(auditType)) return fail('auditType must be "purchase" or "sales".');
+
+  const rawDocs = Array.isArray(params.documents) ? params.documents : [];
+  if (rawDocs.length === 0) return fail('At least one document is required to run an audit.');
+
+  const planTier = params.planTier || ctx.profile.plan_tier || 'growth';
+  const access = validatePlanAccess(planTier, auditType, rawDocs);
+  if (!access.allowed) return fail(access.error);
+
+  const supabase = getDb();
+  const tbl = orgTables(ctx.orgSlug);
+  const sourceMode = String(params.sourceMode || rawDocs[0]?.source_mode || 'ocr').toLowerCase();
+  const referenceKey =
+    String(params.referenceKey || '').trim() ||
+    `${auditType}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+  const [{ data: docTypes }, { data: masterParties }, { data: masterItems }, { data: priorDocs }] = await Promise.all([
+    supabase.from('audit_document_types').select('*'),
+    supabase.from('audit_master_parties').select('*').eq('organisation_id', ctx.orgId),
+    supabase.from('audit_master_items').select('*').eq('organisation_id', ctx.orgId),
+    supabase.from(tbl.docs).select('id, doc_type, doc_number, traceability_key')
+  ]);
+
+  // 1. Extract / normalize each document
+  const extractedDocs = [];
+  let totalPagesToCharge = 0;
+  for (const rawDoc of rawDocs) {
+    const dtSchema = (docTypes || []).find(
+      (dt) => dt.code === String(rawDoc.doc_type || '').toLowerCase() && (dt.organisation_id === ctx.orgId || dt.organisation_id === null)
+    );
+    const extracted = await extractAuditDocument({
+      doc: { ...rawDoc, source_mode: rawDoc.source_mode || sourceMode },
+      fieldSchema: dtSchema?.field_schema || [],
+      itemSchema: ctx.profile.item_schema || [],
+      anthropicKey: params.anthropicKey
+    });
+    totalPagesToCharge += extracted.page_count || 0;
+    extractedDocs.push({ ...rawDoc, ...extracted });
+  }
+
+  // 2. Check & consume document-page credits (manual entry charges 0; held if quota exceeded)
+  let quotaResult = await computeQuotaSummary(ctx.orgId, planTier);
+  if (totalPagesToCharge > 0) {
+    const { data: rpcQuota, error: quotaErr } = await supabase.rpc('consume_audit_page_credits', {
+      p_org_id: ctx.orgId,
+      p_pages: totalPagesToCharge,
+      p_plan_tier: planTier,
+      p_product_code: 'P3',
+      p_run_id: null,
+      p_doc_id: null
+    });
+    if (!quotaErr && rpcQuota) {
+      quotaResult = rpcQuota;
+      if (rpcQuota.allowed === false && rpcQuota.reason === 'quota_exceeded') {
+        const { data: heldRun, error: heldErr } = await supabase
+          .from(tbl.runs)
+          .insert({
+            organisation_id: ctx.orgId,
+            legal_entity_id: ctx.entityId,
+            stock_book_id: ctx.stockBookId,
+            audit_type: auditType,
+            reference_key: referenceKey,
+            source_mode: sourceMode,
+            overall_status: 'held_quota',
+            risk_tier: 'medium',
+            audit_score: 0,
+            approval_status: 'pending',
+            summary: `Held: monthly document-page quota exceeded (${rpcQuota.remaining} pages remaining, ${totalPagesToCharge} needed).`,
+            metadata: { pending_documents_count: extractedDocs.length, quota: rpcQuota }
+          })
+          .select('*')
+          .single();
+
+        if (!heldErr && heldRun) {
+          await supabase.from(tbl.approvals).insert({
+            organisation_id: ctx.orgId,
+            legal_entity_id: ctx.entityId,
+            stock_book_id: ctx.stockBookId,
+            audit_run_id: heldRun.id,
+            event_type: 'quota_held',
+            decision: 'info',
+            actor_id: params.actor?.id || 'system',
+            actor_name: params.actor?.name || 'System',
+            comments: 'Audit held pending document-page top-up or monthly reset.',
+            payload: rpcQuota
+          });
+        }
+        return {
+          success: false,
+          held: true,
+          error: 'Document page quota reached. Inbound audit has been held (not discarded) until reset or top-up.',
+          quota: rpcQuota,
+          run: heldRun || null
+        };
+      }
+    }
+  }
+
+  // 3. Dynamically ensure custom columns if custom_fields introduce new attributes
+  const customColCandidates = [];
+  for (const d of extractedDocs) {
+    for (const [k, v] of Object.entries(d.custom_fields || {})) {
+      if (!customColCandidates.some((c) => c.name === k)) {
+        customColCandidates.push({ name: k, type: typeof v === 'number' ? 'NUMERIC' : 'TEXT' });
+      }
+    }
+  }
+  if (customColCandidates.length > 0) {
+    await supabase.rpc('ensure_org_audit_columns', {
+      p_table_name: tbl.docs,
+      p_columns: customColCandidates
+    });
+  }
+
+  // 4. Evaluate cross-document rules against existing history
+  const prior = priorDocs || [];
+  const existingKeys = prior.map((d) => d.traceability_key).filter(Boolean);
+  const existingInvoices = prior
+    .filter((d) => d.doc_type === 'invoice' || d.doc_type === 'sales_invoice')
+    .map((d) => d.doc_number)
+    .filter(Boolean);
+
+  const evaluation = evaluateAuditRun({
+    auditType,
+    planTier,
+    profile: ctx.profile,
+    documents: extractedDocs,
+    masterParties: masterParties || [],
+    masterItems: masterItems || [],
+    existingTraceabilityKeys: existingKeys,
+    existingInvoiceNumbers: existingInvoices
+  });
+
+  // 5. Persist run, documents, checks, exceptions & initial audit event
+  const { data: runRow, error: runErr } = await supabase
+    .from(tbl.runs)
+    .insert({
+      organisation_id: ctx.orgId,
+      legal_entity_id: ctx.entityId,
+      stock_book_id: ctx.stockBookId,
+      audit_type: auditType,
+      reference_key: referenceKey,
+      source_mode: sourceMode,
+      overall_status: evaluation.overall_status,
+      risk_tier: evaluation.risk_tier,
+      audit_score: evaluation.audit_score,
+      approval_status: evaluation.required_approval_levels > 1 ? 'pending_l1' : 'pending',
+      required_approval_levels: evaluation.required_approval_levels,
+      current_approval_level: 0,
+      missing_documents: evaluation.missing_documents,
+      summary: evaluation.summary,
+      ai_recommendation: evaluation.ai_recommendation,
+      p4_handoff_ready: false,
+      p4_traceability_key: evaluation.p4_traceability_key
+    })
+    .select('*')
+    .single();
+
+  if (runErr) return fail(`Could not save audit run: ${runErr.message}`);
+
+  const docRowsToInsert = extractedDocs.map((d) => ({
+    organisation_id: ctx.orgId,
+    legal_entity_id: ctx.entityId,
+    stock_book_id: ctx.stockBookId,
+    audit_run_id: runRow.id,
+    doc_type: d.doc_type,
+    doc_number: String(d.extracted_header?.doc_number || d.extracted_header?.invoice_number || ''),
+    doc_date: normalizeDate(d.extracted_header?.doc_date),
+    party_name: String(d.extracted_header?.party_name || ''),
+    party_tax_id: String(d.extracted_header?.party_tax_id || ''),
+    traceability_key: String(d.extracted_header?.traceability_key || ''),
+    total_amount: toNumber(d.extracted_header?.total_amount),
+    currency: String(d.extracted_header?.currency || ctx.org.currency || 'INR'),
+    source_mode: d.source_mode,
+    file_name: d.fileName || '',
+    storage_path: d.storage_path || '',
+    page_count: d.page_count || 0,
+    ocr_confidence: d.ocr_confidence,
+    extracted_header: d.extracted_header || {},
+    line_items: d.line_items || [],
+    source_data: d.source_data || {},
+    custom_fields: d.custom_fields || {},
+    is_correction: false,
+    created_by: params.actor?.name || 'system'
+  }));
+
+  const { data: insertedDocs, error: docErr } = await supabase.from(tbl.docs).insert(docRowsToInsert).select('*');
+  if (docErr) return fail(`Could not save audit documents: ${docErr.message}`);
+
+  if (evaluation.checks.length > 0) {
+    await supabase.from(tbl.checks).insert(
+      evaluation.checks.map((c) => ({
+        organisation_id: ctx.orgId,
+        audit_run_id: runRow.id,
+        ...c
+      }))
+    );
+  }
+
+  if (evaluation.exceptions.length > 0) {
+    await supabase.from(tbl.exceptions).insert(
+      evaluation.exceptions.map((e) => ({
+        organisation_id: ctx.orgId,
+        legal_entity_id: ctx.entityId,
+        stock_book_id: ctx.stockBookId,
+        audit_run_id: runRow.id,
+        document_id: e.document_id || null,
+        exception_type: e.exception_type,
+        severity: e.severity,
+        title: e.title,
+        description: e.description || '',
+        ai_suggested_action: e.ai_suggested_action || {},
+        resolution_status: 'open'
+      }))
+    );
+  }
+
+  await supabase.from(tbl.approvals).insert({
+    organisation_id: ctx.orgId,
+    legal_entity_id: ctx.entityId,
+    stock_book_id: ctx.stockBookId,
+    audit_run_id: runRow.id,
+    event_type: sourceMode === 'manual' ? 'manual_entered' : 'ocr_extracted',
+    decision: 'info',
+    approval_level: 0,
+    risk_tier: evaluation.risk_tier,
+    actor_id: params.actor?.id || 'system',
+    actor_name: params.actor?.name || 'System',
+    actor_role: params.actor?.role || 'operator',
+    comments: `Audit evaluated (${evaluation.overall_status}, score ${evaluation.audit_score}%).`,
+    payload: { doc_count: insertedDocs?.length || 0, pages_charged: totalPagesToCharge }
+  });
+
+  return {
+    success: true,
+    run: runRow,
+    documents: insertedDocs || [],
+    checks: evaluation.checks,
+    exceptions: evaluation.exceptions,
+    quota: quotaResult
+  };
+}
+
+export async function runAuditDashboard(params = {}) {
+  const ctx = await resolveOrgContext(params);
+  if (ctx.error) return fail(ctx.error);
+
+  const supabase = getDb();
+  const tbl = orgTables(ctx.orgSlug);
+  const [runsRes, excRes, quota] = await Promise.all([
+    supabase.from(tbl.runs).select('*').eq('organisation_id', ctx.orgId).order('created_at', { ascending: false }),
+    supabase.from(tbl.exceptions).select('*').eq('organisation_id', ctx.orgId).order('created_at', { ascending: false }),
+    computeQuotaSummary(ctx.orgId, ctx.profile.plan_tier)
+  ]);
+
+  if (runsRes.error) return fail(`Could not load P3 dashboard: ${runsRes.error.message}`);
+
+  let runs = runsRes.data || [];
+  if (params.auditType) runs = runs.filter((r) => r.audit_type === params.auditType);
+  if (params.statusFilter) runs = runs.filter((r) => r.overall_status === params.statusFilter);
+  if (params.search) {
+    const q = String(params.search).toLowerCase();
+    runs = runs.filter(
+      (r) =>
+        String(r.reference_key || '').toLowerCase().includes(q) ||
+        String(r.p4_traceability_key || '').toLowerCase().includes(q) ||
+        String(r.summary || '').toLowerCase().includes(q)
+    );
+  }
+
+  const allRuns = runsRes.data || [];
+  const exceptions = excRes.data || [];
+
+  const metrics = {
+    total_audits: allRuns.length,
+    passed_audits: allRuns.filter((r) => r.overall_status === 'match').length,
+    issues_audits: allRuns.filter((r) => ['partial_match', 'mismatch'].includes(r.overall_status)).length,
+    critical_audits: allRuns.filter((r) => r.overall_status === 'critical').length,
+    held_quota_audits: allRuns.filter((r) => r.overall_status === 'held_quota').length,
+    pending_approvals: allRuns.filter((r) => !['approved', 'rejected'].includes(r.approval_status)).length,
+    open_exceptions: exceptions.filter((e) => e.resolution_status === 'open').length
+  };
+
+  return {
+    success: true,
+    org: { id: ctx.orgId, slug: ctx.orgSlug, name: ctx.org.organization_name },
+    profile: ctx.profile,
+    metrics,
+    runs: params.limit ? runs.slice(0, Number(params.limit)) : runs,
+    exceptions,
+    quota
+  };
+}
+
+export async function runAuditRunDetail(params = {}) {
+  const ctx = await resolveOrgContext(params);
+  if (ctx.error) return fail(ctx.error);
+  if (!params.runId) return fail('runId is required.');
+
+  const supabase = getDb();
+  const tbl = orgTables(ctx.orgSlug);
+  const [runRes, docsRes, checksRes, excRes, apprRes, gstRes] = await Promise.all([
+    supabase.from(tbl.runs).select('*').eq('id', params.runId).limit(1).single(),
+    supabase.from(tbl.docs).select('*').eq('audit_run_id', params.runId),
+    supabase.from(tbl.checks).select('*').eq('audit_run_id', params.runId),
+    supabase.from(tbl.exceptions).select('*').eq('audit_run_id', params.runId),
+    supabase.from(tbl.approvals).select('*').eq('audit_run_id', params.runId),
+    supabase.from(tbl.gst).select('*').eq('audit_run_id', params.runId)
+  ]);
+
+  if (runRes.error || !runRes.data) return fail('Audit run not found.');
+
+  const allDocs = docsRes.data || [];
+  return {
+    success: true,
+    run: runRes.data,
+    documents: allDocs,
+    effectiveDocuments: getEffectiveDocuments(allDocs),
+    checks: checksRes.data || [],
+    exceptions: excRes.data || [],
+    approvals: apprRes.data || [],
+    gst: gstRes.data || []
+  };
+}
+
+/**
+ * Append-only document correction: creates a new document row beside the original (supersedes_document_id)
+ * and re-runs verification checks across the latest effective documents.
+ */
+export async function runAuditCorrectDocument(params = {}) {
+  const ctx = await resolveOrgContext(params);
+  if (ctx.error) return fail(ctx.error);
+  if (!params.runId || !params.originalDocumentId) return fail('runId and originalDocumentId are required.');
+
+  const supabase = getDb();
+  const tbl = orgTables(ctx.orgSlug);
+
+  const [{ data: runRow }, { data: allDocs }, { data: masterParties }, { data: masterItems }] = await Promise.all([
+    supabase.from(tbl.runs).select('*').eq('id', params.runId).limit(1).single(),
+    supabase.from(tbl.docs).select('*').eq('audit_run_id', params.runId),
+    supabase.from('audit_master_parties').select('*').eq('organisation_id', ctx.orgId),
+    supabase.from('audit_master_items').select('*').eq('organisation_id', ctx.orgId)
+  ]);
+
+  if (!runRow) return fail('Audit run not found.');
+  const origDoc = (allDocs || []).find((d) => d.id === params.originalDocumentId);
+  if (!origDoc) return fail('Original document not found in this audit run.');
+
+  const mergedHeader = { ...(origDoc.extracted_header || {}), ...(params.correctedFields || {}) };
+  const mergedCustom = { ...(origDoc.custom_fields || {}), ...(params.correctedCustomFields || {}) };
+
+  const { data: newDoc, error: insErr } = await supabase
+    .from(tbl.docs)
+    .insert({
+      organisation_id: ctx.orgId,
+      legal_entity_id: origDoc.legal_entity_id,
+      stock_book_id: origDoc.stock_book_id,
+      audit_run_id: runRow.id,
+      doc_type: origDoc.doc_type,
+      doc_number: String(mergedHeader.doc_number || mergedHeader.invoice_number || origDoc.doc_number || ''),
+      doc_date: normalizeDate(mergedHeader.doc_date) || origDoc.doc_date,
+      party_name: String(mergedHeader.party_name || origDoc.party_name || ''),
+      party_tax_id: String(mergedHeader.party_tax_id || origDoc.party_tax_id || ''),
+      traceability_key: String(mergedHeader.traceability_key || origDoc.traceability_key || ''),
+      total_amount: toNumber(mergedHeader.total_amount) ?? origDoc.total_amount,
+      currency: origDoc.currency,
+      source_mode: 'manual',
+      file_name: origDoc.file_name,
+      storage_path: origDoc.storage_path,
+      page_count: 0,
+      ocr_confidence: 1.0,
+      extracted_header: mergedHeader,
+      line_items: params.lineItems || origDoc.line_items || [],
+      source_data: origDoc.source_data || {},
+      custom_fields: mergedCustom,
+      supersedes_document_id: origDoc.id,
+      is_correction: true,
+      correction_reason: params.correctionReason || 'Human-confirmed correction',
+      created_by: params.actor?.name || 'reviewer'
+    })
+    .select('*')
+    .single();
+
+  if (insErr) return fail(`Could not append correction entry: ${insErr.message}`);
+
+  const effectiveDocs = getEffectiveDocuments([...(allDocs || []), newDoc]);
+  const evaluation = evaluateAuditRun({
+    auditType: runRow.audit_type,
+    planTier: ctx.profile.plan_tier,
+    profile: ctx.profile,
+    documents: effectiveDocs,
+    masterParties: masterParties || [],
+    masterItems: masterItems || []
+  });
+
+  await supabase.from(tbl.checks).delete().eq('audit_run_id', runRow.id);
+  if (evaluation.checks.length > 0) {
+    await supabase.from(tbl.checks).insert(
+      evaluation.checks.map((c) => ({ organisation_id: ctx.orgId, audit_run_id: runRow.id, ...c }))
+    );
+  }
+
+  await supabase
+    .from(tbl.runs)
+    .update({
+      overall_status: evaluation.overall_status,
+      risk_tier: evaluation.risk_tier,
+      audit_score: evaluation.audit_score,
+      required_approval_levels: evaluation.required_approval_levels,
+      summary: evaluation.summary,
+      ai_recommendation: evaluation.ai_recommendation,
+      p4_traceability_key: evaluation.p4_traceability_key,
+      updated_at: new Date().toISOString()
+    })
+    .eq('id', runRow.id);
+
+  await supabase.from(tbl.approvals).insert({
+    organisation_id: ctx.orgId,
+    legal_entity_id: runRow.legal_entity_id,
+    stock_book_id: runRow.stock_book_id,
+    audit_run_id: runRow.id,
+    document_id: newDoc.id,
+    event_type: 'correction_applied',
+    decision: 'info',
+    approval_level: runRow.current_approval_level || 0,
+    risk_tier: evaluation.risk_tier,
+    actor_id: params.actor?.id || 'reviewer',
+    actor_name: params.actor?.name || 'Reviewer',
+    comments: params.correctionReason || 'Appended corrected document entry beside original.',
+    payload: { supersedes_document_id: origDoc.id, corrected_fields: params.correctedFields || {} }
+  });
+
+  return { success: true, correctionDocument: newDoc, evaluation };
+}
+
+/**
+ * Human Approve / Reject / Request Correction decision (append-only approval trail).
+ */
+export async function runAuditDecide(params = {}) {
+  const ctx = await resolveOrgContext(params);
+  if (ctx.error) return fail(ctx.error);
+
+  const decision = String(params.decision || '').toLowerCase();
+  if (!['approve', 'reject', 'request_correction'].includes(decision)) {
+    return fail('decision must be approve, reject, or request_correction.');
+  }
+
+  const targetIds = Array.isArray(params.batchRunIds) && params.batchRunIds.length > 0
+    ? params.batchRunIds
+    : params.runId
+      ? [params.runId]
+      : [];
+  if (targetIds.length === 0) return fail('runId or batchRunIds is required.');
+
+  const isBatch = Array.isArray(params.batchRunIds) && params.batchRunIds.length > 0;
+  const supabase = getDb();
+  const tbl = orgTables(ctx.orgSlug);
+  const caps = getPlanCapabilities(ctx.profile.plan_tier);
+  const results = [];
+
+  for (const id of targetIds) {
+    const { data: runRow } = await supabase.from(tbl.runs).select('*').eq('id', id).limit(1).single();
+    if (!runRow) return fail(`Audit run ${id} not found.`);
+
+    if (isBatch && (!caps.batchCleanApproval || !runRow.ai_recommendation?.batch_approvable)) {
+      return fail(`Run ${runRow.reference_key} is not eligible for clean known-vendor batch approval.`);
+    }
+
+    if (
+      decision === 'approve' &&
+      caps.multiLevelApproval &&
+      runRow.risk_tier === 'high' &&
+      !String(params.reviewerNote || '').trim()
+    ) {
+      return fail('A reviewer note is mandatory before approving a high-risk Enterprise audit.');
+    }
+
+    let nextApprovalStatus = runRow.approval_status;
+    let nextLevel = Number(runRow.current_approval_level || 0);
+    const reqLevels = Number(runRow.required_approval_levels || 1);
+    let eventType = 'approval_l1';
+    let p4Ready = false;
+
+    if (decision === 'approve') {
+      nextLevel = Math.min(reqLevels, nextLevel + 1);
+      if (nextLevel >= reqLevels) {
+        nextApprovalStatus = 'approved';
+        p4Ready = runRow.audit_type === 'purchase' && runRow.overall_status !== 'critical' && Boolean(runRow.p4_traceability_key);
+      } else {
+        nextApprovalStatus = `pending_l${nextLevel + 1}`;
+      }
+      eventType = isBatch ? 'batch_approved' : `approval_l${Math.min(3, Math.max(1, nextLevel))}`;
+    } else if (decision === 'reject') {
+      nextApprovalStatus = 'rejected';
+      eventType = 'rejected';
+    } else {
+      nextApprovalStatus = 'correction_requested';
+      eventType = 'correction_proposed';
+    }
+
+    await supabase
+      .from(tbl.runs)
+      .update({
+        approval_status: nextApprovalStatus,
+        current_approval_level: nextLevel,
+        p4_handoff_ready: p4Ready,
+        updated_at: new Date().toISOString()
+      })
+      .eq('id', runRow.id);
+
+    await supabase.from(tbl.approvals).insert({
+      organisation_id: ctx.orgId,
+      legal_entity_id: runRow.legal_entity_id,
+      stock_book_id: runRow.stock_book_id,
+      audit_run_id: runRow.id,
+      event_type: eventType,
+      decision,
+      approval_level: nextLevel,
+      risk_tier: runRow.risk_tier,
+      reviewer_note: params.reviewerNote || '',
+      comments: params.comments || '',
+      actor_id: params.actor?.id || 'reviewer',
+      actor_name: params.actor?.name || 'Reviewer',
+      actor_role: params.actor?.role || 'manager'
+    });
+
+    if (p4Ready) {
+      await supabase.from(tbl.approvals).insert({
+        organisation_id: ctx.orgId,
+        legal_entity_id: runRow.legal_entity_id,
+        stock_book_id: runRow.stock_book_id,
+        audit_run_id: runRow.id,
+        event_type: 'p4_handed_off',
+        decision: 'info',
+        approval_level: nextLevel,
+        risk_tier: runRow.risk_tier,
+        actor_id: 'system',
+        actor_name: 'Platform Handoff',
+        comments: `Approved purchase document ready for P4 lot creation (traceability key: ${runRow.p4_traceability_key}).`,
+        payload: { p4_traceability_key: runRow.p4_traceability_key }
+      });
+    }
+
+    results.push({ id: runRow.id, approval_status: nextApprovalStatus, current_approval_level: nextLevel, p4_handoff_ready: p4Ready });
+  }
+
+  return { success: true, results };
+}
+
+export async function runAuditResolveException(params = {}) {
+  const ctx = await resolveOrgContext(params);
+  if (ctx.error) return fail(ctx.error);
+  if (!params.exceptionId) return fail('exceptionId is required.');
+
+  const status = String(params.resolutionStatus || 'acknowledged').toLowerCase();
+  if (!['open', 'acknowledged', 'corrected', 'dismissed'].includes(status)) {
+    return fail('Invalid resolutionStatus.');
+  }
+
+  const tbl = orgTables(ctx.orgSlug);
+  const { data, error } = await getDb()
+    .from(tbl.exceptions)
+    .update({
+      resolution_status: status,
+      resolved_by: params.actor?.name || 'reviewer',
+      resolution_note: params.resolutionNote || '',
+      resolved_at: new Date().toISOString()
+    })
+    .eq('id', params.exceptionId)
+    .select('*')
+    .single();
+
+  if (error) return fail(`Could not update exception: ${error.message}`);
+  return { success: true, exception: data };
+}
+
+export async function runAuditGstReconcile(params = {}) {
+  const ctx = await resolveOrgContext(params);
+  if (ctx.error) return fail(ctx.error);
+  const caps = getPlanCapabilities(ctx.profile.plan_tier);
+  if (!caps.gstEnabled) return fail('GST (India) cross-check requires an Enterprise plan.');
+
+  const returnType = params.returnType === 'GSTR-1' ? 'GSTR-1' : 'GSTR-2B';
+  const filingPeriod = String(params.filingPeriod || '').trim() || new Date().toISOString().slice(0, 7);
+  const sourceMethod = params.sourceMethod === 'direct_pull' ? 'direct_pull' : 'monthly_upload';
+  const records = Array.isArray(params.records) ? params.records : [];
+  if (records.length === 0) return fail('At least one GST record is required.');
+
+  const supabase = getDb();
+  const tbl = orgTables(ctx.orgSlug);
+  const { data: docs } = await supabase.from(tbl.docs).select('*');
+  const effectiveDocs = getEffectiveDocuments(docs || []);
+
+  const rowsToInsert = records.map((rec) => {
+    const invNorm = normalizeIdentifier(rec.invoice_number);
+    const gstinNorm = normalizeIdentifier(rec.counterparty_gstin);
+    const matchedDoc = effectiveDocs.find(
+      (d) =>
+        (d.doc_type === 'invoice' || d.doc_type === 'sales_invoice') &&
+        normalizeIdentifier(d.doc_number) === invNorm
+    );
+
+    let reconStatus = 'missing';
+    const discrepancies = [];
+    if (matchedDoc) {
+      const docTaxId = normalizeIdentifier(matchedDoc.party_tax_id);
+      const docTotal = toNumber(matchedDoc.total_amount);
+      const gstTotal = toNumber(rec.total_value);
+      if (gstinNorm && docTaxId && gstinNorm !== docTaxId) {
+        discrepancies.push(`GSTIN differs: doc=${docTaxId}, ${returnType}=${gstinNorm}`);
+      }
+      if (docTotal !== null && gstTotal !== null && Math.abs(docTotal - gstTotal) > 2) {
+        discrepancies.push(`Total differs: doc=${docTotal}, ${returnType}=${gstTotal}`);
+      }
+      reconStatus = discrepancies.length === 0 ? 'matched' : 'different';
+    }
+
+    return {
+      organisation_id: ctx.orgId,
+      legal_entity_id: ctx.entityId,
+      audit_run_id: matchedDoc?.audit_run_id || null,
+      return_type: returnType,
+      filing_period: filingPeriod,
+      source_method: sourceMethod,
+      counterparty_gstin: rec.counterparty_gstin || '',
+      invoice_number: rec.invoice_number || '',
+      invoice_date: normalizeDate(rec.invoice_date),
+      taxable_value: toNumber(rec.taxable_value),
+      tax_amount: toNumber(rec.tax_amount),
+      total_value: toNumber(rec.total_value),
+      recon_status: reconStatus,
+      discrepancies,
+      raw_record: rec
+    };
+  });
+
+  const { data: inserted, error } = await supabase.from(tbl.gst).insert(rowsToInsert).select('*');
+  if (error) return fail(`Could not save GST reconciliation: ${error.message}`);
+
+  return {
+    success: true,
+    summary: {
+      total: inserted.length,
+      matched: inserted.filter((r) => r.recon_status === 'matched').length,
+      different: inserted.filter((r) => r.recon_status === 'different').length,
+      missing: inserted.filter((r) => r.recon_status === 'missing').length
+    },
+    records: inserted
+  };
+}
+
+export async function runAuditAnalytics(params = {}) {
+  const ctx = await resolveOrgContext(params);
+  if (ctx.error) return fail(ctx.error);
+
+  const supabase = getDb();
+  const tbl = orgTables(ctx.orgSlug);
+  const [runsRes, docsRes, checksRes] = await Promise.all([
+    supabase.from(tbl.runs).select('*').eq('organisation_id', ctx.orgId),
+    supabase.from(tbl.docs).select('*').eq('organisation_id', ctx.orgId),
+    supabase.from(tbl.checks).select('*').eq('organisation_id', ctx.orgId)
+  ]);
+
+  const runs = runsRes.data || [];
+  const docs = getEffectiveDocuments(docsRes.data || []);
+  const checks = checksRes.data || [];
+
+  const total = runs.length;
+  const passed = runs.filter((r) => r.overall_status === 'match').length;
+  const successRatePct = total > 0 ? Number(((passed / total) * 100).toFixed(1)) : 0;
+
+  // Supplier / party issue breakdown (feeds P5 analytics on Growth+)
+  const runMap = new Map(runs.map((r) => [r.id, r]));
+  const supplierStats = {};
+  for (const doc of docs) {
+    const party = doc.party_name || 'Unknown';
+    const r = runMap.get(doc.audit_run_id);
+    if (!r) continue;
+    supplierStats[party] ||= { party, total_runs: new Set(), issue_runs: new Set(), critical_runs: new Set() };
+    supplierStats[party].total_runs.add(r.id);
+    if (r.overall_status !== 'match') supplierStats[party].issue_runs.add(r.id);
+    if (r.overall_status === 'critical') supplierStats[party].critical_runs.add(r.id);
+  }
+
+  const supplierIssues = Object.values(supplierStats).map((s) => ({
+    party: s.party,
+    total_audits: s.total_runs.size,
+    issue_audits: s.issue_runs.size,
+    critical_audits: s.critical_runs.size
+  }));
+
+  const categoryBreakdown = {};
+  for (const c of checks) {
+    categoryBreakdown[c.category] ||= { category: c.category, total: 0, mismatches: 0 };
+    categoryBreakdown[c.category].total++;
+    if (c.status !== 'match') categoryBreakdown[c.category].mismatches++;
+  }
+
+  return {
+    success: true,
+    summary: {
+      total_audits: total,
+      passed_audits: passed,
+      error_rate_pct: total > 0 ? Number((((total - passed) / total) * 100).toFixed(1)) : 0,
+      success_rate_pct: successRatePct
+    },
+    supplierIssues,
+    categoryBreakdown: Object.values(categoryBreakdown)
+  };
+}
