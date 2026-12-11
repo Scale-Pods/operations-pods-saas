@@ -323,3 +323,52 @@ test('expected quantity follows a customer whose orders have shrunk', () => {
   const p = predictCustomer(orders, { today: '2026-02-10' });
   assert.equal(p.quantity, 20);
 });
+
+const { inspectSource, missingColumnIssues } = await import('../server/ingestIssues.mjs');
+const { explainError } = await import('../shared/uploadIssues.mjs');
+const { heuristicMapping } = await import('../server/ingestUtils.mjs');
+const sourceOf = (name, records) => ({ name, records, headers: Object.keys(records[0]) });
+
+test('bad rows in a sales file are reported with the reason and how to fix it', () => {
+  const source = sourceOf('sales', [
+    { 'Customer Name': 'ABC', 'Order Date': '15/04/2026', Quantity: '10' },
+    { 'Customer Name': '', 'Order Date': '16/04/2026', Quantity: '5' },
+    { 'Customer Name': 'XYZ', 'Order Date': 'next week', Quantity: '5' },
+    { 'Customer Name': 'XYZ', 'Order Date': '', Quantity: 'ten' },
+    { 'Customer Name': 'XYZ', 'Order Date': '15/04/2031', Quantity: '4' }
+  ]);
+  const found = inspectSource({ source, mapping: heuristicMapping(source.headers, source.records), isPivot: false, kind: 'orders', today: '2026-12-11' });
+  const titles = found.map((i) => i.title).join(' | ');
+  for (const expected of [/1 row skipped: no customer name/, /1 row without an order date/, /1 row with a date we can’t read/, /1 row dated in the future/, /“Quantity” isn’t a number/]) {
+    assert.match(titles, expected);
+  }
+  assert.ok(found.every((i) => i.file === 'sales' && i.reason && i.steps.length));
+  assert.match(found.find((i) => /can’t read/.test(i.title)).reason, /row 3 \(“next week”\)/);
+});
+
+test('a clean sales file raises nothing', () => {
+  const source = sourceOf('sales', ['01', '02', '03', '04'].map((m) => ({ 'Customer Name': 'ABC', 'Order Date': `15/${m}/2026`, Quantity: '10' })));
+  assert.deepEqual(inspectSource({ source, mapping: heuristicMapping(source.headers, source.records), isPivot: false, kind: 'orders', today: '2026-12-11' }), []);
+});
+
+test('contact list problems and unmatched names are reported', () => {
+  const source = sourceOf('contacts', [
+    { 'Customer Name': 'ABC Traders', Phone: '9000000000', Email: 'not-an-email' },
+    { 'Customer Name': 'New Co', Phone: '', Email: '' }
+  ]);
+  const found = inspectSource({ source, mapping: heuristicMapping(source.headers, source.records), isPivot: false, kind: 'contacts', knownCustomers: new Set(['abc traders']) });
+  const titles = found.map((i) => i.title).join(' | ');
+  assert.match(titles, /without a phone or email/);
+  assert.match(titles, /email address that looks wrong/);
+  assert.match(titles, /1 name on this list/);
+});
+
+test('missing columns and server errors become plain instructions', () => {
+  const missing = missingColumnIssues({ name: 'x', headers: ['Foo'] }, ['customer_name_col', 'order_date_col']);
+  assert.equal(missing.length, 2);
+  assert.match(missing[0].reason, /Columns we found: Foo/);
+  assert.match(explainError('s', 'Could not read the Google Sheet. Set sharing to "Anyone with the link can view".').title, /can’t open this Google Sheet/);
+  assert.match(explainError('s', 'Tab "Jan" not found. Available tabs: Feb, Mar').reason, /Feb, Mar/);
+  assert.match(explainError('s', 'The server ran out of time.').title, /took too long/);
+  assert.ok(explainError('s', 'something odd').steps.length);
+});

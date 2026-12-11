@@ -256,9 +256,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
             className="liquid-glass-input w-full rounded-lg px-2.5 py-2 text-xs font-medium cursor-pointer"
           >
             <option value="free">Free</option>
-            <option value="basic">Basic Â· WhatsApp</option>
-            <option value="growth">Growth Â· 450 voice credits</option>
-            <option value="enterprise">Enterprise Â· 2,250 voice credits</option>
+            <option value="basic">Basic · WhatsApp</option>
+            <option value="growth">Growth · 450 voice credits</option>
+            <option value="enterprise">Enterprise · 2,250 voice credits</option>
           </select>
         </div>
       </aside>

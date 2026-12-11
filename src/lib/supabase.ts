@@ -1,5 +1,6 @@
 // Browser-side data layer. All database access goes through the server (/api/crr/*),
 // so no Supabase key is ever shipped to the browser.
+import { explainError, type UploadIssue } from '../../shared/uploadIssues.mjs';
 import {
   SheetConfig,
   TenantOrganization,
@@ -153,6 +154,7 @@ const ingestRequest = async (params: {
   needsConfirmation?: boolean;
   mappingWarning?: { source: string; mapping: Record<string, any>; missing: string[] };
   skippedRows?: { noCustomer: number; noDate: number; zeroQty: number };
+  issues?: UploadIssue[];
 }> => {
   try {
     const res = await fetch('/api/crr/ingest', {
@@ -168,33 +170,33 @@ const ingestRequest = async (params: {
 
 /**
  * Sends one sheet per request. Hosted servers limit how long a request may run and how big it
- * may be, so a workbook with several tabs must not go up in one piece.
+ * may be, so several files must not go up in one piece. A file with a problem does not stop
+ * the others; its problem is returned in `issues`.
  */
-export const triggerDirectCrrIngest = async (
-  params: Parameters<typeof ingestRequest>[0]
-): ReturnType<typeof ingestRequest> => {
+export const triggerDirectCrrIngest = async (params: Parameters<typeof ingestRequest>[0]) => {
   const withData = params.sheets.filter(s => s.parsedRows?.length || s.fileBase64 || s.url?.startsWith('http'));
-  if (withData.length <= 1) {
-    return ingestRequest({ ...params, sheets: withData.length ? withData : params.sheets });
-  }
+  const batches = withData.length ? withData.map(s => [s]) : [params.sheets];
 
   const total = {
     success: false,
+    error: undefined as string | undefined,
     customersCount: 0,
     ordersUpserted: 0,
     recordsUpserted: 0,
     columnsAdded: 0,
     warnings: [] as string[],
+    issues: [] as UploadIssue[],
+    failedSheetIds: [] as string[],
     skippedRows: { noCustomer: 0, noDate: 0, zeroQty: 0 }
   };
-  const failures: string[] = [];
 
-  for (const sheet of withData) {
-    const res = await ingestRequest({ ...params, sheets: [sheet] });
-    // A column question stops here; answering it runs the whole sync again, which is safe to repeat
-    if (res.needsConfirmation) return res;
+  for (const batch of batches) {
+    const res = await ingestRequest({ ...params, sheets: batch });
+    total.issues.push(...(res.issues || []));
     if (!res.success) {
-      failures.push(`${sheet.name}: ${res.error || 'failed'}`);
+      if (!res.issues?.length) total.issues.push(explainError(batch[0]?.name || 'Your upload', res.error));
+      total.failedSheetIds.push(...batch.map(s => s.id));
+      total.error = res.error;
       continue;
     }
     total.success = true;
@@ -208,8 +210,8 @@ export const triggerDirectCrrIngest = async (
     total.skippedRows.zeroQty += res.skippedRows?.zeroQty || 0;
   }
 
-  if (!total.success) return { success: false, error: failures.join(' ') };
-  return { ...total, warnings: [...new Set([...total.warnings, ...failures])] };
+  total.warnings = [...new Set(total.warnings)];
+  return total;
 };
 
 export const triggerDirectCrrPredict = async (params: {

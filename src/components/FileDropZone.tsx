@@ -3,8 +3,12 @@ import * as XLSX from 'xlsx';
 import { UploadCloud, FileSpreadsheet, FileText, CheckCircle2, AlertCircle } from 'lucide-react';
 import { SheetConfig } from '../types';
 import { parseWorkbook } from '../../shared/sheetParse.mjs';
+import { fileIssues, type UploadIssue } from '../../shared/uploadIssues.mjs';
+import { UploadIssues } from './UploadIssues';
 
 const MAX_ROWS = 50000;
+// A PDF travels inside the request, which hosted servers cap at about 4 MB
+const MAX_PDF_MB = 3;
 
 interface FileDropZoneProps {
   onFilesParsed: (newSources: SheetConfig[]) => void;
@@ -19,7 +23,7 @@ export const FileDropZone: React.FC<FileDropZoneProps> = ({
 }) => {
   const [isDragging, setIsDragging] = useState(false);
   const [selectedType, setSelectedType] = useState<'previous_orders' | 'customer_contacts' | 'custom'>(defaultType);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [issues, setIssues] = useState<UploadIssue[]>([]);
   const [recentFiles, setRecentFiles] = useState<string[]>([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -37,16 +41,24 @@ export const FileDropZone: React.FC<FileDropZoneProps> = ({
 
   const processFiles = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
-    setErrorMsg(null);
+    setIssues([]);
+    setRecentFiles([]);
+    const found: UploadIssue[] = [];
     const parsedSources: SheetConfig[] = [];
     const addedNames: string[] = [];
 
     for (const file of Array.from(fileList)) {
-      const ext = file.name.split('.').pop()?.toLowerCase() || '';
+      const ext = file.name.includes('.') ? file.name.split('.').pop()!.toLowerCase() : '';
+      if (file.size === 0) {
+        found.push(fileIssues.empty(file.name));
+        continue;
+      }
 
+      // One broken file must not stop the others
+      try {
       if (ext === 'pdf') {
-        if (file.size > 15 * 1024 * 1024) {
-          setErrorMsg(`${file.name} exceeds 15 MB limit.`);
+        if (file.size > MAX_PDF_MB * 1024 * 1024) {
+          found.push(fileIssues.pdfTooLarge(file.name, (file.size / 1024 / 1024).toFixed(1)));
           continue;
         }
         const base64 = await readAsBase64(file);
@@ -76,6 +88,10 @@ export const FileDropZone: React.FC<FileDropZoneProps> = ({
           : Array.isArray(parsed?.rows)
           ? parsed.rows
           : [parsed];
+        if (jsonRows.length === 0 || typeof jsonRows[0] !== 'object' || jsonRows[0] === null) {
+          found.push(fileIssues.noRows(file.name));
+          continue;
+        }
         const headers = jsonRows.length > 0 && typeof jsonRows[0] === 'object' ? Object.keys(jsonRows[0]) : [];
 
         parsedSources.push({
@@ -99,16 +115,17 @@ export const FileDropZone: React.FC<FileDropZoneProps> = ({
         const isText = ext === 'csv' || ext === 'tsv';
         const tabs = parseWorkbook(XLSX, isText ? await file.text() : await file.arrayBuffer(), { isText });
         if (tabs.length === 0) {
-          setErrorMsg(`${file.name} has no data rows.`);
+          found.push(fileIssues.noRows(file.name));
           continue;
         }
+        if (tabs.length > 1) found.push(fileIssues.manyTabs(file.name, tabs.map((t) => t.name)));
 
         const baseName = file.name.replace(/\.[^.]+$/, '');
         for (const tab of tabs) {
           const { headers, rows, headerRow } = tab;
           const displayName = tabs.length > 1 ? `${baseName} (${tab.name})` : baseName;
           if (rows.length > MAX_ROWS) {
-            setErrorMsg(`${displayName} has ${rows.length.toLocaleString()} rows; only the first ${MAX_ROWS.toLocaleString()} will be imported. Split the file to import the rest.`);
+            found.push(fileIssues.tooManyRows(displayName, rows.length, MAX_ROWS));
           }
 
           parsedSources.push({
@@ -130,9 +147,16 @@ export const FileDropZone: React.FC<FileDropZoneProps> = ({
           addedNames.push(`${file.name}${tabs.length > 1 ? ` [${tab.name}]` : ''} (${rows.length} rows)`);
         }
       } else {
-        setErrorMsg(`Unsupported file format: .${ext}. Please drop CSV, Excel (.xlsx/.xls), PDF, or JSON files.`);
+        found.push(fileIssues.unsupported(file.name, ext));
+      }
+      } catch (err: any) {
+        if (/password|encrypt/i.test(String(err?.message))) found.push(fileIssues.protected(file.name));
+        else if (ext === 'json') found.push(fileIssues.badJson(file.name));
+        else found.push(fileIssues.unreadable(file.name));
       }
     }
+
+    setIssues(found);
 
     if (parsedSources.length > 0) {
       setRecentFiles(addedNames);
@@ -155,9 +179,9 @@ export const FileDropZone: React.FC<FileDropZoneProps> = ({
             onChange={(e) => setSelectedType(e.target.value as any)}
             className="liquid-glass-input min-h-[36px] px-2.5 py-1 rounded-lg text-xs font-medium cursor-pointer"
           >
+            <option value="custom">Auto-detect (best for mixed files)</option>
             <option value="previous_orders">Previous Orders</option>
             <option value="customer_contacts">Customer Contacts</option>
-            <option value="custom">Custom / Catalog / Other</option>
           </select>
         </div>
       </div>
@@ -208,16 +232,11 @@ export const FileDropZone: React.FC<FileDropZoneProps> = ({
           Drop your <span className="text-cyan-300">.CSV</span>, <span className="text-emerald-300">.XLSX / .XLS</span>, or <span className="text-purple-300">.PDF</span> files here, or click to browse
         </p>
         <p className="helper-text mt-1">
-          Columns &amp; rows are auto-detected for Excel/CSV; PDFs are parsed directly by Claude AI (max 15 MB)
+          Columns &amp; rows are auto-detected for Excel/CSV; PDFs are parsed directly by Claude AI (max 3 MB). You can drop several files at once
         </p>
       </div>
 
-      {errorMsg && (
-        <div className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
-          <AlertCircle className="w-4 h-4 shrink-0" />
-          <span>{errorMsg}</span>
-        </div>
-      )}
+      <UploadIssues issues={issues} onDismiss={() => setIssues([])} />
 
       {recentFiles.length > 0 && (
         <div className="p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">

@@ -15,6 +15,8 @@ import {
   toNumber
 } from './ingestUtils.mjs';
 import { predictCustomer } from './predictionEngine.mjs';
+import { inspectSource, missingColumnIssues } from './ingestIssues.mjs';
+import { explainError, makeIssue } from '../shared/uploadIssues.mjs';
 import { findDataEnd, isMonthlyData, trainReorderModel } from './reorderModel.mjs';
 import { supabaseConfig } from './supabaseServer.mjs';
 
@@ -339,6 +341,7 @@ export async function runCrrIngest({ orgId, orgSlug, orgName, industry, sheets, 
   const tabularSources = [];
   const pdfDocuments = [];
   const warnings = [];
+  const issues = [];
 
   for (const sheet of sheets || []) {
     if ((sheet.sourceKind === 'pdf' || sheet.fileName?.toLowerCase().endsWith('.pdf')) && sheet.fileBase64) {
@@ -359,7 +362,7 @@ export async function runCrrIngest({ orgId, orgSlug, orgName, industry, sheets, 
       });
     } else if (sheet.url && sheet.url.startsWith('http')) {
       const fetched = await fetchGoogleSheetData(sheet);
-      if (fetched.error) warnings.push(`${sheet.name}: ${fetched.error}`);
+      if (fetched.error) issues.push(explainError(sheet.name, fetched.error));
       else tabularSources.push({ ...fetched, id: sheet.id, url: sheet.url });
     }
   }
@@ -367,7 +370,8 @@ export async function runCrrIngest({ orgId, orgSlug, orgName, industry, sheets, 
   if (tabularSources.length === 0 && pdfDocuments.length === 0) {
     return {
       success: false,
-      error: warnings[0] || 'No data found. Drop a CSV/Excel/PDF file or connect a shared Google Sheet.'
+      error: issues[0] ? `${issues[0].file}: ${issues[0].title}` : 'No data found. Drop a CSV/Excel/PDF file or connect a shared Google Sheet.',
+      issues
     };
   }
   if (pdfDocuments.length > 0 && !anthropicKey) {
@@ -388,7 +392,13 @@ export async function runCrrIngest({ orgId, orgSlug, orgName, industry, sheets, 
       if (!hasOrders) missing.push(mapping.dataset_shape === 'monthly_pivot' ? 'pivot_periods' : 'order_date_col');
     }
     if (missing.length > 0 && !force) {
-      return { success: false, needsConfirmation: true, mappingWarning: { source: src.name, mapping, missing } };
+      return {
+        success: false,
+        needsConfirmation: true,
+        mappingWarning: { source: src.name, mapping, missing },
+        error: `${src.name} is missing required columns.`,
+        issues: [...issues, ...missingColumnIssues(src, missing)]
+      };
     }
     const kind =
       mapping.dataset_role === 'contacts' && !isPivot ? 'contacts' : hasOrders || expectsOrders ? 'orders' : 'reference';
@@ -445,6 +455,8 @@ export async function runCrrIngest({ orgId, orgSlug, orgName, industry, sheets, 
       text(row, mapping.phone_col) ||
       text(row, mapping.email_col) ||
       (kind === 'orders' && !mapping.customer_name_col ? 'General Customer' : '');
+
+    issues.push(...inspectSource({ source: src, mapping, isPivot, kind, knownCustomers: new Set(customerIdMap.keys()) }));
 
     if (kind !== 'reference') {
       await createCustomers(src.records.map((row) => ({ name: customerNameOf(row), salesRep: text(row, mapping.salesperson_col) })));
@@ -618,6 +630,12 @@ Return ONLY valid JSON:
     });
 
     const orders = pdfRes.orders || [];
+    if (orders.length === 0 && !pdfRes.customers?.length) {
+      issues.push(makeIssue('error', pdf.name, 'We found nothing to import in this PDF', 'No customers or orders could be read from it. It may be a scan that is too blurry, or a different kind of document.', [
+        'Check that the PDF shows customer names and orders.',
+        'If you can, upload the same data as Excel or CSV instead.'
+      ]));
+    }
     await createCustomers([
       ...(pdfRes.customers || []).map((c) => ({ name: String(c.party_name || '').trim(), salesRep: c.salesperson_name })),
       ...orders.map((o) => ({ name: String(o.customer_name || '').trim() }))
@@ -735,6 +753,7 @@ Return ONLY valid JSON:
     columnsAdded: tableState.orders.added + tableState.records.added,
     sources: sourceSummaries.map(({ name, kind, table, rows, stored, columns }) => ({ name, kind, table, rows, stored, columns })),
     warnings: [...new Set(warnings)],
+    issues,
     skippedRows
   };
 }

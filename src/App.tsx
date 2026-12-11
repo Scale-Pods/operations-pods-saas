@@ -26,6 +26,8 @@ import {
 import { 
   OnboardingModal 
 } from './components/OnboardingModal';
+import { UploadIssues } from './components/UploadIssues';
+import type { UploadIssue } from '../shared/uploadIssues.mjs';
 import { 
   RateInputModal 
 } from './components/RateInputModal';
@@ -129,16 +131,7 @@ export const App: React.FC = () => {
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [isPredicting, setIsPredicting] = useState<boolean>(false);
   const [predictionBanner, setPredictionBanner] = useState<{ success: boolean; message: string } | null>(null);
-  const [mappingConfirm, setMappingConfirm] = useState<{
-    warning: { source: string; mapping: Record<string, any>; missing: string[] };
-    retryArgs: {
-      sheetId?: string;
-      overrideOrgId?: string;
-      overrideOrgSlug?: string;
-      overrideOrgName?: string;
-      overrideSheets?: SheetConfig[];
-    };
-  } | null>(null);
+  const [uploadIssues, setUploadIssues] = useState<UploadIssue[]>([]);
 
   // Modals
   const [isOnboardingOpen, setIsOnboardingOpen] = useState<boolean>(false);
@@ -598,11 +591,10 @@ export const App: React.FC = () => {
     overrideOrgId?: string,
     overrideOrgSlug?: string,
     overrideOrgName?: string,
-    overrideSheets?: SheetConfig[],
-    force?: boolean
+    overrideSheets?: SheetConfig[]
   ): Promise<{ success: boolean; message: string }> => {
     setIsSyncing(true);
-    setMappingConfirm(null);
+    setUploadIssues([]);
     try {
       const targetSlug = overrideOrgSlug || activeOrgSlug;
       const activeTenant = tenants.find(t => t.orgSlug === targetSlug);
@@ -614,25 +606,16 @@ export const App: React.FC = () => {
         orgSlug: targetSlug,
         orgName: overrideOrgName || orgName,
         industry: activeTenant?.industry || '',
-        sheets: targetSheets,
-        force
+        sheets: targetSheets
       });
-
-      if (result.needsConfirmation && result.mappingWarning) {
-        setMappingConfirm({
-          warning: result.mappingWarning,
-          retryArgs: { sheetId, overrideOrgId, overrideOrgSlug, overrideOrgName, overrideSheets }
-        });
-        return {
-          success: false,
-          message: `Mapping confirmation needed for "${result.mappingWarning.source}" (missing: ${result.mappingWarning.missing.join(', ')}).`
-        };
-      }
+      setUploadIssues(result.issues);
+      const failed = new Set(result.failedSheetIds);
+      const synced = new Set(targetSheets.map(s => s.id).filter(id => !failed.has(id)));
 
       if (result.success) {
         setSheets(prev =>
           prev.map(s =>
-            !sheetId || s.id === sheetId
+            synced.has(s.id)
               ? { ...s, status: 'connected', lastSyncedAt: 'Synced to Supabase' }
               : s
           )
@@ -656,14 +639,17 @@ export const App: React.FC = () => {
         const sr = result.skippedRows;
         if (sr?.noCustomer) parts.push(`${sr.noCustomer} total/blank rows skipped.`);
         if (sr?.noDate) parts.push(`${sr.noDate} row(s) have no readable date and are left out of predictions.`);
-        if (result.warnings?.length) parts.push(`Warning: ${result.warnings.join(' ')}`);
-        else parts.push('Next: run prediction.');
-        return { success: !result.warnings?.length, message: parts.join(' ') };
+        if (result.warnings.length) parts.push(`Warning: ${result.warnings.join(' ')}`);
+        if (failed.size) parts.push(`${failed.size} file(s) could not be imported.`);
+        const needsLook = result.issues.some(i => i.severity !== 'info');
+        if (needsLook) parts.push('See the upload report at the top of the page for what to fix.');
+        else if (!result.warnings.length) parts.push('Next: run prediction.');
+        return { success: !result.warnings.length && !failed.size, message: parts.join(' ') };
       }
 
       return {
         success: false,
-        message: result.error || 'Ingest failed. Check file/sheet sharing and ANTHROPIC_API_KEY.'
+        message: 'Nothing was imported. See the upload report at the top of the page for the reason and how to fix it.'
       };
     } catch (err: any) {
       return {
@@ -796,6 +782,8 @@ export const App: React.FC = () => {
             <button onClick={() => setPredictionBanner(null)} aria-label="Dismiss" className="px-1 opacity-70 hover:opacity-100">✕</button>
           </div>
         )}
+
+        <UploadIssues issues={uploadIssues} onDismiss={() => setUploadIssues([])} />
 
         {setupIncomplete && (
           <div className="liquid-glass rounded-xl p-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
@@ -967,52 +955,6 @@ export const App: React.FC = () => {
           setIsOnboardingOpen(true);
         }}
       />
-
-      {mappingConfirm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
-          <div className="w-full max-w-lg rounded-2xl border border-amber-500/30 bg-slate-900/95 p-6 text-slate-100 shadow-2xl space-y-4">
-            <h3 className="text-base font-bold text-amber-300">
-              Confirm Column Mapping — {mappingConfirm.warning.source}
-            </h3>
-            <div className="text-xs text-slate-300">
-              <span className="font-semibold text-amber-200">Missing required fields: </span>
-              {mappingConfirm.warning.missing.join(', ')}
-            </div>
-            <div>
-              <p className="text-xs font-semibold text-slate-400 mb-1">Detected Mapping:</p>
-              <pre className="max-h-60 overflow-auto rounded-xl bg-black/40 border border-white/10 p-3 text-xs text-cyan-200 whitespace-pre-wrap">
-                {JSON.stringify(mappingConfirm.warning.mapping, null, 2)}
-              </pre>
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                onClick={() => setMappingConfirm(null)}
-                className="px-4 py-2 rounded-xl text-xs font-semibold bg-white/10 text-slate-200 hover:bg-white/20 transition-all"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={async () => {
-                  const args = mappingConfirm.retryArgs;
-                  const res = await handleTriggerSheetSync(
-                    args.sheetId,
-                    args.overrideOrgId,
-                    args.overrideOrgSlug,
-                    args.overrideOrgName,
-                    args.overrideSheets,
-                    true
-                  );
-                  setPredictionBanner(res);
-                }}
-                disabled={isSyncing}
-                className="px-4 py-2 rounded-xl text-xs font-semibold bg-amber-500 text-slate-950 hover:bg-amber-400 transition-all disabled:opacity-50"
-              >
-                Proceed anyway
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
     </div>
   );
