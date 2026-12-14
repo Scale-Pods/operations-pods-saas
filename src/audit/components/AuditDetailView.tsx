@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
+  Eye,
+  FileText,
   GitCommit,
   Layers,
   ShieldCheck,
@@ -17,7 +19,9 @@ import type {
   AuditGstRecord,
   AuditRun
 } from '../types';
+import { AuditDocumentPreview } from './AuditDocumentPreview';
 import { ApprovalStatusBadge, AuditStatusBadge, RiskTierBadge } from './AuditStatusBadge';
+import { RadialProgress, SegmentedStatusBar } from './AuditVisuals';
 
 interface AuditDetailViewProps {
   run: AuditRun;
@@ -38,6 +42,7 @@ interface AuditDetailViewProps {
     reviewerNote: string;
     comments: string;
   }) => Promise<void>;
+  onGetDocumentUrl: (storagePath: string) => Promise<string | null>;
 }
 
 export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
@@ -50,12 +55,20 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
   gst,
   onBack,
   onCorrectDocument,
-  onDecide
+  onDecide,
+  onGetDocumentUrl
 }) => {
   const [viewMode, setViewMode] = useState<'intelligence' | 'raw'>('intelligence');
   const [reviewerNote, setReviewerNote] = useState('');
   const [comments, setComments] = useState('');
   const [busy, setBusy] = useState(false);
+  const [activeDocPreview, setActiveDocPreview] = useState<{
+    id: string;
+    fileName: string;
+    signedUrl?: string;
+    rows?: Array<Record<string, unknown>>;
+  } | null>(null);
+  const [loadingPreviewId, setLoadingPreviewId] = useState<string | null>(null);
 
   const [correctingDocId, setCorrectingDocId] = useState<string>(effectiveDocuments[0]?.id || '');
   const [corrFieldKey, setCorrFieldKey] = useState('party_tax_id');
@@ -64,6 +77,13 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
 
   const docTypes = effectiveDocuments.map((d) => d.doc_type);
   const requireReviewerNote = Boolean(run.ai_recommendation?.require_reviewer_note);
+  const score = Number(run.audit_score || 0);
+  const scoreTone = run.overall_status === 'critical' ? 'rose' : score >= 85 ? 'emerald' : score >= 55 ? 'amber' : 'rose';
+
+  const checkMatch = checks.filter((c) => c.status === 'match').length;
+  const checkPartial = checks.filter((c) => c.status === 'partial_match').length;
+  const checkMismatch = checks.filter((c) => c.status === 'mismatch' || c.status === 'missing').length;
+  const checkCritical = checks.filter((c) => c.status === 'critical').length;
 
   const handleDecision = async (decision: 'approve' | 'reject' | 'request_correction') => {
     setBusy(true);
@@ -101,6 +121,27 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
     setCorrReason('Applied AI suggested correction');
   };
 
+  const handleOpenStoredPreview = async (doc: AuditDocumentRecord) => {
+    if (activeDocPreview?.id === doc.id) {
+      setActiveDocPreview(null);
+      return;
+    }
+    setLoadingPreviewId(doc.id);
+    try {
+      const signedUrl = doc.storage_path ? await onGetDocumentUrl(doc.storage_path) : null;
+      setActiveDocPreview({
+        id: doc.id,
+        fileName: doc.file_name || `${doc.doc_type}_${doc.doc_number || doc.id.slice(0, 6)}`,
+        signedUrl: signedUrl || undefined,
+        rows: Array.isArray(doc.line_items) && doc.line_items.length > 0 ? doc.line_items : undefined
+      });
+    } finally {
+      setLoadingPreviewId(null);
+    }
+  };
+
+  const uploadedDocs = documents.filter((d) => Boolean(d.file_name || d.storage_path));
+
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -124,9 +165,7 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
                 </span>
               )}
             </div>
-            <p className="text-xs text-slate-400 mt-0.5">
-              {run.audit_type.toUpperCase()} AUDIT · Score: <strong className="text-white">{Number(run.audit_score).toFixed(1)}%</strong> · {run.summary}
-            </p>
+            <p className="text-xs text-slate-400 mt-0.5">{run.audit_type.toUpperCase()} AUDIT · {run.summary}</p>
           </div>
         </div>
 
@@ -145,6 +184,35 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
           >
             <Table2 className="w-3.5 h-3.5" /> Raw Data View
           </button>
+        </div>
+      </div>
+
+      {/* Visual Score + Check Summary Strip */}
+      <div className="liquid-glass rounded-2xl p-5 border border-indigo-500/20 grid grid-cols-1 md:grid-cols-3 gap-5 items-center">
+        <RadialProgress
+          percent={score}
+          size={92}
+          strokeWidth={9}
+          tone={scoreTone}
+          label="Overall Audit Score"
+          sublabel={`${effectiveDocuments.length} effective doc(s) · ${checks.length} checks`}
+        />
+
+        <div className="md:col-span-2 space-y-2.5">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-semibold text-white">Cross-Document Check Breakdown</span>
+            <span className="text-slate-400 tabular-nums">
+              Approval Progress: {run.current_approval_level} / {run.required_approval_levels} level(s)
+            </span>
+          </div>
+          <SegmentedStatusBar
+            segments={[
+              { key: 'match', label: 'Matched', count: checkMatch, colorClass: 'bg-emerald-500', dotClass: 'bg-emerald-400' },
+              { key: 'partial', label: 'Within Tolerance', count: checkPartial, colorClass: 'bg-amber-400', dotClass: 'bg-amber-400' },
+              { key: 'mismatch', label: 'Mismatch', count: checkMismatch, colorClass: 'bg-rose-500', dotClass: 'bg-rose-400' },
+              { key: 'critical', label: 'Critical', count: checkCritical, colorClass: 'bg-red-600', dotClass: 'bg-red-500' }
+            ]}
+          />
         </div>
       </div>
 
@@ -217,6 +285,51 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
               )}
             </div>
 
+            <div className="liquid-glass rounded-xl p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <FileText className="w-4 h-4 text-cyan-400" />
+                  <h3 className="text-sm font-semibold text-white">Stored Source Documents ({uploadedDocs.length})</h3>
+                </div>
+              </div>
+              {uploadedDocs.length === 0 ? (
+                <p className="text-xs text-slate-400">No uploaded files attached to this run (manual entry only).</p>
+              ) : (
+                <div className="space-y-2">
+                  {uploadedDocs.map((doc) => (
+                    <div key={doc.id} className="p-2.5 rounded-lg bg-[var(--raised)] border border-[var(--line)] space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <div className="min-w-0">
+                          <p className="font-semibold text-white truncate">{doc.file_name || doc.doc_type}</p>
+                          <p className="text-[11px] text-slate-400 truncate">
+                            {doc.doc_type} · {doc.storage_path ? doc.storage_path : 'Metadata only'}
+                          </p>
+                        </div>
+                        {(doc.storage_path || (Array.isArray(doc.line_items) && doc.line_items.length > 0)) && (
+                          <button
+                            type="button"
+                            disabled={loadingPreviewId === doc.id}
+                            onClick={() => handleOpenStoredPreview(doc)}
+                            className="btn-secondary px-2.5 py-1 rounded-md text-[11px] inline-flex items-center gap-1 shrink-0"
+                          >
+                            <Eye className="w-3 h-3" />
+                            {loadingPreviewId === doc.id ? 'Loading…' : activeDocPreview?.id === doc.id ? 'Hide' : 'View Doc'}
+                          </button>
+                        )}
+                      </div>
+                      {activeDocPreview?.id === doc.id && (
+                        <AuditDocumentPreview
+                          fileName={activeDocPreview.fileName}
+                          previewUrl={activeDocPreview.signedUrl}
+                          sheetRows={activeDocPreview.rows}
+                        />
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
             <form onSubmit={handleApplyCorrection} className="liquid-glass rounded-xl p-4 space-y-3">
               <div className="flex items-center gap-2">
                 <GitCommit className="w-4 h-4 text-cyan-400" />
@@ -251,8 +364,21 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
               </div>
               <p className="text-xs text-slate-400">
                 AI recommends: <strong className="text-white uppercase">{run.ai_recommendation?.recommendation || 'review'}</strong>.
-                Approval level {run.current_approval_level} / {run.required_approval_levels}.
               </p>
+
+              {/* Stepper for multi-level approvals */}
+              <div className="flex items-center gap-1.5">
+                {Array.from({ length: run.required_approval_levels }).map((_, idx) => {
+                  const done = run.current_approval_level > idx || run.approval_status === 'approved';
+                  return (
+                    <div
+                      key={idx}
+                      className={`flex-1 h-1.5 rounded-full ${done ? 'bg-emerald-400' : 'bg-[var(--raised)]'}`}
+                      title={`Level ${idx + 1}`}
+                    />
+                  );
+                })}
+              </div>
 
               {requireReviewerNote && (
                 <div className="p-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-[11px] text-red-200">
@@ -345,20 +471,103 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
                 <Layers className="w-4 h-4 text-cyan-400" />
                 <h3 className="text-sm font-semibold text-white">Document Versions (Append-Only: {documents.length})</h3>
               </div>
-              {documents.map((doc) => (
-                <div key={doc.id} className="p-2.5 rounded-lg bg-[var(--raised)] border border-[var(--line)] text-xs space-y-1">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-white">{doc.doc_type} · {doc.doc_number || '(no number)'}</span>
-                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-700 text-slate-200">
-                      {doc.is_correction ? 'Correction entry' : doc.source_mode.toUpperCase()}
-                    </span>
+              {documents.map((doc) => {
+                const src = doc.source_data as Record<string, any> | undefined;
+                const diag = src?.diagnostics as
+                  | {
+                      unreadable_fields?: string[];
+                      ambiguous_fields?: string[];
+                      conflicting_values?: Array<{ field?: string; note?: string }>;
+                      extraction_warnings?: string[];
+                    }
+                  | undefined;
+                const evidenceEntries = src?.field_evidence
+                  ? Object.entries(src.field_evidence as Record<string, { raw_value?: string | null; confidence?: number; page?: number; status?: string; source_snippet?: string }>)
+                  : [];
+
+                return (
+                  <div key={doc.id} className="p-2.5 rounded-lg bg-[var(--raised)] border border-[var(--line)] text-xs space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-white">
+                        {doc.doc_type} · {doc.doc_number || '(no number)'}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {doc.ocr_confidence !== null && doc.ocr_confidence !== undefined && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/20 text-cyan-300 tabular-nums">
+                            OCR {(Number(doc.ocr_confidence) * 100).toFixed(0)}%
+                          </span>
+                        )}
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-700 text-slate-200">
+                          {doc.is_correction ? 'Correction entry' : doc.source_mode.toUpperCase()}
+                        </span>
+                      </div>
+                    </div>
+                    {doc.correction_reason && <p className="text-cyan-300 text-[11px]">Reason: {doc.correction_reason}</p>}
+                    <p className="text-[11px] text-slate-400">
+                      Party: {doc.party_name || '—'} · Tax ID: {doc.party_tax_id || '—'} · Amount: {doc.total_amount ?? '—'}
+                    </p>
+                    {src?.document_metadata?.detected_document_type && (
+                      <p className="text-[10px] text-slate-400">
+                        Detected: <span className="text-slate-200">{String(src.document_metadata.detected_document_type)}</span>
+                        {src.document_metadata.detected_document_subtype ? ` (${String(src.document_metadata.detected_document_subtype)})` : ''}
+                        {' · '}Pages: {doc.page_count || 1}
+                      </p>
+                    )}
+                    {diag && ((diag.unreadable_fields?.length || 0) > 0 || (diag.ambiguous_fields?.length || 0) > 0 || (diag.conflicting_values?.length || 0) > 0) && (
+                      <div className="p-2 rounded bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 space-y-0.5">
+                        {diag.unreadable_fields && diag.unreadable_fields.length > 0 && (
+                          <p>Unreadable: {diag.unreadable_fields.join(', ')}</p>
+                        )}
+                        {diag.ambiguous_fields && diag.ambiguous_fields.length > 0 && (
+                          <p>Ambiguous: {diag.ambiguous_fields.join(', ')}</p>
+                        )}
+                        {diag.conflicting_values?.map((c, idx) => (
+                          <p key={idx}>Conflict ({c.field || 'value'}): {c.note || 'Multiple values printed'}</p>
+                        ))}
+                      </div>
+                    )}
+                    {evidenceEntries.length > 0 && (
+                      <details className="text-[11px] text-slate-300">
+                        <summary className="cursor-pointer text-cyan-300 hover:text-cyan-200">
+                          Field Evidence ({evidenceEntries.length} fields)
+                        </summary>
+                        <div className="mt-1.5 max-h-40 overflow-auto space-y-1 pl-2 border-l border-[var(--line)]">
+                          {evidenceEntries.slice(0, 16).map(([k, ev]) => (
+                            <div key={k} className="text-[10px] text-slate-300">
+                              <span className="font-mono text-white">{k}</span>: {ev.raw_value ?? 'null'}{' '}
+                              <span className="text-slate-400">
+                                ({ev.status || 'extracted'}, p.{ev.page || 1}, {Math.round(Number(ev.confidence || 0) * 100)}%)
+                              </span>
+                              {ev.source_snippet && <span className="text-slate-500"> — “{ev.source_snippet}”</span>}
+                            </div>
+                          ))}
+                        </div>
+                      </details>
+                    )}
+                    {doc.storage_path && (
+                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--line)]">
+                        <span className="text-[10px] text-slate-400 font-mono truncate">{doc.storage_path}</span>
+                        <button
+                          type="button"
+                          disabled={loadingPreviewId === doc.id}
+                          onClick={() => handleOpenStoredPreview(doc)}
+                          className="text-[11px] text-cyan-300 hover:text-cyan-200 inline-flex items-center gap-1 shrink-0"
+                        >
+                          <Eye className="w-3 h-3" />
+                          {loadingPreviewId === doc.id ? 'Loading…' : activeDocPreview?.id === doc.id ? 'Hide' : 'View File'}
+                        </button>
+                      </div>
+                    )}
+                    {activeDocPreview?.id === doc.id && (
+                      <AuditDocumentPreview
+                        fileName={activeDocPreview.fileName}
+                        previewUrl={activeDocPreview.signedUrl}
+                        sheetRows={activeDocPreview.rows}
+                      />
+                    )}
                   </div>
-                  {doc.correction_reason && <p className="text-cyan-300 text-[11px]">Reason: {doc.correction_reason}</p>}
-                  <p className="text-[11px] text-slate-400">
-                    Party: {doc.party_name || '—'} · Tax ID: {doc.party_tax_id || '—'} · Amount: {doc.total_amount ?? '—'}
-                  </p>
-                </div>
-              ))}
+                );
+              })}
             </div>
 
             <div className="liquid-glass rounded-xl p-4 space-y-2.5">

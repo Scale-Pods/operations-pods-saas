@@ -45,7 +45,6 @@ export const AuditRulesSetupView: React.FC<AuditRulesSetupViewProps> = ({
   const [billToText, setBillToText] = useState((profile.approved_bill_to_locations || []).join('\n'));
   const [shipToText, setShipToText] = useState((profile.approved_ship_to_locations || []).join('\n'));
   const [itemSchema, setItemSchema] = useState<AuditItemSpecField[]>(profile.item_schema || []);
-  const [n8nUrl, setN8nUrl] = useState(profile.n8n_webhook_url || '');
   const [saving, setSaving] = useState(false);
 
   const [newSpecLabel, setNewSpecLabel] = useState('');
@@ -96,8 +95,7 @@ export const AuditRulesSetupView: React.FC<AuditRulesSetupViewProps> = ({
             rate_variance_pct: Number(rateVarPct) || 0,
             hsn_prefix_digits: Number(hsnDigits) || 4,
             min_ocr_confidence: Number(minConf) || 0.75
-          },
-          n8n_webhook_url: n8nUrl
+          }
         }
       });
     } finally {
@@ -215,10 +213,6 @@ export const AuditRulesSetupView: React.FC<AuditRulesSetupViewProps> = ({
           <div>
             <label className="block text-slate-400 mb-1">Min OCR Confidence (0-1)</label>
             <input type="number" step="0.05" value={minConf} onChange={(e) => setMinConf(e.target.value)} className="liquid-glass-input w-full rounded-lg px-2.5 py-1.5" />
-          </div>
-          <div>
-            <label className="block text-slate-400 mb-1">n8n Alert Webhook URL</label>
-            <input value={n8nUrl} onChange={(e) => setN8nUrl(e.target.value)} placeholder="https://..." className="liquid-glass-input w-full rounded-lg px-2.5 py-1.5" />
           </div>
         </div>
 

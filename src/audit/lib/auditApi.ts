@@ -97,6 +97,7 @@ export function executeAudit(params: {
     checks?: AuditCheck[];
     exceptions?: AuditException[];
     quota?: AuditQuotaSummary;
+    n8n?: { sent: boolean; skipped?: boolean; status?: number; error?: string };
   }>('/api/audit/execute', params);
 }
 
@@ -195,4 +196,15 @@ export function reconcileAuditGst(params: {
 
 export function fetchAuditAnalytics(params: { orgId: string; orgSlug: string }) {
   return postAudit<AuditAnalyticsResponse>('/api/audit/analytics', params);
+}
+
+export function testAuditWebhook(params: { orgId: string; orgSlug: string; webhookUrl?: string }) {
+  return postAudit<{ success: boolean; error?: string; status?: number }>('/api/audit/webhook/test', params);
+}
+
+export function fetchAuditDocumentUrl(params: { orgId: string; orgSlug: string; storagePath: string }) {
+  return postAudit<{ success: boolean; error?: string; signedUrl?: string; storagePath?: string }>(
+    '/api/audit/document/url',
+    params
+  );
 }

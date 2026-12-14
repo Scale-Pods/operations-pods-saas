@@ -103,3 +103,14 @@ test('an unreadable expiry date is reported, not silently dropped', () => {
   const [line] = openingFromRows(['Item', 'Qty', 'Expiry'], [{ Item: 'X', Qty: '1', Expiry: 'next summer' }]);
   assert.match(receiptLineProblems(line, { keyType: 'none', expiryMode: 'optional' })[0], /not a date/);
 });
+
+test('receipt lines are read from the invoice format P3 saves, without tax in the cost', () => {
+  const draft = linesFromAuditDocs([
+    {
+      doc_type: 'invoice', party_name: 'Mill', doc_date: '2026-09-01', extracted_header: { party_name: 'Mill', taxable_amount: 1000, total_amount: 1180 },
+      line_items: [{ item_description: 'MS Plate', hsn_sac: '7208', traceability_key: 'h5', quantity: 2, unit: 'MT', weight: null, taxable_value: 1000, total_amount: 1180 }]
+    }
+  ]);
+  const [line] = draft.lines;
+  assert.deepEqual([line.item_name, line.hsn, line.tracking_no, line.unit, line.invoice_qty, line.purchase_value], ['MS Plate', '7208', 'H5', 't', 2, 1000]);
+});

@@ -472,6 +472,46 @@ export function evaluateAuditRun({
       });
     }
 
+    const diag = doc.source_data?.diagnostics;
+    const unreadable = Array.isArray(diag?.unreadable_fields) ? diag.unreadable_fields : [];
+    const ambiguous = Array.isArray(diag?.ambiguous_fields) ? diag.ambiguous_fields : [];
+    const conflicts = Array.isArray(diag?.conflicting_values) ? diag.conflicting_values : [];
+    if (unreadable.length > 0 || ambiguous.length > 0 || conflicts.length > 0) {
+      const notes = [
+        unreadable.length ? `Unreadable: ${unreadable.join(', ')}` : '',
+        ambiguous.length ? `Ambiguous: ${ambiguous.join(', ')}` : '',
+        conflicts.length ? `Conflicting print values on ${conflicts.map((c) => c.field || 'field').join(', ')}` : ''
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      pushException({
+        document_id: doc.id || null,
+        doc_type: doc.doc_type,
+        exception_type: 'low_ocr_confidence',
+        severity: 'warning',
+        title: `Extraction uncertainty flagged on ${doc.doc_type}`,
+        description: notes,
+        ai_suggested_action: {
+          action: 'verify_document_evidence',
+          doc_type: doc.doc_type,
+          unreadable_fields: unreadable,
+          ambiguous_fields: ambiguous
+        }
+      });
+    }
+
+    if (doc.source_data?.document_metadata?.multiple_documents_detected) {
+      pushException({
+        document_id: doc.id || null,
+        doc_type: doc.doc_type,
+        exception_type: 'other',
+        severity: 'warning',
+        title: `Multiple documents detected inside ${doc.doc_type} file`,
+        description: 'The uploaded file appears to contain multiple distinct documents. Split into separate uploads if unintended.',
+        ai_suggested_action: { action: 'split_multipage_upload', doc_type: doc.doc_type }
+      });
+    }
+
     if (doc.doc_type === 'eway_bill' && !readDocField(doc, 'doc_number', 'ewb_number')) {
       checks.push({
         check_key: 'eway_bill_presence',

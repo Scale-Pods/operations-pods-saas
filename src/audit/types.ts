@@ -181,11 +181,13 @@ export interface AuditDocumentRecord {
   currency: string;
   source_mode: string;
   file_name: string;
+  storage_path?: string;
   page_count: number;
   ocr_confidence: number | null;
   extracted_header: Record<string, unknown>;
   line_items: Array<Record<string, unknown>>;
   custom_fields: Record<string, unknown>;
+  source_data?: Record<string, unknown>;
   supersedes_document_id: string | null;
   is_correction: boolean;
   correction_reason: string;

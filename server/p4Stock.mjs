@@ -36,7 +36,7 @@ export function linesFromAuditDocs(documents = [], { defaultUnit = 'pcs', fields
       }
       return '';
     };
-    const name = text(pick('product_description', 'description', 'item_name', 'product_name'));
+    const name = text(pick('item_description', 'product_description', 'description', 'item_name', 'product_name'));
     const writtenUnit = normalizeUnit(pick('uom', 'unit', 'quantity_unit'));
     const unit = writtenUnit || (toNumber(pick('weight', 'net_weight')) ? 'kg' : defaultUnit);
     const tracking = keyText(
@@ -48,7 +48,7 @@ export function linesFromAuditDocs(documents = [], { defaultUnit = 'pcs', fields
     return {
       sku_code: text(pick('item_code', 'sku', 'sku_code', 'material_code', 'product_code')).toUpperCase() || skuFromName(name),
       item_name: name,
-      hsn: text(pick('classification_code', 'hsn_code', 'hsn')),
+      hsn: text(pick('hsn_sac', 'classification_code', 'hsn_code', 'hsn')),
       tracking_no: tracking,
       sub_no: keyText(pick('plate_number', 'plate_no')),
       expiry_date: normalizeDate(pick('expiry_date', 'exp_date', 'expiry', 'best_before')) || '',
@@ -58,7 +58,7 @@ export function linesFromAuditDocs(documents = [], { defaultUnit = 'pcs', fields
       theoretical_qty: toNumber(pick('theoretical_weight', 'ordered_quantity')),
       measured_qty: weighed,
       // Taxable value: recoverable tax is not part of what the stock cost
-      purchase_value: toNumber(pick('taxable_amount', 'amount', 'line_total', 'total_amount')),
+      purchase_value: toNumber(pick('taxable_value', 'taxable_amount', 'amount', 'line_total', 'total_amount')),
       charges_value: 0,
       attributes: Object.fromEntries(
         fields.map((f) => [f, text(pick(f, f.toLowerCase(), f.toLowerCase().replace(/\s+/g, '_')))]).filter(([, v]) => v)

@@ -9,18 +9,16 @@
  */
 import XLSX from 'xlsx';
 import { parseWorkbook } from '../shared/sheetParse.mjs';
-
-function extractJsonObject(raw) {
-  const text = String(raw || '').trim();
-  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = fenced ? fenced[1].trim() : text;
-  const start = candidate.indexOf('{');
-  const end = candidate.lastIndexOf('}');
-  if (start === -1 || end === -1 || end < start) {
-    throw new Error('Could not parse JSON from extraction output.');
-  }
-  return JSON.parse(candidate.slice(start, end + 1));
-}
+import {
+  buildExtractionSystemPrompt,
+  buildExtractionUserPrompt,
+  buildJsonRepairPrompt
+} from './auditOcrPrompts.mjs';
+import {
+  buildLegacyFlatHeader,
+  extractJsonObjectStrict,
+  validateExtractionPayload
+} from './auditOcrSchema.mjs';
 
 export function estimatePageCount({ fileBase64 = '', mimeType = '', explicitPageCount = null } = {}) {
   if (explicitPageCount && Number(explicitPageCount) > 0) {
@@ -94,18 +92,101 @@ function normalizeExtractedRow(row = {}) {
   return { ...entries, ...header };
 }
 
-async function callAnthropicOcr({ anthropicKey, docType, fileBase64, mimeType, rawText, fieldSchema = [], itemSchema = [] }) {
-  const model = process.env.ANTHROPIC_OCR_MODEL || 'claude-sonnet-4-20250514';
+async function postAnthropicMessages({ anthropicKey, model, maxTokens, systemPrompt, contentBlocks, fetchFn = fetch }) {
+  return fetchFn('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-api-key': anthropicKey,
+      'anthropic-version': '2023-06-01'
+    },
+    body: JSON.stringify({
+      model,
+      max_tokens: maxTokens,
+      system: systemPrompt,
+      messages: [{ role: 'user', content: contentBlocks }]
+    })
+  });
+}
+
+async function resolveFallbackSonnetModel(anthropicKey, failedModel, fetchFn = fetch) {
+  try {
+    const res = await fetchFn('https://api.anthropic.com/v1/models', {
+      headers: {
+        'x-api-key': anthropicKey,
+        'anthropic-version': '2023-06-01'
+      }
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const ids = (data?.data || []).map((m) => String(m.id || '')).filter((id) => id && id !== failedModel);
+    return (
+      ids.find((id) => /claude-sonnet-/i.test(id)) ||
+      ids.find((id) => /sonnet/i.test(id)) ||
+      ids.find((id) => /^claude-/i.test(id)) ||
+      null
+    );
+  } catch {
+    return null;
+  }
+}
+
+function parseAndValidateExtractionText(rawText, { pageCount = 1, docType = 'invoice' } = {}) {
+  try {
+    const parsed = extractJsonObjectStrict(rawText);
+    const check = validateExtractionPayload(parsed, { pageCount, docType });
+    return {
+      ok: check.valid,
+      errors: check.errors,
+      sanitized: check.sanitized
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      errors: [err?.message || 'Malformed JSON output from extraction model.'],
+      sanitized: null
+    };
+  }
+}
+
+export async function callAnthropicOcr({
+  anthropicKey,
+  docType = 'invoice',
+  docTypeLabel = '',
+  docSubtype = '',
+  auditType = '',
+  fileBase64 = '',
+  mimeType = '',
+  fileName = '',
+  rawText = '',
+  fieldSchema = [],
+  itemSchema = [],
+  pageCountHint = 1,
+  fetchFn = fetch
+}) {
+  let activeModel = process.env.ANTHROPIC_OCR_MODEL || 'claude-sonnet-5-5';
   const expectedFields = [
-    'doc_number',
-    'doc_date',
+    'document_number',
+    'document_date',
+    'due_date',
     'invoice_number',
-    'so_number',
-    'wo_number',
-    'party_name',
-    'party_tax_id',
+    'purchase_order_number',
+    'sales_order_number',
+    'work_order_number',
+    'eway_bill_number',
+    'lr_number',
+    'irn',
+    'ack_number',
+    'supplier_name',
+    'supplier_gstin',
+    'supplier_pan',
+    'buyer_name',
+    'recipient_gstin',
     'bill_to',
     'ship_to',
+    'place_of_supply',
+    'state_code',
+    'reverse_charge',
     'vehicle_number',
     'classification_code',
     'traceability_key',
@@ -114,16 +195,36 @@ async function callAnthropicOcr({ anthropicKey, docType, fileBase64, mimeType, r
     'uom',
     'weight',
     'unit_rate',
-    'taxable_amount',
-    'tax_amount',
-    'total_amount',
+    'subtotal',
+    'total_discount',
+    'total_taxable_value',
+    'total_cgst',
+    'total_sgst',
+    'total_igst',
+    'total_cess',
+    'total_tax_amount',
+    'round_off',
+    'grand_total',
+    'amount_in_words',
     'currency',
     ...(fieldSchema || []).map((f) => f.key),
     ...(itemSchema || []).map((f) => f.key)
   ];
 
-  const systemPrompt =
-    'You are a strict B2B document OCR extraction engine. Extract only what is visible on the document; never invent values. Return strictly valid JSON with keys: "ocr_confidence" (number 0..1), "header" (object), "line_items" (array of objects), "custom_fields" (object).';
+  const systemPrompt = buildExtractionSystemPrompt({ docType, auditType });
+  const userPrompt = buildExtractionUserPrompt({
+    docType,
+    docTypeLabel,
+    docSubtype,
+    auditType,
+    fieldSchema,
+    itemSchema,
+    expectedFields,
+    rawText,
+    fileName,
+    mimeType,
+    pageCountHint
+  });
 
   const contentBlocks = [];
   if (fileBase64) {
@@ -141,25 +242,31 @@ async function callAnthropicOcr({ anthropicKey, docType, fileBase64, mimeType, r
     }
   }
 
-  contentBlocks.push({
-    type: 'text',
-    text: `Document type: ${docType}\nTarget header/spec fields: ${[...new Set(expectedFields)].join(', ')}\n${rawText ? `\nDocument text:\n${rawText}` : ''}\nReturn JSON only.`
+  contentBlocks.push({ type: 'text', text: userPrompt });
+
+  let res = await postAnthropicMessages({
+    anthropicKey,
+    model: activeModel,
+    maxTokens: 4096,
+    systemPrompt,
+    contentBlocks,
+    fetchFn
   });
 
-  const res = await fetch('https://api.anthropic.com/v1/messages', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-api-key': anthropicKey,
-      'anthropic-version': '2023-06-01'
-    },
-    body: JSON.stringify({
-      model,
-      max_tokens: 4096,
-      system: systemPrompt,
-      messages: [{ role: 'user', content: contentBlocks }]
-    })
-  });
+  if (res.status === 404) {
+    const fallbackModel = await resolveFallbackSonnetModel(anthropicKey, activeModel, fetchFn);
+    if (fallbackModel) {
+      activeModel = fallbackModel;
+      res = await postAnthropicMessages({
+        anthropicKey,
+        model: activeModel,
+        maxTokens: 4096,
+        systemPrompt,
+        contentBlocks,
+        fetchFn
+      });
+    }
+  }
 
   if (!res.ok) {
     const msg = await res.text();
@@ -167,14 +274,52 @@ async function callAnthropicOcr({ anthropicKey, docType, fileBase64, mimeType, r
   }
 
   const data = await res.json();
-  const text = data?.content?.find((b) => b.type === 'text')?.text || '{}';
-  return extractJsonObject(text);
+  const firstText = data?.content?.find((b) => b.type === 'text')?.text || '';
+  const initialCheck = parseAndValidateExtractionText(firstText, { pageCount: pageCountHint, docType });
+  if (initialCheck.ok && initialCheck.sanitized) {
+    return initialCheck.sanitized;
+  }
+
+  // Controlled single repair/retry pass for malformed JSON or missing containers
+  const repairRes = await postAnthropicMessages({
+    anthropicKey,
+    model: activeModel,
+    maxTokens: 4096,
+    systemPrompt: `${systemPrompt}\n\nSTRICT REPAIR MODE: Output ONLY a repaired valid JSON object matching the exact schema.`,
+    contentBlocks: [{ type: 'text', text: buildJsonRepairPrompt({ rawOutput: firstText, validationErrors: initialCheck.errors }) }],
+    fetchFn
+  });
+
+  if (!repairRes.ok) {
+    throw new Error(`OCR extraction returned invalid structure (${initialCheck.errors.join('; ')})`);
+  }
+
+  const repairData = await repairRes.json();
+  const repairedText = repairData?.content?.find((b) => b.type === 'text')?.text || '';
+  const repairCheck = parseAndValidateExtractionText(repairedText, { pageCount: pageCountHint, docType });
+  if (!repairCheck.ok || !repairCheck.sanitized) {
+    throw new Error(`OCR extraction failed schema validation after repair: ${repairCheck.errors.join('; ')}`);
+  }
+
+  repairCheck.sanitized.diagnostics.extraction_warnings = [
+    ...(repairCheck.sanitized.diagnostics.extraction_warnings || []),
+    'Extraction output required JSON structure repair retry.'
+  ];
+  return repairCheck.sanitized;
 }
 
 /**
  * Extract structured fields from an uploaded file, manual payload, or n8n payload.
  */
-export async function extractAuditDocument({ doc = {}, fieldSchema = [], itemSchema = [], anthropicKey = '' } = {}) {
+export async function extractAuditDocument({
+  doc = {},
+  fieldSchema = [],
+  itemSchema = [],
+  anthropicKey = '',
+  auditType = '',
+  docTypeLabel = '',
+  fetchFn = fetch
+} = {}) {
   const sourceMode = String(doc.source_mode || 'ocr').toLowerCase();
   const preHeader = doc.extracted_header || doc.header || doc.fields || null;
   const hasBinaryUpload = Boolean(doc.fileBase64);
@@ -229,25 +374,33 @@ export async function extractAuditDocument({ doc = {}, fieldSchema = [], itemSch
     explicitPageCount: doc.page_count
   });
 
-  const parsed = await callAnthropicOcr({
+  const docType = String(doc.doc_type || 'invoice').toLowerCase();
+  const sanitized = await callAnthropicOcr({
     anthropicKey: key,
-    docType: doc.doc_type || 'invoice',
+    docType,
+    docTypeLabel,
+    docSubtype: doc.doc_subtype || '',
+    auditType,
     fileBase64: doc.fileBase64,
     mimeType: doc.mimeType,
-    rawText: doc.rawText,
+    fileName: doc.fileName || '',
+    rawText: doc.rawText || '',
     fieldSchema,
-    itemSchema
+    itemSchema,
+    pageCountHint: pageCount,
+    fetchFn
   });
 
-  const header = normalizeExtractedRow(parsed.header || {});
+  const flatHeader = buildLegacyFlatHeader(sanitized, { auditType, docType });
+  const header = normalizeExtractedRow(flatHeader);
   return {
     source_mode: sourceMode,
-    doc_type: String(doc.doc_type || 'invoice').toLowerCase(),
-    page_count: pageCount,
-    ocr_confidence: Number(parsed.ocr_confidence ?? 0.85),
+    doc_type: docType,
+    page_count: Math.max(pageCount, sanitized.document_metadata?.page_count || 1),
+    ocr_confidence: sanitized.ocr_confidence,
     extracted_header: header,
-    line_items: Array.isArray(parsed.line_items) ? parsed.line_items : [],
-    custom_fields: parsed.custom_fields || {},
-    source_data: parsed
+    line_items: sanitized.line_items,
+    custom_fields: sanitized.custom_fields,
+    source_data: sanitized
   };
 }

@@ -113,6 +113,12 @@ export default defineConfig(({ mode }) => {
           attachJsonHandler(server, '/api/audit/analytics', () =>
             import('./server/auditData.mjs').then((m) => m.runAuditAnalytics)
           );
+          attachJsonHandler(server, '/api/audit/webhook/test', () =>
+            import('./server/auditData.mjs').then((m) => m.runAuditTestWebhook)
+          );
+          attachJsonHandler(server, '/api/audit/document/url', () =>
+            import('./server/auditData.mjs').then((m) => m.runAuditDocumentUrl)
+          );
           // Longest paths first: the dev server matches by prefix
           const { P4_ROUTES } = await import('./server/p4Data.mjs');
           for (const [path, fn] of Object.entries(P4_ROUTES).sort((a, b) => b[0].length - a[0].length)) {
