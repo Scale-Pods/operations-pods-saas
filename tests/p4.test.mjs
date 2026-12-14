@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { convertQty, INDUSTRIES, KEY_TYPES, normalizeUnit } from '../server/p4Industry.mjs';
+import { convertQty, currencyCode, INDUSTRIES, KEY_TYPES, normalizeUnit } from '../server/p4Industry.mjs';
 import { allocateDispatch, dispatchFromRows, expandSerials, linesFromAuditDocs, openingFromRows, receiptLineProblems } from '../server/p4Stock.mjs';
 
 const lot = (id, over = {}) => ({
@@ -113,4 +113,11 @@ test('receipt lines are read from the invoice format P3 saves, without tax in th
   ]);
   const [line] = draft.lines;
   assert.deepEqual([line.item_name, line.hsn, line.tracking_no, line.unit, line.invoice_qty, line.purchase_value], ['MS Plate', '7208', 'H5', 't', 2, 1000]);
+});
+
+test('a stored currency such as "INR (₹)" becomes a code the money formatter accepts', () => {
+  for (const [stored, code] of [['INR (₹)', 'INR'], ['usd', 'USD'], ['$', 'USD'], ['₹', 'INR'], ['', 'INR'], [null, 'INR']]) {
+    assert.equal(currencyCode(stored), code);
+    new Intl.NumberFormat('en-IN', { style: 'currency', currency: currencyCode(stored) });
+  }
 });

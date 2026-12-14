@@ -48,6 +48,14 @@ const ALIASES = {
 };
 export const UNIT_CHOICES = ['pcs', 'kg', 'g', 't', 'm', 'ft', 'sqm', 'sqft', 'cbm', 'l', 'ml', 'box', 'carton', 'bag', 'roll', 'set', 'pair', 'bottle', 'packet', 'drum', 'dozen'];
 
+/** Organisations store "INR (₹)", "usd" or just a symbol; formatting money needs the three-letter code. */
+export function currencyCode(value) {
+  const text = String(value ?? '').toUpperCase();
+  const code = text.match(/\b[A-Z]{3}\b/)?.[0];
+  if (code) return code;
+  return { $: 'USD', '€': 'EUR', '£': 'GBP' }[text.trim()[0]] || 'INR';
+}
+
 /** "MT", "Nos", "Ltr" -> the short form used in stock. Unknown units are kept as written. */
 export function normalizeUnit(unit) {
   const u = String(unit ?? '').trim().toLowerCase().replace(/[.\s]/g, '').slice(0, 12);

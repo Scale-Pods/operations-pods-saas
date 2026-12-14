@@ -6,7 +6,7 @@ import { parseWorkbook } from '../shared/sheetParse.mjs';
 import { supabaseConfig } from './supabaseServer.mjs';
 import { normalizeDate, toNumber } from './ingestUtils.mjs';
 import { allocateDispatch, dispatchFromRows, expandSerials, keyText, linesFromAuditDocs, openingFromRows, receiptLineProblems, skuFromName } from './p4Stock.mjs';
-import { convertQty, INDUSTRIES, KEY_TYPES, normalizeUnit, UNIT_CHOICES } from './p4Industry.mjs';
+import { convertQty, currencyCode, INDUSTRIES, KEY_TYPES, normalizeUnit, UNIT_CHOICES } from './p4Industry.mjs';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SLUG_RE = /^[a-z0-9_]{2,32}$/;
@@ -59,7 +59,7 @@ function handler(fn, { gated = true } = {}) {
       const profiles = unwrap(await db().from('audit_profiles').select('plan_tier').eq('organisation_id', org.id)) || [];
       const plan = profiles[0]?.plan_tier || 'none';
       const p3Ready = Boolean(org.settings?.tables?.audit_runs);
-      const ctx = { org, orgId: org.id, slug, plan, p3Ready, currency: org.currency || 'INR', actor: String(params.actor || '').trim().slice(0, 80) || 'user' };
+      const ctx = { org, orgId: org.id, slug, plan, p3Ready, currency: currencyCode(org.currency), actor: String(params.actor || '').trim().slice(0, 80) || 'user' };
       if (gated) {
         need(p3Ready, 'P4 needs P3 (Audit Checker) set up for this organization first.');
         need(plan === 'enterprise', 'P4 is part of the Enterprise plan. Change the plan in P3 to use it.');
@@ -78,7 +78,7 @@ export async function runP4Tenants() {
     const orgs = unwrap(await db().from('crr_organizations').select('id, organization_name, currency, settings').order('created_at', { ascending: false }));
     return {
       success: true,
-      organizations: (orgs || []).map((o) => ({ id: o.id, name: o.organization_name, slug: o.settings?.org_slug || '', currency: o.currency || 'INR' }))
+      organizations: (orgs || []).map((o) => ({ id: o.id, name: o.organization_name, slug: o.settings?.org_slug || '', currency: currencyCode(o.currency) }))
     };
   } catch (err) {
     return { success: false, error: err.message };
