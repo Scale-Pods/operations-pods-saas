@@ -2,6 +2,7 @@ import React, { useEffect, useState, useCallback } from 'react';
 import App from './App';
 import { AdminRouter } from './admin/AdminRouter';
 import { AuditApp } from './audit/AuditApp';
+import { P4App } from './inventory/P4App';
 
 export const RootRouter: React.FC = () => {
   const [pathname, setPathname] = useState<string>(() => window.location.pathname);
@@ -23,6 +24,10 @@ export const RootRouter: React.FC = () => {
 
   const isAdminPath = pathname === '/admin' || pathname.startsWith('/admin/');
   const isAuditPath = pathname === '/p3' || pathname.startsWith('/p3/');
+
+  if (pathname === '/p4' || pathname.startsWith('/p4/')) {
+    return <P4App onNavigatePath={navigatePath} />;
+  }
 
   if (isAdminPath) {
     return <AdminRouter pathname={pathname} onNavigatePath={navigatePath} />;

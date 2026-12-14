@@ -11,7 +11,7 @@ const PRODUCTS: Array<{
   { id: 'm1_p1', code: 'P1', name: 'CRR', path: '/', enabled: true },
   { id: 'm1_p2', code: 'P2', name: 'Customer Care', path: '/', enabled: true },
   { id: 'm2_p3', code: 'P3', name: 'Audit Checker', path: '/p3', enabled: true },
-  { id: 'm3_p4', code: 'P4', name: '', enabled: false },
+  { id: 'm3_p4', code: 'P4', name: 'Inventory', path: '/p4', enabled: true },
   { id: 'm4_p5', code: 'P5', name: '', enabled: false },
 ];
 
@@ -20,7 +20,7 @@ const label = (p: { code: string; name: string }) => (p.name ? `${p.code} (${p.n
 interface ProductSwitcherProps {
   activeModule?: string;
   onModuleSelect?: (moduleId: string) => void;
-  currentCode?: 'P1' | 'P2' | 'P3';
+  currentCode?: 'P1' | 'P2' | 'P3' | 'P4';
   onNavigatePath?: (path: string) => void;
 }
 

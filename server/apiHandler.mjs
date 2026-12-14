@@ -16,6 +16,7 @@ import {
   runAuditTenants
 } from './auditData.mjs';
 import { attachAdminMiddleware } from './adminApi.mjs';
+import { P4_ROUTES } from './p4Data.mjs';
 
 const CRR_ROUTES = {
   '/api/crr/ingest': runCrrIngest,
@@ -36,7 +37,8 @@ const CRR_ROUTES = {
   '/api/audit/decide': runAuditDecide,
   '/api/audit/exception/resolve': runAuditResolveException,
   '/api/audit/gst/reconcile': runAuditGstReconcile,
-  '/api/audit/analytics': runAuditAnalytics
+  '/api/audit/analytics': runAuditAnalytics,
+  ...P4_ROUTES
 };
 
 let adminHandler = null;
