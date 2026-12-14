@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { FileSpreadsheet, ShieldCheck } from 'lucide-react';
 import type { AuditGstRecord } from '../types';
 import { AuditStatusBadge } from './AuditStatusBadge';
+import { RadialProgress, SegmentedStatusBar } from './AuditVisuals';
 
 interface AuditGstViewProps {
   planTier: string;
@@ -29,7 +30,7 @@ export const AuditGstView: React.FC<AuditGstViewProps> = ({ planTier, onReconcil
 
   if (!isEnterprise) {
     return (
-      <div className="liquid-glass rounded-xl p-8 text-center space-y-2">
+      <div className="liquid-glass rounded-2xl p-8 text-center space-y-2 border border-indigo-500/20">
         <ShieldCheck className="w-8 h-8 text-cyan-400 mx-auto" />
         <h2 className="text-base font-semibold text-white">GST (India) Reconciliation Requires Enterprise</h2>
         <p className="text-xs text-slate-400 max-w-md mx-auto">
@@ -62,9 +63,14 @@ export const AuditGstView: React.FC<AuditGstViewProps> = ({ planTier, onReconcil
     }
   };
 
+  const matchPct =
+    result?.summary && result.summary.total > 0
+      ? (result.summary.matched / result.summary.total) * 100
+      : 0;
+
   return (
     <div className="space-y-5">
-      <form onSubmit={handleRun} className="liquid-glass rounded-xl p-4 space-y-4">
+      <form onSubmit={handleRun} className="liquid-glass rounded-xl p-5 space-y-4">
         <div className="flex items-center gap-2">
           <FileSpreadsheet className="w-5 h-5 text-emerald-400" />
           <div>
@@ -107,12 +113,25 @@ export const AuditGstView: React.FC<AuditGstViewProps> = ({ planTier, onReconcil
       </form>
 
       {result?.summary && (
-        <div className="liquid-glass rounded-xl p-4 space-y-3">
-          <div className="flex items-center gap-4 text-xs">
-            <span className="text-emerald-300 font-semibold">Matched: {result.summary.matched}</span>
-            <span className="text-amber-300 font-semibold">Different: {result.summary.different}</span>
-            <span className="text-rose-300 font-semibold">Missing: {result.summary.missing}</span>
+        <div className="liquid-glass rounded-xl p-5 space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-center">
+            <RadialProgress
+              percent={matchPct}
+              tone={matchPct >= 80 ? 'emerald' : 'amber'}
+              label="GST Match Rate"
+              sublabel={`${result.summary.matched} of ${result.summary.total} matched`}
+            />
+            <div className="md:col-span-2">
+              <SegmentedStatusBar
+                segments={[
+                  { key: 'matched', label: 'Matched', count: result.summary.matched, colorClass: 'bg-emerald-500', dotClass: 'bg-emerald-400' },
+                  { key: 'different', label: 'Different', count: result.summary.different, colorClass: 'bg-amber-400', dotClass: 'bg-amber-400' },
+                  { key: 'missing', label: 'Missing', count: result.summary.missing, colorClass: 'bg-rose-500', dotClass: 'bg-rose-400' }
+                ]}
+              />
+            </div>
           </div>
+
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-[var(--raised)] text-slate-400 uppercase text-[11px]">

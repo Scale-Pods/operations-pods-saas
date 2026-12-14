@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   BarChart3,
-  FilePlus2,
   FileSpreadsheet,
   LayoutDashboard,
   Layers,
   Menu,
   Moon,
+  PackageCheck,
+  Receipt,
   RefreshCw,
   ShieldAlert,
   Sliders,
@@ -22,6 +23,7 @@ import {
   executeAudit,
   fetchAuditAnalytics,
   fetchAuditDashboard,
+  fetchAuditDocumentUrl,
   fetchAuditProfile,
   fetchAuditRunDetail,
   fetchAuditTenants,
@@ -56,7 +58,7 @@ import { AuditHistoryAnalyticsView } from './components/AuditHistoryAnalyticsVie
 import { AuditRulesSetupView } from './components/AuditRulesSetupView';
 import { AuditGstView } from './components/AuditGstView';
 
-type AuditTab = 'dashboard' | 'new_audit' | 'exceptions' | 'history' | 'gst' | 'rules';
+export type AuditTab = 'dashboard' | 'purchase' | 'sales' | 'exceptions' | 'history' | 'gst' | 'rules';
 
 const EMPTY_METRICS: AuditDashboardMetrics = {
   total_audits: 0,
@@ -143,9 +145,7 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
         setMasterItems(profRes.masterItems);
         setQuota(profRes.quota);
         if (profRes.p3Provisioned && !tenant.p3_provisioned) {
-          setTenants((prev) =>
-            prev.map((t) => (t.id === tenant.id ? { ...t, p3_provisioned: true } : t))
-          );
+          setTenants((prev) => prev.map((t) => (t.id === tenant.id ? { ...t, p3_provisioned: true } : t)));
         }
       }
 
@@ -235,29 +235,91 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
     }
   };
 
-  const navItems: Array<{ id: AuditTab; label: string; icon: React.ElementType; badge?: number }> = [
-    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-    { id: 'new_audit', label: 'New Audit', icon: FilePlus2 },
-    { id: 'exceptions', label: 'Exceptions', icon: ShieldAlert, badge: metrics.open_exceptions },
-    { id: 'history', label: 'History & Analytics', icon: BarChart3 },
-    { id: 'gst', label: 'GST (India)', icon: FileSpreadsheet },
-    { id: 'rules', label: 'Rules & Doc Schema', icon: Sliders }
+  const purchaseCount = runs.filter((r) => r.audit_type === 'purchase').length;
+  const salesCount = runs.filter((r) => r.audit_type === 'sales').length;
+  const isEnterprise = profile?.plan_tier === 'enterprise';
+
+  const navGroups: Array<{
+    group: string;
+    items: Array<{ id: AuditTab; label: string; icon: React.ElementType; badge?: number; pill?: string; badgeTone?: string }>;
+  }> = [
+    {
+      group: 'Audit Flows',
+      items: [
+        { id: 'dashboard', label: 'Overview', icon: LayoutDashboard },
+        { id: 'purchase', label: 'Purchase Audit', icon: PackageCheck, badge: purchaseCount, badgeTone: 'bg-cyan-500/20 text-cyan-300' },
+        {
+          id: 'sales',
+          label: 'Sales Audit',
+          icon: Receipt,
+          badge: isEnterprise ? salesCount : undefined,
+          pill: !isEnterprise ? 'ENT' : undefined,
+          badgeTone: 'bg-indigo-500/20 text-indigo-300'
+        }
+      ]
+    },
+    {
+      group: 'Control & Compliance',
+      items: [
+        { id: 'exceptions', label: 'Exceptions', icon: ShieldAlert, badge: metrics.open_exceptions, badgeTone: 'bg-rose-500/20 text-rose-300' },
+        { id: 'history', label: 'History & Analytics', icon: BarChart3 },
+        { id: 'gst', label: 'GST (India)', icon: FileSpreadsheet, pill: !isEnterprise ? 'ENT' : undefined },
+        { id: 'rules', label: 'Rules & Doc Schema', icon: Sliders }
+      ]
+    }
   ];
 
+  const tabHeading: Record<AuditTab, { title: string; subtitle: string }> = {
+    dashboard: {
+      title: 'P3 · Document Verification & Audit Control',
+      subtitle: 'Overview, page metering, verification metrics, and approval queue.'
+    },
+    purchase: {
+      title: 'Purchase Audit · Inbound Verification',
+      subtitle: 'Verify PO, Supplier Invoice, Packing List, Quality Cert, GRN, E-Way Bill & LR side by side.'
+    },
+    sales: {
+      title: 'Sales Audit · Outbound Verification',
+      subtitle: 'Cross-check Sales Invoice, Sales Order (SO), Work Order & ERP dispatch records.'
+    },
+    exceptions: {
+      title: 'Audit Exceptions Queue',
+      subtitle: 'Resolve duplicate traceability keys, unknown vendors, rate overrides, and scan confidence flags.'
+    },
+    history: {
+      title: 'Audit History & Analytics',
+      subtitle: 'Track clean match percentages, supplier issue trends, and check-category variance rates.'
+    },
+    gst: {
+      title: 'GST Reconciliation (India)',
+      subtitle: 'Match GSTR-2B and GSTR-1 entries against audited purchase and sales invoices.'
+    },
+    rules: {
+      title: 'Audit Rules & Dynamic Doc Schema',
+      subtitle: 'Configure tolerances, custom item spec fields, approved locations, and master rate bounds.'
+    }
+  };
+
   return (
-    <div className="min-h-screen text-slate-100 lg:pl-60">
+    <div className="min-h-screen text-slate-100 lg:pl-64 relative">
+      {/* Subtle ambient glow strictly inside P3 */}
+      <div
+        aria-hidden
+        className="pointer-events-none fixed inset-x-0 top-0 h-72 bg-gradient-to-b from-indigo-600/10 via-cyan-500/5 to-transparent"
+      />
+
       {sidebarOpen && <div onClick={() => setSidebarOpen(false)} className="fixed inset-0 z-40 bg-[rgba(2,6,23,0.55)] lg:hidden" />}
 
-      {/* P3 Sidebar */}
       <aside
         aria-label="P3 navigation"
-        className={`fixed inset-y-0 left-0 z-50 w-64 lg:w-60 flex flex-col bg-[var(--surface)] border-r border-[var(--line)] transition-transform duration-200 lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 w-64 flex flex-col bg-[var(--surface)] border-r border-[var(--line)] transition-transform duration-200 lg:translate-x-0 ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full invisible lg:visible'
         }`}
       >
+        <div className="h-1 bg-gradient-to-r from-cyan-400 via-indigo-500 to-purple-500" />
         <div className="h-16 shrink-0 px-4 flex items-center justify-between border-b border-[var(--line)]">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 shrink-0 rounded-lg bg-indigo-600 flex items-center justify-center">
+            <div className="w-8 h-8 shrink-0 rounded-lg bg-gradient-to-br from-indigo-500 to-cyan-500 flex items-center justify-center shadow-lg shadow-indigo-500/20">
               <Layers className="w-4 h-4 text-[#fff]" />
             </div>
             <div className="min-w-0">
@@ -272,9 +334,8 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
 
         <ProductSwitcher currentCode="P3" onNavigatePath={onNavigatePath} />
 
-        {/* Org Selector */}
         <div className="px-3 pt-3">
-          <label className="block px-1 pb-1 text-[11px] text-slate-400">Organization</label>
+          <label className="block px-1 pb-1 text-[11px] font-medium text-slate-400">Organization</label>
           <select
             value={selectedTenant?.id || ''}
             onChange={(e) => {
@@ -291,30 +352,44 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
           </select>
         </div>
 
-        <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
-          {navItems.map(({ id, label, icon: Icon, badge }) => {
-            const active = activeTab === id && !selectedRunDetail;
-            return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => {
-                  setSelectedRunDetail(null);
-                  setActiveTab(id);
-                  setSidebarOpen(false);
-                }}
-                className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
-                  active ? 'bg-indigo-500/15 text-cyan-300' : 'text-slate-300 hover:bg-[var(--raised)] hover:text-white'
-                }`}
-              >
-                <Icon className="w-4 h-4" />
-                <span className="flex-1 text-left">{label}</span>
-                {badge !== undefined && badge > 0 && (
-                  <span className="text-[11px] px-1.5 py-0.5 rounded-full bg-rose-500/20 text-rose-300 tabular-nums">{badge}</span>
-                )}
-              </button>
-            );
-          })}
+        <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
+          {navGroups.map((grp) => (
+            <div key={grp.group} className="space-y-1">
+              <p className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">{grp.group}</p>
+              {grp.items.map(({ id, label, icon: Icon, badge, pill, badgeTone }) => {
+                const active = activeTab === id && !selectedRunDetail;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedRunDetail(null);
+                      setActiveTab(id);
+                      setSidebarOpen(false);
+                    }}
+                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-all ${
+                      active
+                        ? 'bg-gradient-to-r from-indigo-500/20 to-cyan-500/10 text-cyan-300 border border-indigo-400/30 shadow-sm'
+                        : 'text-slate-300 hover:bg-[var(--raised)] hover:text-white border border-transparent'
+                    }`}
+                  >
+                    <Icon className={`w-4 h-4 ${active ? 'text-cyan-400' : 'text-slate-400'}`} />
+                    <span className="flex-1 text-left truncate">{label}</span>
+                    {badge !== undefined && badge > 0 && (
+                      <span className={`text-[10px] px-1.5 py-0.5 rounded-full tabular-nums font-semibold ${badgeTone || 'bg-slate-700 text-slate-200'}`}>
+                        {badge}
+                      </span>
+                    )}
+                    {pill && (
+                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-semibold">
+                        {pill}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
         </nav>
 
         <div className="p-3 border-t border-[var(--line)]">
@@ -333,29 +408,23 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
         </div>
       </aside>
 
-      {/* Header */}
-      <header className="sticky top-0 z-30 h-16 px-4 lg:px-8 flex items-center justify-between gap-3 bg-[var(--surface)] border-b border-[var(--line)]">
+      <header className="sticky top-0 z-30 h-16 px-4 lg:px-8 flex items-center justify-between gap-3 bg-[var(--surface)]/95 backdrop-blur-md border-b border-[var(--line)]">
         <div className="flex items-center gap-3 min-w-0">
           <button type="button" onClick={() => setSidebarOpen(true)} className="btn-ghost p-2 lg:hidden">
             <Menu className="w-5 h-5" />
           </button>
           <div className="min-w-0">
-            <h1 className="text-base font-semibold text-white leading-tight truncate">
-              P3 · Document Verification & Audit Control
-            </h1>
-            <p className="helper-text truncate hidden sm:block">
-              Dynamic multi-tenant Purchase & Sales document cross-checking, exceptions, and approvals.
-            </p>
+            <h1 className="text-base font-semibold text-white leading-tight truncate">{tabHeading[activeTab].title}</h1>
+            <p className="helper-text truncate hidden sm:block">{tabHeading[activeTab].subtitle}</p>
           </div>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={toggleTheme}
-            aria-label="Toggle theme"
-            className="btn-secondary w-9 h-9"
-          >
+          <span className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] bg-[var(--raised)] border border-[var(--line)] text-slate-300">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+            {quota.remaining.toLocaleString()} pages left
+          </span>
+          <button type="button" onClick={toggleTheme} aria-label="Toggle theme" className="btn-secondary w-9 h-9">
             {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </button>
           <button
@@ -370,8 +439,7 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
         </div>
       </header>
 
-      {/* Main Content */}
-      <main className="max-w-[1400px] mx-auto px-4 lg:px-8 py-6 space-y-5">
+      <main className="relative max-w-[1400px] mx-auto px-4 lg:px-8 py-6 space-y-5">
         {banner && (
           <div
             role="status"
@@ -389,12 +457,8 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
         {!loading && selectedTenant && !selectedTenant.p3_provisioned && activeTab !== 'rules' && (
           <div className="p-4 rounded-xl border border-amber-500/40 bg-amber-500/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <p className="text-sm font-semibold text-amber-200">
-                Provision P3 tables for "{selectedTenant.organization_name}"
-              </p>
-              <p className="text-xs text-amber-300/80">
-                Auto-provisioning did not complete yet — make sure supabase_p3_audit_setup.sql was run, then retry.
-              </p>
+              <p className="text-sm font-semibold text-amber-200">Provision P3 tables for "{selectedTenant.organization_name}"</p>
+              <p className="text-xs text-amber-300/80">Auto-provisioning did not complete yet — ensure supabase_p3_audit_setup.sql was run, then retry.</p>
             </div>
             <button type="button" onClick={handleProvision} className="glass-btn-primary px-4 py-2 rounded-lg text-xs font-semibold shrink-0">
               Retry Provisioning
@@ -403,22 +467,14 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
         )}
 
         {profile && (profile.plan_tier === 'free' || profile.plan_tier === 'basic') ? (
-          <div className="liquid-glass rounded-xl p-8 text-center space-y-3">
-            <h2 className="text-base font-semibold text-white">
-              Document Verification & Audit Control (P3) requires Growth or Enterprise
-            </h2>
+          <div className="liquid-glass rounded-2xl p-10 text-center space-y-3 border border-indigo-500/20">
+            <h2 className="text-base font-semibold text-white">Document Verification & Audit Control (P3) requires Growth or Enterprise</h2>
             <p className="text-xs text-slate-400 max-w-lg mx-auto">
               Your current plan ({profile.plan_tier.toUpperCase()}) does not include P3. Upgrade to Growth (Purchase Audit, 500 pages/mo) or Enterprise (Purchase + Sales Audit, GST & multi-level approvals, 5,000 pages/mo).
             </p>
-            <div>
-              <button
-                type="button"
-                onClick={() => handlePlanChange('growth')}
-                className="glass-btn-primary px-4 py-2 rounded-lg text-xs font-semibold"
-              >
-                Switch to Growth Plan
-              </button>
-            </div>
+            <button type="button" onClick={() => handlePlanChange('growth')} className="glass-btn-primary px-4 py-2 rounded-lg text-xs font-semibold">
+              Switch to Growth Plan
+            </button>
           </div>
         ) : selectedRunDetail ? (
           <AuditDetailView
@@ -462,6 +518,19 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
                 setBanner({ ok: false, text: res.error || 'Decision failed.' });
               }
             }}
+            onGetDocumentUrl={async (storagePath) => {
+              if (!selectedTenant) return null;
+              const res = await fetchAuditDocumentUrl({
+                orgId: selectedTenant.id,
+                orgSlug: selectedTenant.org_slug,
+                storagePath
+              });
+              if (!res.success || !res.signedUrl) {
+                setBanner({ ok: false, text: res.error || 'Could not load stored document URL.' });
+                return null;
+              }
+              return res.signedUrl;
+            }}
           />
         ) : activeTab === 'dashboard' ? (
           <AuditDashboardView
@@ -470,7 +539,8 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
             quota={quota}
             planTier={profile?.plan_tier || 'growth'}
             onSelectRun={openRunDetail}
-            onNewAudit={() => setActiveTab('new_audit')}
+            onStartPurchase={() => setActiveTab('purchase')}
+            onStartSales={() => setActiveTab('sales')}
             onBatchApprove={async (batchRunIds) => {
               if (!selectedTenant) return;
               const res = await decideAuditRun({
@@ -488,10 +558,14 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
               }
             }}
           />
-        ) : activeTab === 'new_audit' && profile ? (
+        ) : (activeTab === 'purchase' || activeTab === 'sales') && profile ? (
           <NewAuditView
+            flowType={activeTab}
             profile={profile}
             documentTypes={documentTypes}
+            recentRuns={runs.filter((r) => r.audit_type === activeTab).slice(0, 6)}
+            onSelectRun={openRunDetail}
+            onUpgradeEnterprise={() => handlePlanChange('enterprise')}
             onSubmitAudit={async (payload) => {
               if (!selectedTenant) return;
               const res = await executeAudit({

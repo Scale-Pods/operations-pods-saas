@@ -113,6 +113,12 @@ export default defineConfig(({ mode }) => {
           attachJsonHandler(server, '/api/audit/analytics', () =>
             import('./server/auditData.mjs').then((m) => m.runAuditAnalytics)
           );
+          attachJsonHandler(server, '/api/audit/webhook/test', () =>
+            import('./server/auditData.mjs').then((m) => m.runAuditTestWebhook)
+          );
+          attachJsonHandler(server, '/api/audit/document/url', () =>
+            import('./server/auditData.mjs').then((m) => m.runAuditDocumentUrl)
+          );
           attachAdminMiddleware(server);
         }
       }

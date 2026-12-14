@@ -6,6 +6,7 @@ import {
   runAuditCorrectDocument,
   runAuditDashboard,
   runAuditDecide,
+  runAuditDocumentUrl,
   runAuditExecute,
   runAuditGstReconcile,
   runAuditProfileGet,
@@ -13,7 +14,8 @@ import {
   runAuditProvision,
   runAuditResolveException,
   runAuditRunDetail,
-  runAuditTenants
+  runAuditTenants,
+  runAuditTestWebhook
 } from './auditData.mjs';
 import { attachAdminMiddleware } from './adminApi.mjs';
 
@@ -36,7 +38,9 @@ const CRR_ROUTES = {
   '/api/audit/decide': runAuditDecide,
   '/api/audit/exception/resolve': runAuditResolveException,
   '/api/audit/gst/reconcile': runAuditGstReconcile,
-  '/api/audit/analytics': runAuditAnalytics
+  '/api/audit/analytics': runAuditAnalytics,
+  '/api/audit/webhook/test': runAuditTestWebhook,
+  '/api/audit/document/url': runAuditDocumentUrl
 };
 
 let adminHandler = null;

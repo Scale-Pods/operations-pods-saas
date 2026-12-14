@@ -2,10 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { evaluateAuditRun, normalizeQuantityUnit, tokenSimilarity, validatePlanAccess } from '../server/auditEngine.mjs';
 import { extractAuditDocument } from '../server/auditOcr.mjs';
+import { buildExtractionSystemPrompt, buildExtractionUserPrompt } from '../server/auditOcrPrompts.mjs';
+import { normalizeDatePreservingRaw, parseFinancialNumber, validateExtractionPayload } from '../server/auditOcrSchema.mjs';
 import {
   runAuditCorrectDocument,
   runAuditDashboard,
   runAuditDecide,
+  runAuditDocumentUrl,
   runAuditExecute,
   runAuditGstReconcile,
   runAuditRunDetail,
@@ -14,6 +17,8 @@ import {
 
 function createFakeAuditSupabase(initialTables = {}) {
   const tables = structuredClone(initialTables);
+  const buckets = {};
+  const blobs = {};
   let nextId = 1;
   let pageUsed = 0;
 
@@ -67,7 +72,28 @@ function createFakeAuditSupabase(initialTables = {}) {
 
   return {
     tables,
+    blobs,
     from,
+    storage: {
+      async getBucket(id) {
+        return buckets[id] ? { data: buckets[id], error: null } : { data: null, error: { message: 'Not found', statusCode: '404' } };
+      },
+      async createBucket(id, opts) {
+        buckets[id] = { id, ...opts };
+        return { data: buckets[id], error: null };
+      },
+      from(bucket) {
+        return {
+          async upload(path, buf) {
+            blobs[`${bucket}/${path}`] = buf;
+            return { data: { path }, error: null };
+          },
+          async createSignedUrl(path) {
+            return { data: { signedUrl: `https://signed.local/${bucket}/${path}` }, error: null };
+          }
+        };
+      }
+    },
     async rpc(fn, args) {
       if (fn === 'consume_audit_page_credits') {
         const limit = args.p_plan_tier === 'enterprise' ? 5000 : args.p_plan_tier === 'growth' ? 500 : 0;
@@ -373,4 +399,226 @@ test('auditData: full lifecycle execute -> append-only correction -> multi-level
 
   const dashRes = await runAuditDashboard({ orgId, orgSlug: 'alpha' });
   assert.equal(dashRes.metrics.passed_audits, 1);
+});
+
+test('auditData: stores uploaded files per org in Supabase Storage and enforces org isolation on signed URLs', async () => {
+  const orgId = '22222222-2222-2222-2222-222222222222';
+  const fakeDb = createFakeAuditSupabase({
+    crr_organizations: [{ id: orgId, organization_name: 'Tenant Beta', currency: 'INR', settings: { org_slug: 'beta' } }],
+    audit_legal_entities: [{ id: 'le-b', organisation_id: orgId, entity_code: 'PRIMARY', legal_name: 'Tenant Beta', is_default: true }],
+    audit_stock_books: [{ id: 'sb-b', organisation_id: orgId, legal_entity_id: 'le-b', book_code: 'MAIN', is_default: true }],
+    audit_profiles: [
+      {
+        id: 'prof-b',
+        organisation_id: orgId,
+        legal_entity_id: 'le-b',
+        stock_book_id: 'sb-b',
+        plan_tier: 'growth',
+        enabled_flows: { purchase: true, sales: false }
+      }
+    ],
+    audit_document_types: [],
+    audit_master_parties: [],
+    audit_master_items: [],
+    audit_usage_ledger: []
+  });
+
+  setAuditSupabaseClient(fakeDb);
+
+  const csv = 'invoice_number,party_name,quantity,uom,unit_rate,total_amount\nINV-900,Beta Supply,100,KG,50,5000\n';
+  const execRes = await runAuditExecute({
+    orgId,
+    orgSlug: 'beta',
+    auditType: 'purchase',
+    sourceMode: 'sheet',
+    referenceKey: 'PUR-BETA-1',
+    documents: [
+      {
+        doc_type: 'invoice',
+        source_mode: 'sheet',
+        fileName: 'beta_invoice.csv',
+        mimeType: 'text/csv',
+        fileBase64: Buffer.from(csv, 'utf8').toString('base64')
+      }
+    ]
+  });
+
+  assert.equal(execRes.success, true);
+  const storedDoc = execRes.documents[0];
+  assert.ok(storedDoc.storage_path.startsWith('org_beta/purchase/'));
+  assert.ok(storedDoc.storage_path.endsWith('beta_invoice.csv'));
+  assert.ok(fakeDb.blobs[`audit-documents/${storedDoc.storage_path}`]);
+
+  const urlOk = await runAuditDocumentUrl({ orgId, orgSlug: 'beta', storagePath: storedDoc.storage_path });
+  assert.equal(urlOk.success, true);
+  assert.ok(urlOk.signedUrl.includes(storedDoc.storage_path));
+
+  const urlCrossOrg = await runAuditDocumentUrl({ orgId, orgSlug: 'beta', storagePath: 'org_other/purchase/secret.pdf' });
+  assert.equal(urlCrossOrg.success, false);
+});
+
+test('auditOcrPrompts & auditOcrSchema: modular prompt separation, Indian currency/negative/zero parsing, and raw date preservation', () => {
+  const sysPrompt = buildExtractionSystemPrompt({ docType: 'credit_note', auditType: 'purchase' });
+  assert.ok(sysPrompt.includes('NEVER evaluate compliance, approve/reject documents'));
+  assert.ok(sysPrompt.includes('Credit Note'));
+  assert.ok(sysPrompt.includes('GSTIN'));
+
+  const userPrompt = buildExtractionUserPrompt({
+    docType: 'invoice',
+    docTypeLabel: 'Purchase Tax Invoice',
+    auditType: 'purchase',
+    fieldSchema: [{ key: 'eway_bill_number', label: 'E-Way Bill No.', data_type: 'text', required: true }],
+    itemSchema: [{ key: 'batch_grade', label: 'Batch Grade', data_type: 'text' }],
+    rawText: 'Invoice # INV-77\nTotal ₹1,25,450.50',
+    pageCountHint: 2
+  });
+  assert.ok(userPrompt.includes('eway_bill_number'));
+  assert.ok(userPrompt.includes('batch_grade'));
+  assert.ok(userPrompt.includes('Estimated Page Count: 2'));
+
+  // Numeric precision rules: Indian commas, credit-note negatives, zero vs null
+  assert.equal(parseFinancialNumber('₹1,25,450.50'), 125450.5);
+  assert.equal(parseFinancialNumber('(1,500.00)'), -1500);
+  assert.equal(parseFinancialNumber('-250.25'), -250.25);
+  assert.equal(parseFinancialNumber(0), 0);
+  assert.equal(parseFinancialNumber('0'), 0);
+  assert.equal(parseFinancialNumber('N/A'), null);
+  assert.equal(parseFinancialNumber(''), null);
+
+  // Date normalization preserves raw string separately
+  const dt = normalizeDatePreservingRaw('24-May-26');
+  assert.equal(dt.normalized, '2026-05-24');
+  assert.equal(dt.raw, '24-May-26');
+
+  // Invalid root fails schema validation
+  assert.equal(validateExtractionPayload({ line_items: 'bad' }).valid, false);
+});
+
+test('auditOcr: handles controlled JSON repair retry, multi-page GST breakup, and surfaces unreadable evidence diagnostics', async () => {
+  let callCount = 0;
+  const mockFetch = async () => {
+    callCount++;
+    if (callCount === 1) {
+      // First attempt returns malformed JSON (unclosed object) to trigger repair pass
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return { content: [{ type: 'text', text: '{"header": {"document_number": "INV-888"' }] };
+        }
+      };
+    }
+    // Second attempt (controlled repair pass) returns valid enterprise payload
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                document_metadata: {
+                  detected_document_type: 'tax_invoice',
+                  detected_document_subtype: 'b2b_gst_invoice',
+                  document_language: 'en-IN',
+                  page_count: 2,
+                  multiple_documents_detected: false
+                },
+                ocr_confidence: 0.84,
+                confidence: {
+                  overall_confidence: 0.84,
+                  field_confidence: { document_number: 0.96, supplier_gstin: 0.42 },
+                  line_item_confidence: 0.88
+                },
+                header: {
+                  document_number: 'INV-888',
+                  document_date: '24-May-26',
+                  supplier_name: 'Kaveri Industrial Controls Pvt Ltd',
+                  supplier_gstin: null,
+                  currency: 'INR'
+                },
+                financial_summary: {
+                  total_taxable_value: '1,00,000.00',
+                  total_cgst: '9,000.00',
+                  total_sgst: '9,000.00',
+                  round_off: 0,
+                  grand_total: '1,18,000.00'
+                },
+                line_items: [
+                  { line_number: 1, item_description: 'Control Valve V1', hsn_sac: '8481', quantity: 10, unit: 'PCS', unit_price: 5000, taxable_value: 50000, tax_rate: 18, cgst: 4500, sgst: 4500, total_amount: 59000, page: 1 },
+                  { line_number: 2, item_description: 'Pressure Sensor S2', hsn_sac: '9026', quantity: 5, unit: 'PCS', unit_price: 10000, taxable_value: 50000, tax_rate: 18, cgst: 4500, sgst: 4500, total_amount: 59000, page: 2 }
+                ],
+                custom_fields: { warranty_months: 24 },
+                field_evidence: {
+                  document_number: { value: 'INV-888', raw_value: 'INV-888', confidence: 0.96, page: 1, source_snippet: 'Invoice No: INV-888', status: 'extracted' },
+                  supplier_gstin: { value: null, raw_value: '27AA*** (smudged)', confidence: 0.25, page: 1, source_snippet: 'GSTIN: [smudged stamp]', status: 'unreadable' }
+                },
+                diagnostics: {
+                  missing_fields: [],
+                  unreadable_fields: ['supplier_gstin'],
+                  ambiguous_fields: [],
+                  conflicting_values: [],
+                  extraction_warnings: []
+                }
+              })
+            }
+          ]
+        };
+      }
+    };
+  };
+
+  const extracted = await extractAuditDocument({
+    anthropicKey: 'sk-ant-test-key',
+    auditType: 'purchase',
+    docTypeLabel: 'Purchase Tax Invoice',
+    doc: {
+      doc_type: 'invoice',
+      source_mode: 'ocr',
+      fileName: 'inv_888.pdf',
+      mimeType: 'application/pdf',
+      rawText: 'Invoice No: INV-888',
+      page_count: 2
+    },
+    fetchFn: mockFetch
+  });
+
+  assert.equal(callCount, 2); // initial + 1 controlled repair call
+  assert.equal(extracted.extracted_header.doc_number, 'INV-888');
+  assert.equal(extracted.extracted_header.doc_date, '2026-05-24');
+  assert.equal(extracted.extracted_header.doc_date_raw, '24-May-26');
+  assert.equal(extracted.extracted_header.taxable_amount, 100000);
+  assert.equal(extracted.extracted_header.tax_amount, 18000);
+  assert.equal(extracted.extracted_header.total_amount, 118000);
+  assert.equal(extracted.extracted_header.round_off, 0);
+  assert.equal(extracted.line_items.length, 2);
+  assert.equal(extracted.custom_fields.warranty_months, 24);
+  assert.ok(extracted.source_data.diagnostics.extraction_warnings.some((w) => w.includes('repair')));
+
+  // Layer 3 surfaces unreadable field diagnostic as warning exception
+  const auditRes = evaluateAuditRun({
+    auditType: 'purchase',
+    planTier: 'enterprise',
+    documents: [extracted]
+  });
+  assert.ok(auditRes.exceptions.some((e) => e.exception_type === 'low_ocr_confidence' && e.description.includes('supplier_gstin')));
+
+  // Never silently convert completely unrecoverable JSON into fake success
+  const brokenFetch = async () => ({
+    ok: true,
+    status: 200,
+    async json() {
+      return { content: [{ type: 'text', text: 'not valid json at all' }] };
+    }
+  });
+  await assert.rejects(
+    () =>
+      extractAuditDocument({
+        anthropicKey: 'sk-ant-test-key',
+        doc: { doc_type: 'invoice', source_mode: 'ocr', rawText: 'corrupt' },
+        fetchFn: brokenFetch
+      }),
+    /schema validation after repair/
+  );
 });

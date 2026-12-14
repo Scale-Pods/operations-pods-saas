@@ -255,6 +255,23 @@ VALUES
         {"key": "party_name", "label": "Party Name", "data_type": "text", "comparison_mode": "fuzzy", "required": true},
         {"key": "quantity", "label": "Recorded Quantity", "data_type": "numeric", "comparison_mode": "tolerance", "required": true},
         {"key": "unit_rate", "label": "Recorded Rate", "data_type": "numeric", "comparison_mode": "strict", "required": false}
+    ]'::jsonb, true),
+    (NULL, 'gate_pass', 'Gate Pass', 'both', 'enterprise', '[
+        {"key": "doc_number", "label": "Gate Pass Number", "data_type": "text", "comparison_mode": "strict", "required": true},
+        {"key": "doc_date", "label": "Gate Pass Date", "data_type": "date", "comparison_mode": "tolerance", "required": true},
+        {"key": "so_number", "label": "SO / PO Reference", "data_type": "text", "comparison_mode": "strict", "required": false},
+        {"key": "party_name", "label": "Party Name", "data_type": "text", "comparison_mode": "fuzzy", "required": false},
+        {"key": "vehicle_number", "label": "Vehicle Number", "data_type": "text", "comparison_mode": "strict", "required": true},
+        {"key": "traceability_key", "label": "Batch / Coil / Lot Key", "data_type": "text", "comparison_mode": "strict", "required": false},
+        {"key": "quantity", "label": "Quantity", "data_type": "numeric", "comparison_mode": "tolerance", "required": false},
+        {"key": "weight", "label": "Net / Gross Weight", "data_type": "numeric", "comparison_mode": "tolerance", "required": true}
+    ]'::jsonb, true),
+    (NULL, 'weight_slip', 'Weighbridge / Weight Slip', 'both', 'enterprise', '[
+        {"key": "doc_number", "label": "Weight Slip Number", "data_type": "text", "comparison_mode": "strict", "required": true},
+        {"key": "doc_date", "label": "Weighing Date", "data_type": "date", "comparison_mode": "tolerance", "required": true},
+        {"key": "party_name", "label": "Party Name", "data_type": "text", "comparison_mode": "fuzzy", "required": false},
+        {"key": "vehicle_number", "label": "Vehicle Number", "data_type": "text", "comparison_mode": "strict", "required": true},
+        {"key": "weight", "label": "Net Weight", "data_type": "numeric", "comparison_mode": "tolerance", "required": true}
     ]'::jsonb, true)
 ON CONFLICT DO NOTHING;
 

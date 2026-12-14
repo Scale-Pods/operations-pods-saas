@@ -37,8 +37,74 @@ function orgTables(orgSlug) {
   };
 }
 
+const AUDIT_STORAGE_BUCKET = 'audit-documents';
+const ensuredStorageClients = new WeakSet();
+
+async function ensureAuditStorageBucket(supabase) {
+  if (!supabase?.storage || typeof supabase.storage.getBucket !== 'function') return false;
+  if (ensuredStorageClients.has(supabase)) return true;
+
+  const { data, error } = await supabase.storage.getBucket(AUDIT_STORAGE_BUCKET);
+  if (!error && data) {
+    ensuredStorageClients.add(supabase);
+    return true;
+  }
+
+  if (typeof supabase.storage.createBucket === 'function') {
+    const { error: createErr } = await supabase.storage.createBucket(AUDIT_STORAGE_BUCKET, {
+      public: false,
+      fileSizeLimit: 26214400
+    });
+    if (!createErr || /already exists|duplicate/i.test(String(createErr.message || ''))) {
+      ensuredStorageClients.add(supabase);
+      return true;
+    }
+  }
+  return false;
+}
+
+async function uploadOrgDocumentToStorage(supabase, { orgSlug, auditType, runId, docType, fileName, mimeType, fileBase64 }) {
+  if (!fileBase64 || !supabase?.storage || typeof supabase.storage.from !== 'function') return '';
+  const ready = await ensureAuditStorageBucket(supabase);
+  if (!ready) return '';
+
+  const safeName = String(fileName || 'document')
+    .replace(/[^a-zA-Z0-9._-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(-80) || 'document';
+  const safeDocType = String(docType || 'doc').replace(/[^a-z0-9_]+/gi, '_').toLowerCase();
+  const storagePath = `org_${orgSlug}/${auditType}/${runId}/${safeDocType}_${Date.now()}_${safeName}`;
+  const buffer = Buffer.from(fileBase64, 'base64');
+
+  const { error } = await supabase.storage.from(AUDIT_STORAGE_BUCKET).upload(storagePath, buffer, {
+    contentType: mimeType || 'application/octet-stream',
+    upsert: false
+  });
+  if (error) {
+    console.warn(`[P3 Storage] Failed to upload ${storagePath}: ${error.message}`);
+    return '';
+  }
+  return storagePath;
+}
+
 function fail(error) {
   return { success: false, error };
+}
+
+async function dispatchN8nWebhook(webhookUrl, payload) {
+  const url = String(webhookUrl || '').trim();
+  if (!/^https?:\/\//i.test(url)) return { sent: false, skipped: true };
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(8000)
+    });
+    return { sent: res.ok, status: res.status };
+  } catch (err) {
+    return { sent: false, error: err?.message || 'Webhook request failed' };
+  }
 }
 
 async function resolveOrgContext({ orgId, orgSlug, legalEntityId, stockBookId } = {}) {
@@ -417,7 +483,9 @@ export async function runAuditExecute(params = {}) {
       doc: { ...rawDoc, source_mode: rawDoc.source_mode || sourceMode },
       fieldSchema: dtSchema?.field_schema || [],
       itemSchema: ctx.profile.item_schema || [],
-      anthropicKey: params.anthropicKey
+      anthropicKey: params.anthropicKey,
+      auditType,
+      docTypeLabel: dtSchema?.display_name || ''
     });
     totalPagesToCharge += extracted.page_count || 0;
     extractedDocs.push({ ...rawDoc, ...extracted });
@@ -543,31 +611,46 @@ export async function runAuditExecute(params = {}) {
 
   if (runErr) return fail(`Could not save audit run: ${runErr.message}`);
 
-  const docRowsToInsert = extractedDocs.map((d) => ({
-    organisation_id: ctx.orgId,
-    legal_entity_id: ctx.entityId,
-    stock_book_id: ctx.stockBookId,
-    audit_run_id: runRow.id,
-    doc_type: d.doc_type,
-    doc_number: String(d.extracted_header?.doc_number || d.extracted_header?.invoice_number || ''),
-    doc_date: normalizeDate(d.extracted_header?.doc_date),
-    party_name: String(d.extracted_header?.party_name || ''),
-    party_tax_id: String(d.extracted_header?.party_tax_id || ''),
-    traceability_key: String(d.extracted_header?.traceability_key || ''),
-    total_amount: toNumber(d.extracted_header?.total_amount),
-    currency: String(d.extracted_header?.currency || ctx.org.currency || 'INR'),
-    source_mode: d.source_mode,
-    file_name: d.fileName || '',
-    storage_path: d.storage_path || '',
-    page_count: d.page_count || 0,
-    ocr_confidence: d.ocr_confidence,
-    extracted_header: d.extracted_header || {},
-    line_items: d.line_items || [],
-    source_data: d.source_data || {},
-    custom_fields: d.custom_fields || {},
-    is_correction: false,
-    created_by: params.actor?.name || 'system'
-  }));
+  const docRowsToInsert = [];
+  for (const d of extractedDocs) {
+    let storagePath = d.storage_path || '';
+    if (!storagePath && d.fileBase64) {
+      storagePath = await uploadOrgDocumentToStorage(supabase, {
+        orgSlug: ctx.orgSlug,
+        auditType,
+        runId: runRow.id,
+        docType: d.doc_type,
+        fileName: d.fileName,
+        mimeType: d.mimeType,
+        fileBase64: d.fileBase64
+      });
+    }
+    docRowsToInsert.push({
+      organisation_id: ctx.orgId,
+      legal_entity_id: ctx.entityId,
+      stock_book_id: ctx.stockBookId,
+      audit_run_id: runRow.id,
+      doc_type: d.doc_type,
+      doc_number: String(d.extracted_header?.doc_number || d.extracted_header?.invoice_number || ''),
+      doc_date: normalizeDate(d.extracted_header?.doc_date),
+      party_name: String(d.extracted_header?.party_name || ''),
+      party_tax_id: String(d.extracted_header?.party_tax_id || ''),
+      traceability_key: String(d.extracted_header?.traceability_key || ''),
+      total_amount: toNumber(d.extracted_header?.total_amount),
+      currency: String(d.extracted_header?.currency || ctx.org.currency || 'INR'),
+      source_mode: d.source_mode,
+      file_name: d.fileName || '',
+      storage_path: storagePath,
+      page_count: d.page_count || 0,
+      ocr_confidence: d.ocr_confidence,
+      extracted_header: d.extracted_header || {},
+      line_items: d.line_items || [],
+      source_data: d.source_data || {},
+      custom_fields: d.custom_fields || {},
+      is_correction: false,
+      created_by: params.actor?.name || 'system'
+    });
+  }
 
   const { data: insertedDocs, error: docErr } = await supabase.from(tbl.docs).insert(docRowsToInsert).select('*');
   if (docErr) return fail(`Could not save audit documents: ${docErr.message}`);
@@ -616,13 +699,28 @@ export async function runAuditExecute(params = {}) {
     payload: { doc_count: insertedDocs?.length || 0, pages_charged: totalPagesToCharge }
   });
 
+  // 6. Fire outbound n8n webhook (for both Purchase and Sales audits) when configured
+  const n8nResult = await dispatchN8nWebhook(ctx.profile?.n8n_webhook_url, {
+    event: 'audit_completed',
+    audit_type: auditType,
+    org_id: ctx.orgId,
+    org_slug: ctx.orgSlug,
+    tables: tbl,
+    run: runRow,
+    documents: insertedDocs || [],
+    checks: evaluation.checks,
+    exceptions: evaluation.exceptions,
+    quota: quotaResult
+  });
+
   return {
     success: true,
     run: runRow,
     documents: insertedDocs || [],
     checks: evaluation.checks,
     exceptions: evaluation.exceptions,
-    quota: quotaResult
+    quota: quotaResult,
+    n8n: n8nResult
   };
 }
 
@@ -1092,4 +1190,46 @@ export async function runAuditAnalytics(params = {}) {
     supplierIssues,
     categoryBreakdown: Object.values(categoryBreakdown)
   };
+}
+
+export async function runAuditTestWebhook(params = {}) {
+  const ctx = await resolveOrgContext(params);
+  if (ctx.error) return fail(ctx.error);
+  const url = String(params.webhookUrl || ctx.profile?.n8n_webhook_url || '').trim();
+  if (!/^https?:\/\//i.test(url)) return fail('Provide a valid http(s) n8n webhook URL.');
+
+  const res = await dispatchN8nWebhook(url, {
+    event: 'audit_webhook_test',
+    audit_type: 'purchase',
+    org_id: ctx.orgId,
+    org_slug: ctx.orgSlug,
+    tables: orgTables(ctx.orgSlug),
+    timestamp: new Date().toISOString()
+  });
+
+  if (!res.sent) return fail(res.error || `Webhook returned HTTP ${res.status}`);
+  return { success: true, status: res.status };
+}
+
+export async function runAuditDocumentUrl(params = {}) {
+  const ctx = await resolveOrgContext(params);
+  if (ctx.error) return fail(ctx.error);
+  const storagePath = String(params.storagePath || '').trim();
+  if (!storagePath) return fail('storagePath is required.');
+  if (!storagePath.startsWith(`org_${ctx.orgSlug}/`)) {
+    return fail('Document does not belong to this organization.');
+  }
+
+  const supabase = getDb();
+  if (!supabase?.storage || typeof supabase.storage.from !== 'function') {
+    return fail('Storage service unavailable.');
+  }
+
+  const { data, error } = await supabase.storage
+    .from(AUDIT_STORAGE_BUCKET)
+    .createSignedUrl(storagePath, 3600);
+  if (error || !data?.signedUrl) {
+    return fail(error?.message || 'Could not generate signed URL for stored document.');
+  }
+  return { success: true, signedUrl: data.signedUrl, storagePath };
 }
