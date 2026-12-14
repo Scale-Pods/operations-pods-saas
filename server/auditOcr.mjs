@@ -244,10 +244,11 @@ export async function callAnthropicOcr({
 
   contentBlocks.push({ type: 'text', text: userPrompt });
 
+  const maxTokens = Number(process.env.ANTHROPIC_OCR_MAX_TOKENS || 4096);
   let res = await postAnthropicMessages({
     anthropicKey,
     model: activeModel,
-    maxTokens: 4096,
+    maxTokens,
     systemPrompt,
     contentBlocks,
     fetchFn
@@ -260,7 +261,7 @@ export async function callAnthropicOcr({
       res = await postAnthropicMessages({
         anthropicKey,
         model: activeModel,
-        maxTokens: 4096,
+        maxTokens,
         systemPrompt,
         contentBlocks,
         fetchFn
@@ -275,18 +276,29 @@ export async function callAnthropicOcr({
 
   const data = await res.json();
   const firstText = data?.content?.find((b) => b.type === 'text')?.text || '';
+  const hitMaxTokens = data?.stop_reason === 'max_tokens';
   const initialCheck = parseAndValidateExtractionText(firstText, { pageCount: pageCountHint, docType });
-  if (initialCheck.ok && initialCheck.sanitized) {
+  if (initialCheck.ok && initialCheck.sanitized && !hitMaxTokens) {
     return initialCheck.sanitized;
   }
 
-  // Controlled single repair/retry pass for malformed JSON or missing containers
+  // Controlled single repair/retry pass; bumps to 8192 and keeps attachments if truncated at max_tokens
+  const repairMaxTokens = hitMaxTokens ? Math.max(maxTokens, 8192) : maxTokens;
+  const repairPromptText = buildJsonRepairPrompt({
+    rawOutput: firstText,
+    validationErrors: initialCheck.errors,
+    stopReason: data?.stop_reason || ''
+  });
+  const repairContentBlocks = hitMaxTokens
+    ? [...contentBlocks.slice(0, -1), { type: 'text', text: repairPromptText }]
+    : [{ type: 'text', text: repairPromptText }];
+
   const repairRes = await postAnthropicMessages({
     anthropicKey,
     model: activeModel,
-    maxTokens: 4096,
+    maxTokens: repairMaxTokens,
     systemPrompt: `${systemPrompt}\n\nSTRICT REPAIR MODE: Output ONLY a repaired valid JSON object matching the exact schema.`,
-    contentBlocks: [{ type: 'text', text: buildJsonRepairPrompt({ rawOutput: firstText, validationErrors: initialCheck.errors }) }],
+    contentBlocks: repairContentBlocks,
     fetchFn
   });
 
@@ -298,12 +310,19 @@ export async function callAnthropicOcr({
   const repairedText = repairData?.content?.find((b) => b.type === 'text')?.text || '';
   const repairCheck = parseAndValidateExtractionText(repairedText, { pageCount: pageCountHint, docType });
   if (!repairCheck.ok || !repairCheck.sanitized) {
+    if (repairData?.stop_reason === 'max_tokens') {
+      throw new Error(
+        `OCR extraction exceeded maximum output token limit (${repairMaxTokens}). Split large multi-page documents into smaller files or upload CSV/Excel.`
+      );
+    }
     throw new Error(`OCR extraction failed schema validation after repair: ${repairCheck.errors.join('; ')}`);
   }
 
   repairCheck.sanitized.diagnostics.extraction_warnings = [
     ...(repairCheck.sanitized.diagnostics.extraction_warnings || []),
-    'Extraction output required JSON structure repair retry.'
+    hitMaxTokens
+      ? `Extraction retried with expanded ${repairMaxTokens} token ceiling after hitting max_tokens.`
+      : 'Extraction output required JSON structure repair retry.'
   ];
   return repairCheck.sanitized;
 }

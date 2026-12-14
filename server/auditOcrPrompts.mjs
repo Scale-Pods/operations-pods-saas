@@ -134,181 +134,47 @@ export const DOC_TYPE_GUIDANCE = {
   }
 };
 
-export const CORE_SYSTEM_PROMPT = `You are an enterprise-grade B2B financial document extraction and OCR intelligence engine.
-
-## STRICT ROLE BOUNDARY (EXTRACTION VS AUDIT)
-- Your ONLY responsibility is Layer 1: reading, understanding, and accurately extracting what is visibly present on the supplied document.
-- NEVER evaluate compliance, approve/reject documents, flag business-rule violations against external masters, or decide audit outcomes. Cross-document verification happens downstream.
-
-## A. DOCUMENT UNDERSTANDING
-- Identify the actual document type and subtype from visual layout, headings, stamps, and labels (e.g., Tax Invoice vs Proforma vs Credit Note vs Purchase Order vs E-Way Bill vs GRN vs Lorry Receipt).
-- Adapt to any industry, vendor layout, template, currency, or multi-column structure. Never assume fixed field coordinates.
-- Reconstruct broken OCR table rows carefully: handle wrapped multi-line item descriptions, merged headers, stamped/handwritten notes, and footer blocks.
-- Multi-page files: analyze all pages together as one continuous document when headers/continuation tables match; carry page numbers ('page') into field evidence and line items; NEVER duplicate repeated page headers as extra line items. If a single file visibly contains separate unrelated documents, note '"multiple_documents_detected": true' and log an extraction warning.
-
-## B. STRICT EXTRACTION DISCIPLINE
-- Extract ONLY information directly supported by visual or textual evidence in the supplied document.
-- NEVER hallucinate, guess, extrapolate, or fabricate identifiers, GSTINs, dates, tax amounts, or missing fields.
-- Distinguish genuinely absent fields ('status: "missing"', 'value: null') from blurred, cropped, overwritten, or faint fields ('status: "unreadable"', 'value: null').
-- Preserve raw printed values alongside machine-normalized values. NEVER silently modify numbers or dates to make arithmetic balance.
-
-## C. FINANCIAL, TRADE & INDIAN GST TERMINOLOGY
-Understand without confusing roles:
-- Tax IDs: GSTIN (15-char Indian alphanumeric), PAN (10-char), VAT/TIN. Distinguish Supplier/Consignor GSTIN vs Buyer/Recipient/Bill-To/Ship-To GSTIN.
-- Tax & Compliance: HSN / SAC codes, CGST, SGST/UTGST, IGST, Cess, Taxable Value, Tax Rate (%), Reverse Charge (Y/N), Place of Supply, State Name & Code, E-Way Bill Number, IRN, Acknowledgement Number, Round-Off, Amount in Words.
-- Trade References: Invoice Number, PO Number, Sales Order Number, Work Order Number, LR Number, GRN Number, Delivery Challan, Batch/Lot/Heat/Coil Number. Do not assume every document carries all of these.
-
-## D. LINE-ITEM EXTRACTION RULES
-- Preserve the exact order of line items as printed.
-- Keep distinct rows separate; NEVER merge unrelated rows, and NEVER split wrapped multi-line descriptions of one SKU into multiple fake rows.
-- Distinguish line-level tax rates/amounts from document-level GST summary rows.
-
-## E. AMBIGUITY, CONFLICTS & EVIDENCE CALIBRATION
-- If a field shows two conflicting printed values (e.g., handwritten strike-through vs printed value, header GSTIN differs from footer stamp, printed total differs from line sum), record "ambiguous" status in field_evidence, explain the exact discrepancy in diagnostics.conflicting_values, and do NOT silently resolve it.
-- Calibrate confidence (0.0 to 1.0) strictly to visual/OCR clarity — never assign 0.99 to blurred scans, low-DPI crops, or ambiguous handwriting.
-
-## F. NUMERIC & DATE PRECISION
-- Keep 0 as numeric 0, NEVER coerce 0 to null. Use null only when absent or unreadable.
-- Preserve negative amounts and Credit Note deductions (e.g., -1500, (1,500.00)).
-- Convert Indian/grouped numbers (e.g., 1,25,450.50) cleanly to JSON numbers in normalized numeric slots while retaining the exact printed string in raw_value.
-
-## G. OUTPUT FORMAT REQUIREMENT
-- Return STRICTLY valid JSON only. No Markdown code fences, no prose, no explanations outside the JSON object.`;
+export const CORE_SYSTEM_PROMPT = `Enterprise B2B financial OCR engine (Layer 1 extraction only).
+- BOUNDARY: Extract only visibly printed facts. NEVER evaluate compliance, approve/reject documents, guess missing fields, or alter printed numbers to make math balance.
+- GROUNDING & PRECISION: Never hallucinate GSTINs, IDs, dates, or amounts. Keep numeric 0 as 0 (never null); preserve negative/credit-note signs; keep original date string in document_date_raw alongside ISO YYYY-MM-DD; convert Indian grouped numbers (1,25,450.50 -> 125450.5).
+- GST & TRADE: Separate Supplier vs Buyer GSTIN/PAN, HSN/SAC, CGST/SGST/IGST/Cess, taxable value vs grand total, round-off, reverse charge, place of supply, state code, IRN, Ack, PO/SO/WO/EWB/LR/GRN refs, batch/lot/coil/heat keys.
+- LINE ITEMS: Keep printed row order; keep multi-line descriptions merged to one item; never merge distinct items; separate line taxes from summary taxes.
+- MULTI-PAGE & UNCERTAINTY: Combine continuation tables without duplicating page headers; set multiple_documents_detected=true if unrelated docs share one file. For blurred/conflicting values set status "unreadable" or "ambiguous" in field_evidence and note in diagnostics. Calibrate confidence (0..1) strictly to visual clarity.
+- JSON ONLY: Output one valid JSON object (no markdown fences). Escape internal quotes as \\" (e.g. 4\\" Pipe) and avoid raw newlines in strings.`;
 
 export const JSON_CONTRACT_SPEC = `{
-  "document_metadata": {
-    "detected_document_type": "string (e.g. tax_invoice, purchase_order, eway_bill, credit_note)",
-    "detected_document_subtype": "string or null (e.g. b2b_gst_invoice, interstate_igst, job_work)",
-    "document_language": "string (e.g. en, en-IN)",
-    "page_count": "integer >= 1",
-    "multiple_documents_detected": "boolean"
-  },
-  "ocr_confidence": "number 0..1 (calibrated overall extraction confidence)",
-  "confidence": {
-    "overall_confidence": "number 0..1",
-    "field_confidence": { "<field_key>": "number 0..1" },
-    "line_item_confidence": "number 0..1"
-  },
-  "header": {
-    "document_number": "string or null",
-    "document_date": "ISO YYYY-MM-DD string or null",
-    "document_date_raw": "exact printed date string or null",
-    "due_date": "ISO YYYY-MM-DD or null",
-    "invoice_number": "string or null (referenced invoice if EWB/GRN/LR/CN)",
-    "purchase_order_number": "string or null",
-    "sales_order_number": "string or null",
-    "work_order_number": "string or null",
-    "eway_bill_number": "string or null",
-    "lr_number": "string or null",
-    "irn": "string or null",
-    "ack_number": "string or null",
-    "supplier_name": "string or null",
-    "supplier_gstin": "string or null",
-    "supplier_pan": "string or null",
-    "supplier_address": "string or null",
-    "buyer_name": "string or null",
-    "recipient_gstin": "string or null",
-    "recipient_pan": "string or null",
-    "bill_to": "string or null",
-    "ship_to": "string or null",
-    "place_of_supply": "string or null",
-    "state_code": "string or null",
-    "reverse_charge": "boolean or string or null",
-    "vehicle_number": "string or null",
-    "traceability_key": "string or null (batch/lot/coil/heat key)",
-    "classification_code": "string or null (primary HSN/SAC)",
-    "product_description": "string or null",
-    "quantity": "number or null (primary/total quantity if stated)",
-    "uom": "string or null",
-    "weight": "number or null",
-    "unit_rate": "number or null (primary unit price if single-rate)",
-    "payment_terms": "string or null",
-    "currency": "string (e.g. INR, USD)"
-  },
-  "financial_summary": {
-    "subtotal": "number or null",
-    "total_discount": "number or null",
-    "total_taxable_value": "number or null",
-    "total_cgst": "number or null",
-    "total_sgst": "number or null",
-    "total_igst": "number or null",
-    "total_cess": "number or null",
-    "total_tax_amount": "number or null",
-    "round_off": "number or null",
-    "grand_total": "number or null",
-    "amount_in_words": "string or null"
-  },
-  "line_items": [
-    {
-      "line_number": "integer 1..N",
-      "item_description": "string",
-      "item_code": "string or null",
-      "hsn_sac": "string or null",
-      "traceability_key": "string or null",
-      "quantity": "number or null",
-      "unit": "string or null",
-      "weight": "number or null",
-      "unit_price": "number or null",
-      "discount": "number or null",
-      "taxable_value": "number or null",
-      "tax_rate": "number or null",
-      "cgst": "number or null",
-      "sgst": "number or null",
-      "igst": "number or null",
-      "cess": "number or null",
-      "total_amount": "number or null",
-      "confidence": "number 0..1",
-      "page": "integer >= 1"
-    }
-  ],
-  "custom_fields": { "<custom_key>": "extracted value or null" },
-  "field_evidence": {
-    "<field_key>": {
-      "value": "normalized value or null",
-      "raw_value": "exact string read from document or null",
-      "confidence": "number 0..1",
-      "page": "integer >= 1",
-      "source_snippet": "short verbatim surrounding label/text snippet",
-      "status": "extracted | missing | unreadable | ambiguous"
-    }
-  },
-  "diagnostics": {
-    "missing_fields": ["field_key"],
-    "unreadable_fields": ["field_key"],
-    "ambiguous_fields": ["field_key"],
-    "conflicting_values": [{ "field": "string", "candidates": ["..."], "pages": [1], "note": "string" }],
-    "extraction_warnings": ["string"]
-  }
-}`;
+  "document_metadata": {"detected_document_type":"str","detected_document_subtype":"str|null","document_language":"en","page_count":1,"multiple_documents_detected":false},
+  "ocr_confidence": 0.0,
+  "confidence": {"overall_confidence":0.0,"field_confidence":{"<key>":0.0},"line_item_confidence":0.0},
+  "header": {"document_number":"str","document_date":"YYYY-MM-DD","document_date_raw":"str","due_date":"YYYY-MM-DD","invoice_number":"str","purchase_order_number":"str","sales_order_number":"str","work_order_number":"str","eway_bill_number":"str","lr_number":"str","irn":"str","ack_number":"str","supplier_name":"str","supplier_gstin":"str","supplier_pan":"str","supplier_address":"str","buyer_name":"str","recipient_gstin":"str","recipient_pan":"str","bill_to":"str","ship_to":"str","place_of_supply":"str","state_code":"str","reverse_charge":"bool|str","vehicle_number":"str","traceability_key":"str","classification_code":"str","product_description":"str","quantity":0,"uom":"str","weight":0,"unit_rate":0,"payment_terms":"str","currency":"INR"},
+  "financial_summary": {"subtotal":0,"total_discount":0,"total_taxable_value":0,"total_cgst":0,"total_sgst":0,"total_igst":0,"total_cess":0,"total_tax_amount":0,"round_off":0,"grand_total":0,"amount_in_words":"str"},
+  "line_items": [{"line_number":1,"item_description":"str","item_code":"str","hsn_sac":"str","traceability_key":"str","quantity":0,"unit":"str","weight":0,"unit_price":0,"discount":0,"taxable_value":0,"tax_rate":0,"cgst":0,"sgst":0,"igst":0,"cess":0,"total_amount":0,"confidence":0.0,"page":1}],
+  "custom_fields": {},
+  "field_evidence": {"<key>":{"value":"val|null","raw_value":"str|null","confidence":0.0,"page":1,"source_snippet":"<=35 chars","status":"extracted|missing|unreadable|ambiguous"}},
+  "diagnostics": {"missing_fields":[],"unreadable_fields":[],"ambiguous_fields":[],"conflicting_values":[{"field":"str","candidates":[],"pages":[1],"note":"str"}],"extraction_warnings":[]}
+}
+COMPACT OUTPUT RULES: Omit absent/null keys inside header, financial_summary, and line_items (keep all 9 top-level keys). Emit field_evidence ONLY for up to 12 key extracted IDs/totals or unreadable/ambiguous fields (NEVER emit field_evidence for absent/missing fields; list absent key names in diagnostics.missing_fields).`;
 
 export function buildExtractionSystemPrompt({ docType = 'invoice', auditType = '' } = {}) {
   const normalizedType = String(docType || 'invoice').trim().toLowerCase();
   const typeMeta = DOC_TYPE_GUIDANCE[normalizedType];
 
-  const sections = [
+  return [
     CORE_SYSTEM_PROMPT,
     typeMeta
-      ? `## DOCUMENT-TYPE SPECIALIZATION: ${typeMeta.label} (${normalizedType})\n${typeMeta.instructions.map((line) => `- ${line}`).join('\n')}`
-      : `## DOCUMENT-TYPE SPECIALIZATION: Custom Document (${normalizedType})\n- Identify issuer, counterparty, primary reference number, date, quantities, financial totals, and any domain-specific identifiers visible on the document.`,
-    auditType
-      ? `## WORKFLOW CONTEXT\n- This document was submitted inside the **${String(auditType).toUpperCase()}** audit flow. Use this only to disambiguate buyer vs seller perspective if unlabeled; still extract exactly what the document prints.`
-      : '',
-    `## REQUIRED JSON OUTPUT CONTRACT\nReturn a single valid JSON object matching this schema (omit nothing structurally; use null/[] where absent):\n${JSON_CONTRACT_SPEC}`
-  ].filter(Boolean);
-
-  return sections.join('\n\n');
+      ? `DOC FOCUS — ${typeMeta.label} (${normalizedType}): ${typeMeta.instructions.join(' ')}`
+      : `DOC FOCUS — Custom (${normalizedType}): Extract issuer, counterparty, primary reference no., date, quantities, totals, and visible custom fields.`,
+    auditType ? `FLOW: ${String(auditType).toUpperCase()} audit (only disambiguate buyer vs seller perspective if unlabeled).` : '',
+    `SCHEMA:\n${JSON_CONTRACT_SPEC}`
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 }
 
 function formatSchemaFieldList(schema = [], heading = '') {
   if (!Array.isArray(schema) || schema.length === 0) return '';
-  const lines = schema.map((f) => {
-    const parts = [`- \`${f.key}\``];
-    if (f.label) parts.push(`(${f.label})`);
-    if (f.data_type) parts.push(`[type: ${f.data_type}]`);
-    if (f.required) parts.push('[EXPECTED]');
-    return parts.join(' ');
-  });
-  return `${heading}\n${lines.join('\n')}`;
+  const items = schema.map((f) => `${f.key}${f.label ? `(${f.label})` : ''}${f.required ? '*' : ''}`);
+  return `${heading}: ${items.join(', ')}`;
 }
 
 export function buildExtractionUserPrompt({
@@ -324,56 +190,56 @@ export function buildExtractionUserPrompt({
   mimeType = '',
   pageCountHint = 1
 } = {}) {
-  const parts = [];
+  const metaLine = [
+    `DocType: ${docType}${docTypeLabel ? ` (${docTypeLabel})` : ''}`,
+    docSubtype ? `Subtype: ${docSubtype}` : '',
+    auditType ? `Flow: ${auditType}` : '',
+    fileName ? `File: ${fileName} (${mimeType || 'doc'})` : '',
+    `Estimated Page Count: ${pageCountHint}`
+  ]
+    .filter(Boolean)
+    .join(' | ');
 
-  parts.push(
-    `### EXTRACTION TASK`,
-    `- Expected Document Type: \`${docType}\`${docTypeLabel ? ` (${docTypeLabel})` : ''}`,
-    docSubtype ? `- Document Subtype Hint: \`${docSubtype}\`` : '',
-    auditType ? `- Audit Flow Context: \`${auditType}\`` : '',
-    fileName ? `- File Name: \`${fileName}\` (${mimeType || 'document'})` : '',
-    `- Estimated Page Count: ${pageCountHint}`
-  );
-
-  const schemaSection = formatSchemaFieldList(
-    fieldSchema,
-    '### ORGANIZATION DOCUMENT HEADER SCHEMA (Guide extraction; extract additional visible fields too)'
-  );
-  if (schemaSection) parts.push(schemaSection);
-
-  const customItemSection = formatSchemaFieldList(
-    itemSchema,
-    '### ORGANIZATION CUSTOM ITEM / SPEC ATTRIBUTES (Place extracted values into `custom_fields` and matching line items)'
-  );
-  if (customItemSection) parts.push(customItemSection);
-
-  if (Array.isArray(expectedFields) && expectedFields.length > 0) {
-    parts.push(
-      `### CORE REFERENCE KEYS TO CHECK IF PRESENT\n${[...new Set(expectedFields)].join(', ')}`
-    );
-  }
-
-  parts.push(
-    `### INSTRUCTIONS`,
-    `1. Inspect all attached pages/images and any raw text together without duplicating repeated page headers.`,
-    `2. Populate \`header\`, \`financial_summary\`, \`line_items\`, \`custom_fields\`, \`field_evidence\`, and \`diagnostics\`.`,
-    `3. Record \`field_evidence\` for key extracted/unreadable/ambiguous fields with \`raw_value\`, \`confidence\`, \`page\`, \`source_snippet\`, and \`status\`.`,
-    `4. Return ONLY a single strictly valid JSON object (no markdown fences).`
-  );
+  // Only pass org-specific/non-core extra keys so we don't duplicate the schema already in system prompt
+  const extraKeys = [...new Set([...(fieldSchema || []).map((f) => f.key), ...(itemSchema || []).map((f) => f.key)])];
+  const parts = [
+    metaLine,
+    formatSchemaFieldList(fieldSchema, 'Org Header Schema (*=expected)'),
+    formatSchemaFieldList(itemSchema, 'Org Item Specs (put in custom_fields/line_items)'),
+    extraKeys.length === 0 && Array.isArray(expectedFields) && expectedFields.length > 0
+      ? ''
+      : extraKeys.length > 0
+        ? `Priority Custom Keys: ${extraKeys.join(', ')}`
+        : '',
+    'Extract all pages accurately without repeating headers. Omit null inner keys, keep field_evidence <=12 key/flagged fields (snippet <=35 chars), escape quotes (\\"), and return JSON only.'
+  ];
 
   if (rawText && String(rawText).trim()) {
-    parts.push(`### SUPPLIED RAW OCR / DOCUMENT TEXT\n${String(rawText).trim()}`);
+    parts.push(`RAW TEXT:\n${String(rawText).trim()}`);
   }
 
-  return parts.filter(Boolean).join('\n\n');
+  return parts.filter(Boolean).join('\n');
 }
 
-export function buildJsonRepairPrompt({ rawOutput = '', validationErrors = [] } = {}) {
+export function buildJsonRepairPrompt({ rawOutput = '', validationErrors = [], stopReason = '' } = {}) {
+  const rawStr = String(rawOutput || '');
+  const posMatch = validationErrors.join(' ').match(/position\s+(\d+)/i);
+  const errorOffset = posMatch ? Number(posMatch[1]) : -1;
+  const errorContext =
+    errorOffset >= 0
+      ? `\nExact snippet near syntax error (offset ${errorOffset}):\n${rawStr.slice(Math.max(0, errorOffset - 220), errorOffset + 220)}\n`
+      : '';
+
   return [
     `Your previous extraction output failed strict JSON/schema validation.`,
-    `Validation issues detected:\n${validationErrors.map((e) => `- ${e}`).join('\n')}`,
-    `Repair ONLY the formatting/types/missing top-level containers using ONLY facts already present in your previous output below. NEVER invent new values.`,
-    `Return strictly valid JSON matching the schema with top-level keys: document_metadata, ocr_confidence, confidence, header, financial_summary, line_items, custom_fields, field_evidence, diagnostics.`,
-    `Previous output:\n${String(rawOutput).slice(0, 12000)}`
-  ].join('\n\n');
+    stopReason === 'max_tokens'
+      ? `Note: Previous output was truncated at max_tokens. Keep source_snippet short (<= 40 chars) and omit redundant missing-only field_evidence entries so the complete JSON finishes cleanly.`
+      : '',
+    `Validation issues detected:\n${validationErrors.map((e) => `- ${e}`).join('\n')}${errorContext}`,
+    `Repair ONLY syntax/escaping/types/missing top-level containers using ONLY facts already present below. Escape any internal double quotes inside strings (\\") and remove trailing commas. NEVER invent values.`,
+    `Return strictly valid JSON with top-level keys: document_metadata, ocr_confidence, confidence, header, financial_summary, line_items, custom_fields, field_evidence, diagnostics.`,
+    `Previous output:\n${rawStr.slice(0, 24000)}`
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 }

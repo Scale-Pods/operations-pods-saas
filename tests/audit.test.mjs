@@ -3,7 +3,12 @@ import assert from 'node:assert/strict';
 import { evaluateAuditRun, normalizeQuantityUnit, tokenSimilarity, validatePlanAccess } from '../server/auditEngine.mjs';
 import { extractAuditDocument } from '../server/auditOcr.mjs';
 import { buildExtractionSystemPrompt, buildExtractionUserPrompt } from '../server/auditOcrPrompts.mjs';
-import { normalizeDatePreservingRaw, parseFinancialNumber, validateExtractionPayload } from '../server/auditOcrSchema.mjs';
+import {
+  extractJsonObjectStrict,
+  normalizeDatePreservingRaw,
+  parseFinancialNumber,
+  validateExtractionPayload
+} from '../server/auditOcrSchema.mjs';
 import {
   runAuditCorrectDocument,
   runAuditDashboard,
@@ -620,5 +625,65 @@ test('auditOcr: handles controlled JSON repair retry, multi-page GST breakup, an
         fetchFn: brokenFetch
       }),
     /schema validation after repair/
+  );
+});
+
+test('auditOcrSchema: safely recovers unescaped internal quotes and trailing commas in JSON', () => {
+  const broken = '{"header": {"document_number": "INV-1", "product_description": "4" NB "Heavy" Pipe", "bill_to": "Plot 5,\nMain Rd",}, "line_items": [{"item_description": "2" Elbow",},]}';
+  const parsed = extractJsonObjectStrict(broken);
+  assert.equal(parsed.header.document_number, 'INV-1');
+  assert.equal(parsed.header.product_description, '4" NB "Heavy" Pipe');
+  assert.equal(parsed.line_items[0].item_description, '2" Elbow');
+});
+
+test('auditOcr: bumps retry max_tokens to 8192 on truncation and reports clear error if 8192 is exceeded', async () => {
+  const seenMaxTokens = [];
+  const retrySuccessFetch = async (_url, opts) => {
+    const body = JSON.parse(opts.body);
+    seenMaxTokens.push(body.max_tokens);
+    if (seenMaxTokens.length === 1) {
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return { stop_reason: 'max_tokens', content: [{ type: 'text', text: '{"header":{"document_number":"INV-BIG"' }] };
+        }
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          stop_reason: 'end_turn',
+          content: [{ type: 'text', text: '{"header":{"document_number":"INV-BIG"},"line_items":[]}' }]
+        };
+      }
+    };
+  };
+
+  const okRes = await extractAuditDocument({
+    anthropicKey: 'sk-ant-test-key',
+    doc: { doc_type: 'invoice', source_mode: 'ocr', rawText: 'big invoice' },
+    fetchFn: retrySuccessFetch
+  });
+  assert.deepEqual(seenMaxTokens, [4096, 8192]);
+  assert.equal(okRes.extracted_header.doc_number, 'INV-BIG');
+
+  const alwaysTruncatedFetch = async () => ({
+    ok: true,
+    status: 200,
+    async json() {
+      return { stop_reason: 'max_tokens', content: [{ type: 'text', text: '{"header":{"document_number":"INV-HUGE"' }] };
+    }
+  });
+  await assert.rejects(
+    () =>
+      extractAuditDocument({
+        anthropicKey: 'sk-ant-test-key',
+        doc: { doc_type: 'invoice', source_mode: 'ocr', rawText: 'huge invoice' },
+        fetchFn: alwaysTruncatedFetch
+      }),
+    /exceeded maximum output token limit \(8192\)/
   );
 });

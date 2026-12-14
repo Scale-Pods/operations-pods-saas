@@ -10,6 +10,95 @@
 import { normalizeDate } from './ingestUtils.mjs';
 import { EXTRACTION_STATUSES } from './auditOcrPrompts.mjs';
 
+function isValidPostCommaStart(str, commaIdx) {
+  let k = commaIdx + 1;
+  while (k < str.length && /\s/.test(str[k])) k++;
+  if (k >= str.length) return false;
+  const ch = str[k];
+  if (ch === '"' || ch === '{' || ch === '[' || ch === '}' || ch === ']' || ch === '-' || (ch >= '0' && ch <= '9')) {
+    return true;
+  }
+  const rest = str.slice(k);
+  return /^(?:true|false|null)(?=[\s,}\]])/.test(rest);
+}
+
+/**
+ * Safely repair common LLM JSON syntax mistakes without fabricating values:
+ * - Unescaped double quotes inside string values (e.g. `4" MS Pipe` -> `4\" MS Pipe`)
+ * - Raw control characters (newlines/tabs) inside string literals
+ * - Trailing commas before `}` or `]`
+ */
+export function repairMalformedJsonText(jsonSlice) {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+
+  for (let i = 0; i < jsonSlice.length; i++) {
+    const ch = jsonSlice[i];
+
+    if (inString) {
+      if (escaped) {
+        out += ch;
+        escaped = false;
+        continue;
+      }
+      if (ch === '\\') {
+        out += ch;
+        escaped = true;
+        continue;
+      }
+      if (ch === '\n') {
+        out += '\\n';
+        continue;
+      }
+      if (ch === '\r') {
+        out += '\\r';
+        continue;
+      }
+      if (ch === '\t') {
+        out += '\\t';
+        continue;
+      }
+      if (ch === '"') {
+        let j = i + 1;
+        while (j < jsonSlice.length && /\s/.test(jsonSlice[j])) j++;
+        const next = j < jsonSlice.length ? jsonSlice[j] : '';
+        const looksLikeClosing =
+          next === ':' ||
+          next === '}' ||
+          next === ']' ||
+          next === '' ||
+          (next === ',' && isValidPostCommaStart(jsonSlice, j));
+
+        if (looksLikeClosing) {
+          out += '"';
+          inString = false;
+        } else {
+          out += '\\"';
+        }
+        continue;
+      }
+      out += ch;
+    } else {
+      if (ch === '"') {
+        inString = true;
+        out += ch;
+        continue;
+      }
+      if (ch === ',') {
+        let j = i + 1;
+        while (j < jsonSlice.length && /\s/.test(jsonSlice[j])) j++;
+        if (jsonSlice[j] === '}' || jsonSlice[j] === ']') {
+          continue; // drop trailing comma
+        }
+      }
+      out += ch;
+    }
+  }
+
+  return out;
+}
+
 export function extractJsonObjectStrict(raw) {
   const text = String(raw || '').trim();
   if (!text) throw new Error('Empty extraction output.');
@@ -20,7 +109,16 @@ export function extractJsonObjectStrict(raw) {
   if (start === -1 || end === -1 || end < start) {
     throw new Error('Could not locate a JSON object in extraction output.');
   }
-  return JSON.parse(candidate.slice(start, end + 1));
+  const slice = candidate.slice(start, end + 1);
+  try {
+    return JSON.parse(slice);
+  } catch (firstErr) {
+    try {
+      return JSON.parse(repairMalformedJsonText(slice));
+    } catch {
+      throw firstErr;
+    }
+  }
 }
 
 /**
