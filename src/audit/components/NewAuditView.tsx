@@ -694,32 +694,56 @@ export const NewAuditView: React.FC<NewAuditViewProps> = ({
 
       {/* Recent Runs for this flow */}
       {recentRuns.length > 0 && (
-        <div className="liquid-glass rounded-xl overflow-hidden">
-          <div className="px-4 py-3 border-b border-[var(--line)] flex items-center justify-between">
-            <h3 className="text-xs font-semibold text-white uppercase tracking-wider">
+        <div className="p3-card pt-4 pb-1 overflow-hidden">
+          <div className="px-6 pb-3 border-b border-[var(--p3-line)] flex items-center justify-between">
+            <h3 className="p3-font-display text-sm font-bold text-white">
               Recent {flowType === 'purchase' ? 'Purchase' : 'Sales'} Audits
             </h3>
-            <span className="text-[11px] text-slate-400">Click to inspect</span>
+            <span className="text-[11px] text-[#5b76aa]">Click row to inspect</span>
           </div>
-          <div className="divide-y divide-[var(--line)]">
-            {recentRuns.map((r) => (
-              <button
-                key={r.id}
-                type="button"
-                onClick={() => onSelectRun(r.id)}
-                className="w-full px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-[var(--raised)]/60 text-left text-xs transition-colors"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <span className="font-mono text-white font-semibold">{r.reference_key}</span>
-                  <AuditStatusBadge status={r.overall_status} />
-                  <span className="text-slate-400 truncate hidden sm:inline">{r.summary}</span>
-                </div>
-                <div className="flex items-center gap-3 shrink-0">
-                  <span className="font-semibold tabular-nums text-slate-200">{Number(r.audit_score).toFixed(0)}%</span>
-                  <ApprovalStatusBadge status={r.approval_status} currentLevel={r.current_approval_level} requiredLevels={r.required_approval_levels} />
-                </div>
-              </button>
-            ))}
+          <div className="overflow-x-auto">
+            <table className="p3-table min-w-[740px]">
+              <thead>
+                <tr>
+                  <th>Reference</th>
+                  <th>Status</th>
+                  <th>Score</th>
+                  <th>Approval</th>
+                  <th>Summary</th>
+                </tr>
+              </thead>
+              <tbody>
+                {recentRuns.map((r) => {
+                  const accent =
+                    r.overall_status === 'critical' || r.overall_status === 'mismatch'
+                      ? 'crit'
+                      : r.overall_status === 'partial_match'
+                        ? 'rev'
+                        : r.overall_status === 'match'
+                          ? 'ok'
+                          : 'pend';
+                  const score = Math.max(0, Math.min(100, Number(r.audit_score || 0)));
+                  return (
+                    <tr key={r.id} data-accent={accent} onClick={() => onSelectRun(r.id)} className="cursor-pointer">
+                      <td className="p3-font-display text-xs font-bold text-white">{r.reference_key}</td>
+                      <td><AuditStatusBadge status={r.overall_status} /></td>
+                      <td>
+                        <div className="flex items-center gap-2 p3-font-display text-xs font-bold text-white tabular-nums">
+                          <span>{score.toFixed(0)}%</span>
+                          <div className="w-10 h-1 rounded-full bg-[rgba(120,165,255,0.16)] overflow-hidden">
+                            <div className="h-full rounded-full bg-gradient-to-r from-[#2f5fe8] to-[#8db4ff]" style={{ width: `${score}%` }} />
+                          </div>
+                        </div>
+                      </td>
+                      <td>
+                        <ApprovalStatusBadge status={r.approval_status} currentLevel={r.current_approval_level} requiredLevels={r.required_approval_levels} />
+                      </td>
+                      <td className="text-xs text-[#8da5d6] max-w-xs truncate">{r.summary}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         </div>
       )}

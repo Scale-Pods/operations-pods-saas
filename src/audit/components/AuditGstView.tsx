@@ -1,11 +1,18 @@
-import React, { useState } from 'react';
-import { FileSpreadsheet, ShieldCheck } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Download, ExternalLink, FileSpreadsheet, History, ShieldCheck, UploadCloud } from 'lucide-react';
+import * as XLSX from 'xlsx';
 import type { AuditGstRecord } from '../types';
+import { exportGstRecordsCsv } from '../lib/auditExport';
 import { AuditStatusBadge } from './AuditStatusBadge';
 import { RadialProgress, SegmentedStatusBar } from './AuditVisuals';
+import { mapGstRowAliases, parseGstJsonPayload, parseGstWorkbook, type ParsedGstResult } from '../../../shared/gstParse.mjs';
 
 interface AuditGstViewProps {
   planTier: string;
+  savedHistory: AuditGstRecord[];
+  savedPeriods: string[];
+  onOpenRun: (runId: string) => void;
+  onRefreshHistory: (filters?: { returnType?: string; filingPeriod?: string }) => Promise<void>;
   onReconcile: (payload: {
     returnType: 'GSTR-2B' | 'GSTR-1';
     filingPeriod: string;
@@ -14,11 +21,38 @@ interface AuditGstViewProps {
   }) => Promise<{ summary?: { total: number; matched: number; different: number; missing: number }; records?: AuditGstRecord[] } | null>;
 }
 
-export const AuditGstView: React.FC<AuditGstViewProps> = ({ planTier, onReconcile }) => {
+async function parseGstFile(file: File): Promise<ParsedGstResult> {
+  const lower = file.name.toLowerCase();
+  if (lower.endsWith('.json')) {
+    const text = await file.text();
+    const parsed = JSON.parse(text);
+    return parseGstJsonPayload(parsed);
+  }
+
+  const buf = await file.arrayBuffer();
+  const wb = XLSX.read(buf, { type: 'array' });
+  return parseGstWorkbook(XLSX, wb);
+}
+
+export const AuditGstView: React.FC<AuditGstViewProps> = ({
+  planTier,
+  savedHistory,
+  savedPeriods,
+  onOpenRun,
+  onRefreshHistory,
+  onReconcile
+}) => {
   const isEnterprise = planTier === 'enterprise';
   const [returnType, setReturnType] = useState<'GSTR-2B' | 'GSTR-1'>('GSTR-2B');
   const [filingPeriod, setFilingPeriod] = useState(() => new Date().toISOString().slice(0, 7));
   const [sourceMethod, setSourceMethod] = useState<'direct_pull' | 'monthly_upload'>('monthly_upload');
+  const [uploadedFileName, setUploadedFileName] = useState('');
+  const [uploadedRecords, setUploadedRecords] = useState<Array<Record<string, unknown>>>([]);
+  const [uploadMeta, setUploadMeta] = useState<{ sheetsUsed: string[]; recipientGstin: string }>({
+    sheetsUsed: [],
+    recipientGstin: '',
+  });
+  const [parseError, setParseError] = useState('');
   const [csvInput, setCsvInput] = useState(
     'invoice_number,counterparty_gstin,taxable_value,tax_amount,total_value\nINV-9001,27AABCA1234F1Z5,423729,76271,500000'
   );
@@ -28,36 +62,79 @@ export const AuditGstView: React.FC<AuditGstViewProps> = ({ planTier, onReconcil
   } | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const [histTypeFilter, setHistTypeFilter] = useState<'all' | 'GSTR-2B' | 'GSTR-1'>('all');
+  const [histPeriodFilter, setHistPeriodFilter] = useState<string>('all');
+  const [histStatusFilter, setHistStatusFilter] = useState<'all' | 'matched' | 'different' | 'missing'>('all');
+
+  const filteredHistory = useMemo(() => {
+    return savedHistory.filter((r) => {
+      if (histTypeFilter !== 'all' && r.return_type !== histTypeFilter) return false;
+      if (histPeriodFilter !== 'all' && r.filing_period !== histPeriodFilter) return false;
+      if (histStatusFilter !== 'all' && r.recon_status !== histStatusFilter) return false;
+      return true;
+    });
+  }, [savedHistory, histTypeFilter, histPeriodFilter, histStatusFilter]);
+
   if (!isEnterprise) {
     return (
       <div className="liquid-glass rounded-2xl p-8 text-center space-y-2 border border-indigo-500/20">
         <ShieldCheck className="w-8 h-8 text-cyan-400 mx-auto" />
         <h2 className="text-base font-semibold text-white">GST (India) Reconciliation Requires Enterprise</h2>
         <p className="text-xs text-slate-400 max-w-md mx-auto">
-          Upgrade to Enterprise to reconcile GSTR-2B and GSTR-1 via direct pull (where permitted) or monthly upload with Matched, Different, and Missing statuses.
+          Upgrade to Enterprise to reconcile GSTR-2B and GSTR-1 via monthly upload (.json/.csv/.xlsx) or direct pull (where permitted) with Matched, Different, and Missing statuses.
         </p>
       </div>
     );
   }
 
+  const handleFilePick = async (file: File | null) => {
+    if (!file) return;
+    setParseError('');
+    try {
+      const parsed = await parseGstFile(file);
+      if (parsed.records.length === 0) {
+        setParseError('No invoice rows found in uploaded file.');
+        return;
+      }
+      setUploadedFileName(file.name);
+      setUploadedRecords(parsed.records);
+      setUploadMeta({
+        sheetsUsed: parsed.sheetsUsed,
+        recipientGstin: parsed.recipientGstin,
+      });
+      if (parsed.filingPeriod) {
+        setFilingPeriod(parsed.filingPeriod);
+      }
+    } catch (err) {
+      setParseError(err instanceof Error ? err.message : 'Could not parse uploaded GST file.');
+    }
+  };
+
   const handleRun = async (e: React.FormEvent) => {
     e.preventDefault();
-    const lines = csvInput.trim().split(/\r?\n/).filter(Boolean);
-    if (lines.length < 2) return;
-    const headers = lines[0].split(',').map((h) => h.trim());
-    const records = lines.slice(1).map((line) => {
-      const cols = line.split(',');
-      const obj: Record<string, string> = {};
-      headers.forEach((h, i) => {
-        obj[h] = (cols[i] || '').trim();
+    let records: Array<Record<string, unknown>> = uploadedRecords;
+
+    if (records.length === 0) {
+      const lines = csvInput.trim().split(/\r?\n/).filter(Boolean);
+      if (lines.length < 2) return;
+      const headers = lines[0].split(',').map((h) => h.trim());
+      records = lines.slice(1).map((line) => {
+        const cols = line.split(',');
+        const obj: Record<string, string> = {};
+        headers.forEach((h, i) => {
+          obj[h] = (cols[i] || '').trim();
+        });
+        return mapGstRowAliases(obj);
       });
-      return obj;
-    });
+    }
 
     setBusy(true);
     try {
       const res = await onReconcile({ returnType, filingPeriod, sourceMethod, records });
-      if (res) setResult(res);
+      if (res) {
+        setResult(res);
+        await onRefreshHistory();
+      }
     } finally {
       setBusy(false);
     }
@@ -75,7 +152,7 @@ export const AuditGstView: React.FC<AuditGstViewProps> = ({ planTier, onReconcil
           <FileSpreadsheet className="w-5 h-5 text-emerald-400" />
           <div>
             <h2 className="text-sm font-semibold text-white">GST Cross-Check (India — GSTR-2B / GSTR-1)</h2>
-            <p className="text-xs text-slate-400">Reconcile uploaded or pulled GST return rows against audited invoices.</p>
+            <p className="text-xs text-slate-400">Upload a GSTR-2B / GSTR-1 portal JSON, CSV, or Excel file (or paste CSV) to reconcile against audited P3 invoices.</p>
           </div>
         </div>
 
@@ -100,10 +177,46 @@ export const AuditGstView: React.FC<AuditGstViewProps> = ({ planTier, onReconcil
           </div>
         </div>
 
-        <div className="text-xs">
-          <label className="block text-slate-400 mb-1">GST Return Rows (CSV)</label>
-          <textarea rows={4} value={csvInput} onChange={(e) => setCsvInput(e.target.value)} className="liquid-glass-input w-full rounded-lg px-3 py-2 font-mono" />
+        <div className="space-y-2">
+          <label className="flex flex-col items-center justify-center p-4 rounded-xl border border-dashed border-[var(--line-strong)] bg-[var(--raised)]/40 cursor-pointer hover:border-emerald-400/50 transition-colors">
+            <UploadCloud className="w-5 h-5 text-emerald-400 mb-1" />
+            <span className="text-xs font-medium text-white">
+              {uploadedFileName
+                ? `${uploadedFileName} (${uploadedRecords.length} invoice record(s) ready)`
+                : 'Upload GSTR-2B / GSTR-1 file (.json, .csv, .xlsx, .xls)'}
+            </span>
+            <span className="text-[11px] text-slate-400 mt-0.5">Supports GST portal B2B JSON, CSV, and Excel exports</span>
+            <input type="file" accept=".json,.csv,.xlsx,.xls" className="hidden" onChange={(e) => handleFilePick(e.target.files?.[0] || null)} />
+          </label>
+          {parseError && <p className="text-xs text-rose-300">{parseError}</p>}
+          {uploadedRecords.length > 0 && (
+            <div className="flex items-center justify-between gap-2 text-[11px] text-emerald-300">
+              <span>
+                Ready to reconcile {uploadedRecords.length} row(s) from {uploadedFileName}
+                {uploadMeta.sheetsUsed.length > 0 ? ` — Sheets: ${uploadMeta.sheetsUsed.join(', ')}` : ''}
+                {uploadMeta.recipientGstin ? ` — GSTIN: ${uploadMeta.recipientGstin}` : ''}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setUploadedFileName('');
+                  setUploadedRecords([]);
+                  setUploadMeta({ sheetsUsed: [], recipientGstin: '' });
+                }}
+                className="text-slate-400 hover:text-white underline shrink-0"
+              >
+                Clear file & use CSV text
+              </button>
+            </div>
+          )}
         </div>
+
+        {uploadedRecords.length === 0 && (
+          <div className="text-xs">
+            <label className="block text-slate-400 mb-1">Or paste GST Return Rows (CSV)</label>
+            <textarea rows={3} value={csvInput} onChange={(e) => setCsvInput(e.target.value)} className="liquid-glass-input w-full rounded-lg px-3 py-2 font-mono" />
+          </div>
+        )}
 
         <div className="flex justify-end">
           <button type="submit" disabled={busy} className="glass-btn-primary px-4 py-2 rounded-lg text-xs font-semibold">
@@ -133,26 +246,26 @@ export const AuditGstView: React.FC<AuditGstViewProps> = ({ planTier, onReconcil
           </div>
 
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-[var(--raised)] text-slate-400 uppercase text-[11px]">
+            <table className="p3-table min-w-[700px]">
+              <thead>
                 <tr>
-                  <th className="px-3 py-2">Invoice</th>
-                  <th className="px-3 py-2">GSTIN</th>
-                  <th className="px-3 py-2">Total</th>
-                  <th className="px-3 py-2">Status</th>
-                  <th className="px-3 py-2">Discrepancies</th>
+                  <th>Invoice</th>
+                  <th>GSTIN</th>
+                  <th>Total</th>
+                  <th>Status</th>
+                  <th>Discrepancies</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[var(--line)]">
+              <tbody>
                 {(result.records || []).map((r) => (
-                  <tr key={r.id}>
-                    <td className="px-3 py-2 font-mono text-white">{r.invoice_number}</td>
-                    <td className="px-3 py-2 font-mono text-slate-300">{r.counterparty_gstin}</td>
-                    <td className="px-3 py-2 tabular-nums text-slate-200">{r.total_value ?? '—'}</td>
-                    <td className="px-3 py-2">
+                  <tr key={r.id} data-accent={r.recon_status === 'matched' ? 'ok' : r.recon_status === 'different' ? 'rev' : 'crit'}>
+                    <td className="font-mono font-bold text-white">{r.invoice_number}</td>
+                    <td className="font-mono text-[#8da5d6]">{r.counterparty_gstin}</td>
+                    <td className="tabular-nums text-slate-200">{r.total_value ?? '—'}</td>
+                    <td>
                       <AuditStatusBadge status={r.recon_status === 'matched' ? 'match' : r.recon_status === 'different' ? 'mismatch' : 'missing'} />
                     </td>
-                    <td className="px-3 py-2 text-slate-300">{r.discrepancies.join('; ') || '—'}</td>
+                    <td className="text-xs text-[#8da5d6]">{r.discrepancies.join('; ') || '—'}</td>
                   </tr>
                 ))}
               </tbody>
@@ -160,6 +273,95 @@ export const AuditGstView: React.FC<AuditGstViewProps> = ({ planTier, onReconcil
           </div>
         </div>
       )}
+
+      {/* Saved Reconciliation History */}
+      <div className="liquid-glass rounded-xl overflow-hidden">
+        <div className="px-4 py-3 border-b border-[var(--line)] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <History className="w-4 h-4 text-cyan-400" />
+            <div>
+              <h3 className="text-sm font-semibold text-white">Saved GST Reconciliation History</h3>
+              <p className="text-[11px] text-slate-400">Stored in org GST ledger across filing periods.</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 flex-wrap text-xs">
+            <select value={histTypeFilter} onChange={(e) => setHistTypeFilter(e.target.value as 'all' | 'GSTR-2B' | 'GSTR-1')} className="liquid-glass-input rounded-lg px-2 py-1.5">
+              <option value="all">All returns</option>
+              <option value="GSTR-2B">GSTR-2B</option>
+              <option value="GSTR-1">GSTR-1</option>
+            </select>
+            <select value={histPeriodFilter} onChange={(e) => setHistPeriodFilter(e.target.value)} className="liquid-glass-input rounded-lg px-2 py-1.5">
+              <option value="all">All periods</option>
+              {savedPeriods.map((p) => (
+                <option key={p} value={p}>{p}</option>
+              ))}
+            </select>
+            <select value={histStatusFilter} onChange={(e) => setHistStatusFilter(e.target.value as 'all' | 'matched' | 'different' | 'missing')} className="liquid-glass-input rounded-lg px-2 py-1.5">
+              <option value="all">All statuses</option>
+              <option value="matched">Matched</option>
+              <option value="different">Different</option>
+              <option value="missing">Missing</option>
+            </select>
+            <button
+              type="button"
+              disabled={filteredHistory.length === 0}
+              onClick={() => exportGstRecordsCsv(filteredHistory)}
+              className="btn-secondary px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1"
+            >
+              <Download className="w-3.5 h-3.5" /> CSV
+            </button>
+          </div>
+        </div>
+
+        {filteredHistory.length === 0 ? (
+          <div className="p-6 text-center text-xs text-slate-400">No saved GST reconciliation records yet.</div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="p3-table min-w-[820px]">
+              <thead>
+                <tr>
+                  <th>Period</th>
+                  <th>Return</th>
+                  <th>Invoice</th>
+                  <th>GSTIN</th>
+                  <th>Total</th>
+                  <th>Status</th>
+                  <th>Discrepancies</th>
+                  <th>Audit Run</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredHistory.map((r) => (
+                  <tr key={r.id} data-accent={r.recon_status === 'matched' ? 'ok' : r.recon_status === 'different' ? 'rev' : 'crit'}>
+                    <td className="font-mono text-xs text-[#8da5d6]">{r.filing_period}</td>
+                    <td className="text-xs font-semibold text-white">{r.return_type}</td>
+                    <td className="font-mono font-bold text-white">{r.invoice_number}</td>
+                    <td className="font-mono text-xs text-[#8da5d6]">{r.counterparty_gstin || '—'}</td>
+                    <td className="tabular-nums text-xs text-slate-200">{r.total_value ?? '—'}</td>
+                    <td>
+                      <AuditStatusBadge status={r.recon_status === 'matched' ? 'match' : r.recon_status === 'different' ? 'mismatch' : 'missing'} />
+                    </td>
+                    <td className="text-xs text-[#8da5d6]">{(r.discrepancies || []).join('; ') || '—'}</td>
+                    <td>
+                      {r.audit_run_id ? (
+                        <button
+                          type="button"
+                          onClick={() => onOpenRun(r.audit_run_id!)}
+                          className="text-[#8db4ff] hover:text-white inline-flex items-center gap-1 text-xs font-semibold"
+                        >
+                          Open <ExternalLink className="w-3 h-3" />
+                        </button>
+                      ) : (
+                        <span className="text-[#5b76aa]">—</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
     </div>
   );
 };

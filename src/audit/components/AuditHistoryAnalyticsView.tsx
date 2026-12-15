@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import { BarChart3, Search } from 'lucide-react';
+import { BarChart3, ChevronRight, Download, PackageCheck, Receipt, Search } from 'lucide-react';
 import type { AuditAnalyticsResponse, AuditRun } from '../types';
+import { exportRunsCsv, exportRunsJson } from '../lib/auditExport';
 import { ApprovalStatusBadge, AuditStatusBadge, RiskTierBadge } from './AuditStatusBadge';
 import { RadialProgress } from './AuditVisuals';
 
@@ -123,19 +124,19 @@ export const AuditHistoryAnalyticsView: React.FC<AuditHistoryAnalyticsViewProps>
         </div>
       )}
 
-      <div className="liquid-glass rounded-xl overflow-hidden">
-        <div className="p-4 border-b border-[var(--line)] flex flex-col sm:flex-row gap-3 justify-between">
+      <div className="p3-card pt-4 pb-2 overflow-hidden">
+        <div className="px-6 pb-3.5 border-b border-[var(--p3-line)] flex flex-col sm:flex-row gap-3 justify-between">
           <div className="relative flex-1 max-w-md">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input type="text" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search by Reference, Batch/Lot Key, or Summary..." className="liquid-glass-input w-full rounded-lg pl-9 pr-3 py-2 text-xs" />
+            <Search className="w-4 h-4 text-[#5b76aa] absolute left-3 top-1/2 -translate-y-1/2" />
+            <input type="text" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search by Reference, Batch/Lot Key, or Summary..." className="liquid-glass-input w-full rounded-xl pl-9 pr-3 py-2 text-xs" />
           </div>
-          <div className="flex items-center gap-2">
-            <select value={flowFilter} onChange={(e) => setFlowFilter(e.target.value as 'all' | 'purchase' | 'sales')} className="liquid-glass-input rounded-lg px-2.5 py-2 text-xs">
+          <div className="flex items-center gap-2 flex-wrap">
+            <select value={flowFilter} onChange={(e) => setFlowFilter(e.target.value as 'all' | 'purchase' | 'sales')} className="liquid-glass-input rounded-xl px-2.5 py-2 text-xs">
               <option value="all">All flows</option>
               <option value="purchase">Purchase</option>
               <option value="sales">Sales</option>
             </select>
-            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="liquid-glass-input rounded-lg px-2.5 py-2 text-xs">
+            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="liquid-glass-input rounded-xl px-2.5 py-2 text-xs">
               <option value="all">All statuses</option>
               <option value="match">Match</option>
               <option value="partial_match">Partial Match</option>
@@ -143,42 +144,90 @@ export const AuditHistoryAnalyticsView: React.FC<AuditHistoryAnalyticsViewProps>
               <option value="critical">Critical</option>
               <option value="held_quota">Held (Quota)</option>
             </select>
+            <button
+              type="button"
+              disabled={filtered.length === 0}
+              onClick={() => exportRunsCsv(filtered)}
+              className="btn-secondary px-3 py-2 rounded-xl text-xs inline-flex items-center gap-1.5"
+            >
+              <Download className="w-3.5 h-3.5" /> CSV
+            </button>
+            <button
+              type="button"
+              disabled={filtered.length === 0}
+              onClick={() => exportRunsJson(filtered)}
+              className="btn-secondary px-3 py-2 rounded-xl text-xs inline-flex items-center gap-1.5"
+            >
+              <Download className="w-3.5 h-3.5" /> JSON
+            </button>
           </div>
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-[var(--raised)] text-slate-400 uppercase text-[11px]">
+          <table className="p3-table min-w-[880px]">
+            <thead>
               <tr>
-                <th className="px-4 py-2.5">Date</th>
-                <th className="px-4 py-2.5">Reference</th>
-                <th className="px-4 py-2.5">Flow</th>
-                <th className="px-4 py-2.5">Status</th>
-                <th className="px-4 py-2.5">Score</th>
-                <th className="px-4 py-2.5">Risk</th>
-                <th className="px-4 py-2.5">Decision</th>
+                <th>Date</th>
+                <th>Reference</th>
+                <th>Flow</th>
+                <th>Status</th>
+                <th>Score</th>
+                <th>Risk</th>
+                <th>Decision</th>
+                <th />
               </tr>
             </thead>
-            <tbody className="divide-y divide-[var(--line)]">
+            <tbody>
               {filtered.map((run) => {
-                const score = Number(run.audit_score || 0);
+                const score = Math.max(0, Math.min(100, Number(run.audit_score || 0)));
+                const accent =
+                  run.overall_status === 'critical' || run.overall_status === 'mismatch'
+                    ? 'crit'
+                    : run.overall_status === 'partial_match'
+                      ? 'rev'
+                      : run.overall_status === 'match'
+                        ? 'ok'
+                        : 'pend';
+                const isSales = run.audit_type === 'sales';
                 return (
-                  <tr key={run.id} onClick={() => onSelectRun(run.id)} className="hover:bg-[var(--raised)]/60 cursor-pointer">
-                    <td className="px-4 py-2.5 text-slate-400 whitespace-nowrap">{new Date(run.created_at).toLocaleDateString()}</td>
-                    <td className="px-4 py-2.5 text-white font-mono">{run.reference_key}</td>
-                    <td className="px-4 py-2.5 uppercase text-slate-300">{run.audit_type}</td>
-                    <td className="px-4 py-2.5"><AuditStatusBadge status={run.overall_status} /></td>
-                    <td className="px-4 py-2.5 tabular-nums text-slate-200 font-semibold">{score.toFixed(0)}%</td>
-                    <td className="px-4 py-2.5"><RiskTierBadge tier={run.risk_tier} /></td>
-                    <td className="px-4 py-2.5">
+                  <tr key={run.id} data-accent={accent} onClick={() => onSelectRun(run.id)} className="cursor-pointer">
+                    <td className="text-xs text-[#8da5d6] whitespace-nowrap">{new Date(run.created_at).toLocaleDateString()}</td>
+                    <td>
+                      <div className="p3-font-display text-[13px] font-bold text-white">{run.reference_key}</div>
+                      {run.p4_traceability_key && (
+                        <div className="text-[11px] text-[#5b76aa] font-mono">Key · {run.p4_traceability_key}</div>
+                      )}
+                    </td>
+                    <td>
+                      <div className={`inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider ${isSales ? 'text-[#34d399]' : 'text-[#8db4ff]'}`}>
+                        {isSales ? <Receipt className="w-3.5 h-3.5" /> : <PackageCheck className="w-3.5 h-3.5" />}
+                        {run.audit_type}
+                      </div>
+                    </td>
+                    <td><AuditStatusBadge status={run.overall_status} /></td>
+                    <td>
+                      <div className="flex items-center gap-2 p3-font-display text-xs font-bold text-white tabular-nums">
+                        <span>{score.toFixed(0)}%</span>
+                        <div className="w-10 h-1 rounded-full bg-[rgba(120,165,255,0.16)] overflow-hidden">
+                          <div className="h-full rounded-full bg-gradient-to-r from-[#2f5fe8] to-[#8db4ff]" style={{ width: `${score}%` }} />
+                        </div>
+                      </div>
+                    </td>
+                    <td><RiskTierBadge tier={run.risk_tier} /></td>
+                    <td>
                       <ApprovalStatusBadge status={run.approval_status} currentLevel={run.current_approval_level} requiredLevels={run.required_approval_levels} />
+                    </td>
+                    <td>
+                      <span className="p3-go-btn">
+                        <ChevronRight className="w-4 h-4" />
+                      </span>
                     </td>
                   </tr>
                 );
               })}
               {filtered.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="px-4 py-8 text-center text-slate-400">No matching audit records found.</td>
+                  <td colSpan={8} className="px-6 py-10 text-center text-xs text-[#8da5d6]">No matching audit records found.</td>
                 </tr>
               )}
             </tbody>

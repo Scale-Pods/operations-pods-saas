@@ -28,79 +28,84 @@ export const AuditExceptionsView: React.FC<AuditExceptionsViewProps> = ({
 
   return (
     <div className="space-y-4">
-      <div className="liquid-glass rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <ShieldAlert className="w-5 h-5 text-rose-400" />
-          <div>
-            <h2 className="text-sm font-semibold text-white">Audit Exceptions Queue</h2>
-            <p className="text-xs text-slate-400">
-              Duplicate traceability keys, unknown vendors, out-of-range rates, over-invoicing, and low scan confidence.
-            </p>
+      <div className="p3-card overflow-hidden">
+        <div className="px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="p3-kpi-icon" style={{ '--kpi-accent': 'var(--p3-red)' } as React.CSSProperties}>
+              <ShieldAlert className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="p3-font-display text-base font-bold text-white">Audit Exceptions Queue</h2>
+              <p className="text-xs text-[#8da5d6] mt-0.5">
+                Duplicate traceability keys, unknown vendors, out-of-range rates, over-invoicing, and scan flags.
+              </p>
+            </div>
           </div>
+          <span className="text-xs text-[#5b76aa] tabular-nums">{visible.length} shown</span>
         </div>
 
-        <div className="inline-flex rounded-lg p-1 bg-[var(--raised)] border border-[var(--line)] text-xs">
-          {(['open', 'resolved', 'all'] as const).map((tab) => (
-            <button
-              key={tab}
-              type="button"
-              onClick={() => setFilter(tab)}
-              className={`px-3 py-1 rounded-md capitalize ${filter === tab ? 'bg-indigo-600 text-white font-semibold' : 'text-slate-400'}`}
-            >
-              {tab}
-            </button>
-          ))}
+        <div className="p3-tabbar">
+          <div className="flex items-center gap-2">
+            {(['open', 'resolved', 'all'] as const).map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                onClick={() => setFilter(tab)}
+                className={`p3-tab-btn capitalize ${filter === tab ? 'on' : ''}`}
+              >
+                {tab}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
       {visible.length === 0 ? (
-        <div className="liquid-glass rounded-xl p-8 text-center text-xs text-slate-400">No exceptions in this view.</div>
+        <div className="p3-card p-10 text-center text-xs text-[#8da5d6]">No exceptions in this view.</div>
       ) : (
         <div className="space-y-3">
-          {visible.map((exc) => (
-            <div key={exc.id} className="liquid-glass rounded-xl p-4 space-y-2.5">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span
-                    className={`px-2 py-0.5 rounded-full text-[11px] uppercase border ${
-                      exc.severity === 'critical'
-                        ? 'bg-red-500/20 text-red-200 border-red-500/50 font-bold'
-                        : exc.severity === 'mismatch'
-                          ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
-                          : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
-                    }`}
-                  >
-                    {exc.severity}
-                  </span>
-                  <span className="text-xs font-mono text-slate-400">{exc.exception_type}</span>
-                  <h3 className="text-sm font-semibold text-white">{exc.title}</h3>
-                </div>
-                <button type="button" onClick={() => onOpenRun(exc.audit_run_id)} className="btn-secondary px-2.5 py-1 rounded-lg text-xs flex items-center gap-1 self-start">
-                  Inspect Audit <ExternalLink className="w-3 h-3" />
-                </button>
-              </div>
-
-              <p className="text-xs text-slate-300">{exc.description}</p>
-
-              {exc.resolution_status === 'open' ? (
-                <div className="flex flex-col sm:flex-row gap-2 pt-1">
-                  <input type="text" value={notes[exc.id] || ''} onChange={(e) => setNotes((p) => ({ ...p, [exc.id]: e.target.value }))} placeholder="Resolution note..." className="liquid-glass-input flex-1 rounded-lg px-2.5 py-1.5 text-xs" />
-                  <div className="flex items-center gap-1.5">
-                    <button type="button" onClick={() => onResolveException({ exceptionId: exc.id, resolutionStatus: 'acknowledged', resolutionNote: notes[exc.id] || '' })} className="btn-secondary px-3 py-1.5 rounded-lg text-xs flex items-center gap-1">
-                      <Check className="w-3.5 h-3.5 text-emerald-400" /> Acknowledge
-                    </button>
-                    <button type="button" onClick={() => onResolveException({ exceptionId: exc.id, resolutionStatus: 'dismissed', resolutionNote: notes[exc.id] || '' })} className="btn-ghost px-3 py-1.5 rounded-lg text-xs text-slate-400">
-                      Dismiss
-                    </button>
+          {visible.map((exc) => {
+            const chipTone = exc.severity === 'critical' ? 'crit' : exc.severity === 'mismatch' ? 'crit' : 'rev';
+            const borderAccent =
+              exc.severity === 'critical' || exc.severity === 'mismatch'
+                ? 'border-l-[3px] border-l-[#ff5a6e]'
+                : 'border-l-[3px] border-l-[#f5b83d]';
+            return (
+              <div key={exc.id} className={`p3-card p-5 space-y-3 ${borderAccent}`}>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <span className={`p3-chip ${chipTone} uppercase`}>{exc.severity}</span>
+                    <span className="text-xs font-mono text-[#5b76aa]">{exc.exception_type}</span>
+                    <h3 className="p3-font-display text-sm font-bold text-white">{exc.title}</h3>
                   </div>
+                  <button type="button" onClick={() => onOpenRun(exc.audit_run_id)} className="btn-secondary px-3 py-1.5 rounded-xl text-xs inline-flex items-center gap-1.5 self-start">
+                    Inspect Audit <ExternalLink className="w-3 h-3" />
+                  </button>
                 </div>
-              ) : (
-                <p className="text-[11px] text-emerald-300">
-                  Status: {exc.resolution_status} {exc.resolution_note ? `— ${exc.resolution_note}` : ''}
-                </p>
-              )}
-            </div>
-          ))}
+
+                <p className="text-xs text-[#8da5d6] leading-relaxed">{exc.description}</p>
+
+                {exc.resolution_status === 'open' ? (
+                  <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                    <input type="text" value={notes[exc.id] || ''} onChange={(e) => setNotes((p) => ({ ...p, [exc.id]: e.target.value }))} placeholder="Resolution note..." className="liquid-glass-input flex-1 rounded-xl px-3 py-2 text-xs" />
+                    <div className="flex items-center gap-2">
+                      <button type="button" onClick={() => onResolveException({ exceptionId: exc.id, resolutionStatus: 'acknowledged', resolutionNote: notes[exc.id] || '' })} className="btn-secondary px-3.5 py-2 rounded-xl text-xs inline-flex items-center gap-1.5">
+                        <Check className="w-3.5 h-3.5 text-[#34d399]" /> Acknowledge
+                      </button>
+                      <button type="button" onClick={() => onResolveException({ exceptionId: exc.id, resolutionStatus: 'dismissed', resolutionNote: notes[exc.id] || '' })} className="btn-secondary px-3.5 py-2 rounded-xl text-xs text-[#8da5d6]">
+                        Dismiss
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <span className="p3-chip ok capitalize">{exc.resolution_status}</span>
+                    {exc.resolution_note && <span className="text-xs text-[#8da5d6]">{exc.resolution_note}</span>}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
     </div>

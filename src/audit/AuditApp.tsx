@@ -1,19 +1,24 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
+  Bell,
+  ChevronRight,
   FileSpreadsheet,
   LayoutDashboard,
   Layers,
   Menu,
   Moon,
   PackageCheck,
+  Plus,
   Receipt,
   RefreshCw,
+  Search,
   ShieldAlert,
   Sliders,
   Sun,
   X
 } from 'lucide-react';
+import './auditTheme.css';
 import { ProductSwitcher } from '../components/ProductSwitcher';
 import { useCrrTheme } from '../lib/theme';
 import type { PlanTier } from '../types';
@@ -24,6 +29,7 @@ import {
   fetchAuditAnalytics,
   fetchAuditDashboard,
   fetchAuditDocumentUrl,
+  fetchAuditGstHistory,
   fetchAuditProfile,
   fetchAuditRunDetail,
   fetchAuditTenants,
@@ -87,6 +93,8 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
   const { theme, toggleTheme } = useCrrTheme();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<AuditTab>('dashboard');
+  const [globalSearch, setGlobalSearch] = useState('');
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const [banner, setBanner] = useState<{ ok: boolean; text: string } | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -106,6 +114,8 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
   const [runs, setRuns] = useState<AuditRun[]>([]);
   const [exceptions, setExceptions] = useState<AuditException[]>([]);
   const [analytics, setAnalytics] = useState<AuditAnalyticsResponse | null>(null);
+  const [gstHistory, setGstHistory] = useState<AuditGstRecord[]>([]);
+  const [gstPeriods, setGstPeriods] = useState<string[]>([]);
 
   const [selectedRunDetail, setSelectedRunDetail] = useState<{
     run: AuditRun;
@@ -150,22 +160,31 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
       }
 
       if (provisioned) {
-        const [dashRes, anRes] = await Promise.all([
+        const [dashRes, anRes, gstHistRes] = await Promise.all([
           fetchAuditDashboard({ orgId: tenant.id, orgSlug: tenant.org_slug }),
-          fetchAuditAnalytics({ orgId: tenant.id, orgSlug: tenant.org_slug })
+          fetchAuditAnalytics({ orgId: tenant.id, orgSlug: tenant.org_slug }),
+          fetchAuditGstHistory({ orgId: tenant.id, orgSlug: tenant.org_slug })
         ]);
         if (dashRes.success) {
           setMetrics(dashRes.metrics);
           setRuns(dashRes.runs);
           setExceptions(dashRes.exceptions);
           setQuota(dashRes.quota);
+        } else if (dashRes.error) {
+          setBanner({ ok: false, text: dashRes.error });
         }
         if (anRes.success) setAnalytics(anRes);
+        if (gstHistRes.success) {
+          setGstHistory(gstHistRes.records || []);
+          setGstPeriods(gstHistRes.periods || []);
+        }
       } else {
         setMetrics(EMPTY_METRICS);
         setRuns([]);
         setExceptions([]);
         setAnalytics(null);
+        setGstHistory([]);
+        setGstPeriods([]);
       }
     } finally {
       setLoading(false);
@@ -180,6 +199,17 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
     setSelectedRunDetail(null);
     loadOrgWorkspace(selectedTenant);
   }, [selectedTenant?.id, selectedTenant?.p3_provisioned, loadOrgWorkspace]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   const openRunDetail = async (runId: string) => {
     if (!selectedTenant) return;
@@ -269,95 +299,134 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
     }
   ];
 
-  const tabHeading: Record<AuditTab, { title: string; subtitle: string }> = {
+  const tabHeading: Record<AuditTab, { eyebrow: string; breadcrumb: string; title: string; subtitle: string }> = {
     dashboard: {
-      title: 'P3 · Document Verification & Audit Control',
-      subtitle: 'Overview, page metering, verification metrics, and approval queue.'
+      eyebrow: 'OPERATIONAL OVERVIEW',
+      breadcrumb: 'Overview',
+      title: 'Document Verification & Audit Control',
+      subtitle: 'Monitor verification health, resolve exceptions, and keep every transaction audit-ready.'
     },
     purchase: {
-      title: 'Purchase Audit · Inbound Verification',
+      eyebrow: 'INBOUND FLOW',
+      breadcrumb: 'Purchase audit',
+      title: 'Purchase Audit Verification',
       subtitle: 'Verify PO, Supplier Invoice, Packing List, Quality Cert, GRN, E-Way Bill & LR side by side.'
     },
     sales: {
-      title: 'Sales Audit · Outbound Verification',
+      eyebrow: 'OUTBOUND FLOW',
+      breadcrumb: 'Sales audit',
+      title: 'Sales Audit Verification',
       subtitle: 'Cross-check Sales Invoice, Sales Order (SO), Work Order & ERP dispatch records.'
     },
     exceptions: {
+      eyebrow: 'CONTROL & COMPLIANCE',
+      breadcrumb: 'Exceptions',
       title: 'Audit Exceptions Queue',
       subtitle: 'Resolve duplicate traceability keys, unknown vendors, rate overrides, and scan confidence flags.'
     },
     history: {
+      eyebrow: 'AUDIT INTELLIGENCE',
+      breadcrumb: 'History & analytics',
       title: 'Audit History & Analytics',
-      subtitle: 'Track clean match percentages, supplier issue trends, and check-category variance rates.'
+      subtitle: 'Track clean match percentages, party issue rates, and category variance frequencies.'
     },
     gst: {
+      eyebrow: 'TAX COMPLIANCE',
+      breadcrumb: 'GST (India)',
       title: 'GST Reconciliation (India)',
-      subtitle: 'Match GSTR-2B and GSTR-1 entries against audited purchase and sales invoices.'
+      subtitle: 'Reconcile GSTR-2B and GSTR-1 returns against audited purchase and sales invoices.'
     },
     rules: {
-      title: 'Audit Rules & Dynamic Doc Schema',
-      subtitle: 'Configure tolerances, custom item spec fields, approved locations, and master rate bounds.'
+      eyebrow: 'TENANT GOVERNANCE',
+      breadcrumb: 'Rules & doc schema',
+      title: 'Audit Rules & Document Schema',
+      subtitle: 'Configure tolerances, custom item spec fields, approved parties, locations, and rate bounds.'
     }
   };
 
-  return (
-    <div className="min-h-screen text-slate-100 lg:pl-64 relative">
-      {/* Subtle ambient glow strictly inside P3 */}
-      <div
-        aria-hidden
-        className="pointer-events-none fixed inset-x-0 top-0 h-72 bg-gradient-to-b from-indigo-600/10 via-cyan-500/5 to-transparent"
-      />
+  const filteredRunsByGlobalSearch = useMemo(() => {
+    const q = globalSearch.trim().toLowerCase();
+    if (!q) return runs;
+    return runs.filter(
+      (r) =>
+        r.reference_key.toLowerCase().includes(q) ||
+        (r.p4_traceability_key || '').toLowerCase().includes(q) ||
+        (r.summary || '').toLowerCase().includes(q) ||
+        r.audit_type.toLowerCase().includes(q)
+    );
+  }, [runs, globalSearch]);
 
-      {sidebarOpen && <div onClick={() => setSidebarOpen(false)} className="fixed inset-0 z-40 bg-[rgba(2,6,23,0.55)] lg:hidden" />}
+  const orgInitials = (selectedTenant?.organization_name || selectedTenant?.org_slug || 'OP')
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((w) => w[0]?.toUpperCase() || '')
+    .join('');
+
+  const quotaRemainPct = quota.pool_limit > 0 ? Math.max(0, Math.min(100, Math.round((quota.remaining / quota.pool_limit) * 100))) : 0;
+
+  return (
+    <div className="p3-shell lg:pl-[284px] relative">
+      {sidebarOpen && <div onClick={() => setSidebarOpen(false)} className="fixed inset-0 z-40 bg-[rgba(2,6,23,0.62)] backdrop-blur-sm lg:hidden" />}
 
       <aside
         aria-label="P3 navigation"
-        className={`fixed inset-y-0 left-0 z-50 w-64 flex flex-col bg-[var(--surface)] border-r border-[var(--line)] transition-transform duration-200 lg:translate-x-0 ${
+        className={`p3-sidebar fixed inset-y-0 left-0 z-50 w-[284px] flex flex-col px-[18px] pt-6 pb-4 gap-5 overflow-y-auto transition-transform duration-200 lg:translate-x-0 ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full invisible lg:visible'
         }`}
       >
-        <div className="h-1 bg-gradient-to-r from-cyan-400 via-indigo-500 to-purple-500" />
-        <div className="h-16 shrink-0 px-4 flex items-center justify-between border-b border-[var(--line)]">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 shrink-0 rounded-lg bg-gradient-to-br from-indigo-500 to-cyan-500 flex items-center justify-center shadow-lg shadow-indigo-500/20">
-              <Layers className="w-4 h-4 text-[#fff]" />
+        <div className="flex items-center justify-between px-1.5">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="p3-logo shrink-0">
+              <Layers className="w-5 h-5 text-[#fff]" />
             </div>
             <div className="min-w-0">
-              <p className="text-sm font-bold text-white leading-tight">Operations Pod</p>
-              <p className="text-xs text-slate-400 truncate">{selectedTenant?.organization_name || 'Select organization'}</p>
+              <p className="p3-font-display text-[17px] font-bold text-white leading-tight tracking-tight">
+                Operations <span className="text-[#8db4ff]">Pod</span>
+              </p>
+              <p className="text-[10px] font-semibold tracking-[0.14em] text-[#5b76aa] uppercase">Audit Intelligence</p>
             </div>
           </div>
-          <button type="button" onClick={() => setSidebarOpen(false)} className="btn-ghost p-1.5 lg:hidden">
+          <button type="button" onClick={() => setSidebarOpen(false)} className="p-1.5 text-slate-400 hover:text-white lg:hidden">
             <X className="w-4 h-4" />
           </button>
         </div>
 
         <ProductSwitcher currentCode="P3" onNavigatePath={onNavigatePath} />
 
-        <div className="px-3 pt-3">
-          <label className="block px-1 pb-1 text-[11px] font-medium text-slate-400">Organization</label>
-          <select
-            value={selectedTenant?.id || ''}
-            onChange={(e) => {
-              setSelectedOrgId(e.target.value);
-              localStorage.setItem('p3_org_id', e.target.value);
-            }}
-            className="liquid-glass-input w-full rounded-lg px-2.5 py-2 text-xs font-medium"
-          >
-            {tenants.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.organization_name} ({t.org_slug})
-              </option>
-            ))}
-          </select>
+        {/* Workspace Card */}
+        <div className="rounded-2xl border border-[var(--p3-line)] bg-[rgba(77,124,255,0.07)] px-3.5 py-2.5 flex items-center gap-3">
+          <span className="w-9 h-9 rounded-[11px] bg-[rgba(77,124,255,0.22)] text-[#8db4ff] p3-font-display text-xs font-bold grid place-items-center shrink-0">
+            {orgInitials || 'OP'}
+          </span>
+          <div className="min-w-0 flex-1">
+            <span className="block text-[10.5px] text-[#5b76aa] leading-none mb-1">Workspace</span>
+            <select
+              aria-label="Organization"
+              value={selectedTenant?.id || ''}
+              onChange={(e) => {
+                setSelectedOrgId(e.target.value);
+                localStorage.setItem('p3_org_id', e.target.value);
+              }}
+              className="w-full bg-transparent text-[13px] font-bold text-white focus:outline-none cursor-pointer truncate"
+            >
+              {tenants.map((t) => (
+                <option key={t.id} value={t.id} className="bg-[#081230] text-[#eef4ff]">
+                  {t.organization_name} ({t.org_slug})
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
 
-        <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
+        <nav className="flex-1 space-y-5">
           {navGroups.map((grp) => (
             <div key={grp.group} className="space-y-1">
-              <p className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">{grp.group}</p>
-              {grp.items.map(({ id, label, icon: Icon, badge, pill, badgeTone }) => {
+              <p className="px-2.5 pb-1 text-[10.5px] font-bold uppercase tracking-[0.14em] text-[#5b76aa]">
+                {grp.group}
+              </p>
+              {grp.items.map(({ id, label, icon: Icon, badge, pill }) => {
                 const active = activeTab === id && !selectedRunDetail;
+                const isDanger = id === 'exceptions';
                 return (
                   <button
                     key={id}
@@ -367,21 +436,15 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
                       setActiveTab(id);
                       setSidebarOpen(false);
                     }}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-all ${
-                      active
-                        ? 'bg-gradient-to-r from-indigo-500/20 to-cyan-500/10 text-cyan-300 border border-indigo-400/30 shadow-sm'
-                        : 'text-slate-300 hover:bg-[var(--raised)] hover:text-white border border-transparent'
-                    }`}
+                    className={`p3-nav-link w-full text-left ${active ? 'on' : ''}`}
                   >
-                    <Icon className={`w-4 h-4 ${active ? 'text-cyan-400' : 'text-slate-400'}`} />
-                    <span className="flex-1 text-left truncate">{label}</span>
+                    <Icon className="w-[18px] h-[18px] shrink-0" />
+                    <span className="flex-1 truncate">{label}</span>
                     {badge !== undefined && badge > 0 && (
-                      <span className={`text-[10px] px-1.5 py-0.5 rounded-full tabular-nums font-semibold ${badgeTone || 'bg-slate-700 text-slate-200'}`}>
-                        {badge}
-                      </span>
+                      <span className={`p3-cnt ${isDanger ? 'red' : ''}`}>{badge}</span>
                     )}
                     {pill && (
-                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-semibold">
+                      <span className="text-[9.5px] px-1.5 py-0.5 rounded-full bg-[rgba(77,124,255,0.16)] text-[#8db4ff] border border-[var(--p3-line2)] font-bold">
                         {pill}
                       </span>
                     )}
@@ -392,54 +455,140 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
           ))}
         </nav>
 
-        <div className="p-3 border-t border-[var(--line)]">
-          <label htmlFor="p3-plan" className="block px-1 pb-1 text-xs text-slate-400">Plan Tier</label>
+        <div className="p3-plan-box mt-auto space-y-2">
+          <div className="flex items-center gap-2 text-[#8db4ff] p3-font-display text-xs font-bold">
+            <Layers className="w-4 h-4" />
+            <span className="capitalize">{profile?.plan_tier || 'growth'} plan</span>
+          </div>
+          <div>
+            <p className="p3-font-display text-lg font-extrabold text-white leading-tight tabular-nums">
+              {quota.remaining.toLocaleString()} pages
+            </p>
+            <p className="text-[11px] text-[#8da5d6]">
+              {profile?.plan_tier === 'enterprise' ? 'Purchase · Sales · GST' : 'Purchase · Audit Control'}
+            </p>
+          </div>
+          <div className="h-1 rounded-full bg-[rgba(120,165,255,0.18)] overflow-hidden">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-[#4d7cff] to-[#8db4ff]"
+              style={{ width: `${quotaRemainPct}%` }}
+            />
+          </div>
           <select
             id="p3-plan"
+            aria-label="Plan Tier"
             value={profile?.plan_tier || 'growth'}
             onChange={(e) => handlePlanChange(e.target.value as PlanTier)}
-            className="liquid-glass-input w-full rounded-lg px-2.5 py-2 text-xs font-medium cursor-pointer"
+            className="liquid-glass-input w-full rounded-lg px-2 py-1.5 text-[11px] font-medium cursor-pointer mt-1"
           >
-            <option value="free">Free</option>
-            <option value="basic">Basic</option>
-            <option value="growth">Growth · Purchase + 500 pgs</option>
-            <option value="enterprise">Enterprise · Purchase/Sales/GST + 5,000 pgs</option>
+            <option value="free">Free (Locked)</option>
+            <option value="basic">Basic (Locked)</option>
+            <option value="growth">Growth · 500 pgs</option>
+            <option value="enterprise">Enterprise · 5,000 pgs</option>
           </select>
         </div>
       </aside>
 
-      <header className="sticky top-0 z-30 h-16 px-4 lg:px-8 flex items-center justify-between gap-3 bg-[var(--surface)]/95 backdrop-blur-md border-b border-[var(--line)]">
+      {/* Sticky Top Bar */}
+      <header className="p3-topbar h-[76px] px-4 lg:px-9 grid grid-cols-[1fr_auto] md:grid-cols-[1fr_minmax(240px,440px)_1fr] items-center gap-4">
         <div className="flex items-center gap-3 min-w-0">
-          <button type="button" onClick={() => setSidebarOpen(true)} className="btn-ghost p-2 lg:hidden">
+          <button type="button" onClick={() => setSidebarOpen(true)} className="p-2 text-slate-300 hover:text-white lg:hidden">
             <Menu className="w-5 h-5" />
           </button>
-          <div className="min-w-0">
-            <h1 className="text-base font-semibold text-white leading-tight truncate">{tabHeading[activeTab].title}</h1>
-            <p className="helper-text truncate hidden sm:block">{tabHeading[activeTab].subtitle}</p>
+          <div className="flex items-center gap-2 text-xs text-[#5b76aa] truncate">
+            <span>Audit control</span>
+            <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+            <strong className="text-white font-semibold truncate">
+              {selectedRunDetail ? selectedRunDetail.run.reference_key : tabHeading[activeTab].breadcrumb}
+            </strong>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          <span className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] bg-[var(--raised)] border border-[var(--line)] text-slate-300">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-            {quota.remaining.toLocaleString()} pages left
-          </span>
-          <button type="button" onClick={toggleTheme} aria-label="Toggle theme" className="btn-secondary w-9 h-9">
+        <div className="hidden md:flex items-center gap-2.5 px-3.5 h-10 rounded-[13px] border border-[var(--p3-line)] bg-[rgba(77,124,255,0.06)]">
+          <Search className="w-4 h-4 text-[#5b76aa] shrink-0" />
+          <input
+            ref={searchInputRef}
+            type="text"
+            value={globalSearch}
+            onChange={(e) => setGlobalSearch(e.target.value)}
+            placeholder="Search audits, invoices, batch keys…"
+            className="w-full bg-transparent text-xs text-white placeholder-[#5b76aa] focus:outline-none"
+          />
+          {globalSearch ? (
+            <button type="button" onClick={() => setGlobalSearch('')} className="text-[11px] text-[#8da5d6] hover:text-white">
+              Clear
+            </button>
+          ) : (
+            <kbd className="text-[10.5px] font-semibold px-2 py-0.5 rounded-md bg-[rgba(77,124,255,0.18)] text-[#8da5d6] shrink-0">
+              ⌘ K
+            </kbd>
+          )}
+        </div>
+
+        <div className="flex items-center justify-end gap-2.5">
+          <div className="hidden xl:inline-flex items-center gap-2 px-3.5 py-2 rounded-full border border-[var(--p3-line)] bg-[rgba(52,211,153,0.06)] text-xs font-semibold text-slate-200">
+            <span className="w-2 h-2 rounded-full bg-[#34d399] shadow-[0_0_10px_2px_#34d399]" />
+            Systems operational
+          </div>
+          <button
+            type="button"
+            onClick={toggleTheme}
+            aria-label="Toggle theme"
+            className="btn-secondary w-10 h-10 rounded-[13px] grid place-items-center"
+          >
             {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </button>
           <button
             type="button"
-            disabled={loading}
-            onClick={() => loadOrgWorkspace(selectedTenant)}
-            className="btn-secondary px-3 h-9 rounded-lg text-xs flex items-center gap-1.5"
+            aria-label="View open exceptions"
+            onClick={() => {
+              setSelectedRunDetail(null);
+              setActiveTab('exceptions');
+            }}
+            className="btn-secondary relative w-10 h-10 rounded-[13px] grid place-items-center"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span className="hidden sm:inline">Refresh</span>
+            <Bell className="w-4 h-4" />
+            {metrics.open_exceptions > 0 && (
+              <span className="absolute top-2 right-2.5 w-2 h-2 rounded-full bg-[#ff5a6e] shadow-[0_0_8px_#ff5a6e]" />
+            )}
           </button>
         </div>
       </header>
 
-      <main className="relative max-w-[1400px] mx-auto px-4 lg:px-8 py-6 space-y-5">
+      <main className="relative z-[1] max-w-[1480px] mx-auto px-4 lg:px-9 pt-7 pb-14 space-y-5">
+        {/* Page Heading Bar */}
+        {!selectedRunDetail && (
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-1">
+            <div className="min-w-0">
+              <p className="text-[11px] font-bold tracking-[0.16em] text-[#4d7cff] uppercase mb-2">
+                {tabHeading[activeTab].eyebrow}
+              </p>
+              <h1 className="p3-font-display text-2xl sm:text-[32px] font-bold leading-tight tracking-tight text-white">
+                {tabHeading[activeTab].title}
+              </h1>
+              <p className="text-xs sm:text-[13.5px] text-[#8da5d6] mt-2">{tabHeading[activeTab].subtitle}</p>
+            </div>
+            <div className="flex items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => loadOrgWorkspace(selectedTenant)}
+                className="btn-secondary px-4 h-10 rounded-[13px] text-xs inline-flex items-center gap-2"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                Refresh
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('purchase')}
+                className="glass-btn-primary px-5 h-10 rounded-[13px] text-xs inline-flex items-center gap-2"
+              >
+                <Plus className="w-4 h-4" />
+                New audit
+              </button>
+            </div>
+          </div>
+        )}
         {banner && (
           <div
             role="status"
@@ -535,7 +684,7 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
         ) : activeTab === 'dashboard' ? (
           <AuditDashboardView
             metrics={metrics}
-            runs={runs}
+            runs={filteredRunsByGlobalSearch}
             quota={quota}
             planTier={profile?.plan_tier || 'growth'}
             onSelectRun={openRunDetail}
@@ -609,6 +758,21 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
         ) : activeTab === 'gst' ? (
           <AuditGstView
             planTier={profile?.plan_tier || 'growth'}
+            savedHistory={gstHistory}
+            savedPeriods={gstPeriods}
+            onOpenRun={openRunDetail}
+            onRefreshHistory={async (filters) => {
+              if (!selectedTenant) return;
+              const res = await fetchAuditGstHistory({
+                orgId: selectedTenant.id,
+                orgSlug: selectedTenant.org_slug,
+                ...filters
+              });
+              if (res.success) {
+                setGstHistory(res.records || []);
+                setGstPeriods(res.periods || []);
+              }
+            }}
             onReconcile={async (payload) => {
               if (!selectedTenant) return null;
               const res = await reconcileAuditGst({

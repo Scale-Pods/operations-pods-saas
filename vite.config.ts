@@ -110,6 +110,9 @@ export default defineConfig(({ mode }) => {
           attachJsonHandler(server, '/api/audit/gst/reconcile', () =>
             import('./server/auditData.mjs').then((m) => m.runAuditGstReconcile)
           );
+          attachJsonHandler(server, '/api/audit/gst/history', () =>
+            import('./server/auditData.mjs').then((m) => m.runAuditGstHistory)
+          );
           attachJsonHandler(server, '/api/audit/analytics', () =>
             import('./server/auditData.mjs').then((m) => m.runAuditAnalytics)
           );

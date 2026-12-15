@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import * as XLSX from 'xlsx';
+import { parseGstJsonPayload, parseGstWorkbook } from '../shared/gstParse.mjs';
 import { evaluateAuditRun, normalizeQuantityUnit, tokenSimilarity, validatePlanAccess } from '../server/auditEngine.mjs';
 import { extractAuditDocument } from '../server/auditOcr.mjs';
 import { buildExtractionSystemPrompt, buildExtractionUserPrompt } from '../server/auditOcrPrompts.mjs';
@@ -15,7 +17,9 @@ import {
   runAuditDecide,
   runAuditDocumentUrl,
   runAuditExecute,
+  runAuditGstHistory,
   runAuditGstReconcile,
+  runAuditProfileSave,
   runAuditRunDetail,
   setAuditSupabaseClient
 } from '../server/auditData.mjs';
@@ -40,6 +44,7 @@ function createFakeAuditSupabase(initialTables = {}) {
       select: () => q,
       order: () => q,
       limit: () => q,
+      or: () => q,
       single: () => ((isSingle = true), q),
       eq: (c, v) => (filters.push((r) => field(r, c) === v), q),
       insert: (rows) => ((action = 'insert'), (payload = [].concat(rows)), q),
@@ -386,7 +391,7 @@ test('auditData: full lifecycle execute -> append-only correction -> multi-level
   assert.equal(approveRes.results[0].approval_status, 'approved');
   assert.equal(approveRes.results[0].p4_handoff_ready, true);
 
-  // 4. Enterprise GST Reconciliation (GSTR-2B)
+  // 4. Enterprise GST Reconciliation (GSTR-2B) — also test portal aliases + history fetch
   const gstRes = await runAuditGstReconcile({
     orgId,
     orgSlug: 'alpha',
@@ -394,13 +399,18 @@ test('auditData: full lifecycle execute -> append-only correction -> multi-level
     filingPeriod: '2026-12',
     sourceMethod: 'monthly_upload',
     records: [
-      { invoice_number: 'INV-1', counterparty_gstin: '27AAACV1111A1Z5', total_value: 100000 },
+      { inum: 'INV-1', ctin: '27AAACV1111A1Z5', val: 100000 },
       { invoice_number: 'INV-MISSING', counterparty_gstin: '27AAACV1111A1Z5', total_value: 5000 }
     ]
   });
   assert.equal(gstRes.success, true);
   assert.equal(gstRes.summary.matched, 1);
   assert.equal(gstRes.summary.missing, 1);
+
+  const gstHist = await runAuditGstHistory({ orgId, orgSlug: 'alpha', filingPeriod: '2026-12' });
+  assert.equal(gstHist.success, true);
+  assert.equal(gstHist.records.length, 2);
+  assert.deepEqual(gstHist.periods, ['2026-12']);
 
   const dashRes = await runAuditDashboard({ orgId, orgSlug: 'alpha' });
   assert.equal(dashRes.metrics.passed_audits, 1);
@@ -686,4 +696,217 @@ test('auditOcr: bumps retry max_tokens to 8192 on truncation and reports clear e
       }),
     /exceeded maximum output token limit \(8192\)/
   );
+});
+
+test('auditData: edit and delete master parties, master items, and custom doc types', async () => {
+  const orgId = '33333333-3333-3333-3333-333333333333';
+  const fakeDb = createFakeAuditSupabase({
+    crr_organizations: [{ id: orgId, organization_name: 'Tenant Gamma', currency: 'INR', settings: { org_slug: 'gamma' } }],
+    audit_legal_entities: [{ id: 'le-g', organisation_id: orgId, entity_code: 'PRIMARY', legal_name: 'Tenant Gamma', is_default: true }],
+    audit_stock_books: [{ id: 'sb-g', organisation_id: orgId, legal_entity_id: 'le-g', book_code: 'MAIN', is_default: true }],
+    audit_profiles: [
+      { id: 'prof-g', organisation_id: orgId, legal_entity_id: 'le-g', stock_book_id: 'sb-g', plan_tier: 'enterprise', enabled_flows: { purchase: true, sales: true } }
+    ],
+    audit_document_types: [
+      { id: 'dt-custom-1', organisation_id: orgId, code: 'custom_lab_cert', display_name: 'Lab Cert', flow: 'purchase', min_plan: 'growth', is_system: false, is_active: true }
+    ],
+    audit_master_parties: [
+      { id: 'mp-g1', organisation_id: orgId, party_type: 'vendor', canonical_name: 'Old Party Name', tax_id: '27AAA0000A1Z1', is_approved: true }
+    ],
+    audit_master_items: [
+      { id: 'mi-g1', organisation_id: orgId, item_code: 'SKU-1', canonical_name: 'Old Item', min_rate: 10, max_rate: 20 }
+    ],
+    audit_usage_ledger: []
+  });
+
+  setAuditSupabaseClient(fakeDb);
+
+  // Edit party + item
+  const editRes = await runAuditProfileSave({
+    orgId,
+    orgSlug: 'gamma',
+    masterParties: [{ id: 'mp-g1', party_type: 'vendor', canonical_name: 'Updated Party Name', tax_id: '27AAA0000A1Z2' }],
+    masterItems: [{ id: 'mi-g1', item_code: 'SKU-1', canonical_name: 'Updated Item', min_rate: 15, max_rate: 30 }]
+  });
+  assert.equal(editRes.success, true);
+  assert.equal(fakeDb.tables.audit_master_parties.length, 1);
+  assert.equal(fakeDb.tables.audit_master_parties[0].canonical_name, 'Updated Party Name');
+  assert.equal(fakeDb.tables.audit_master_items[0].max_rate, 30);
+
+  // Delete party + item + custom doc type
+  const delRes = await runAuditProfileSave({
+    orgId,
+    orgSlug: 'gamma',
+    deleteMasterPartyIds: ['mp-g1'],
+    deleteMasterItemIds: ['mi-g1'],
+    deleteCustomDocTypeIds: ['dt-custom-1']
+  });
+  assert.equal(delRes.success, true);
+  assert.equal(fakeDb.tables.audit_master_parties.length, 0);
+  assert.equal(fakeDb.tables.audit_master_items.length, 0);
+  assert.equal(fakeDb.tables.audit_document_types.length, 0);
+});
+
+test('parseGstWorkbook parses multi-sheet official Form GSTR-2B workbooks and reconciles with audit runs', async () => {
+  const wb = XLSX.utils.book_new();
+
+  // Sheet 1: Read me metadata
+  const readMe = XLSX.utils.aoa_to_sheet([
+    ['Goods and Services Tax - Form GSTR-2B'],
+    [''],
+    ['Financial Year', '', '2026-27'],
+    ['Tax Period', '', 'Nov, 2026-Nov, 2026'],
+    ['GSTIN', '', '27ABCDE1234F1Z5'],
+    ['Legal Name', '', 'Test Buyer Manufacturing LLP']
+  ]);
+  XLSX.utils.book_append_sheet(wb, readMe, 'Read me');
+
+  // Sheet 2: ITC Available summary (should be skipped)
+  const itcAvail = XLSX.utils.aoa_to_sheet([
+    ['ITC Available Summary'],
+    ['Heading', 'Integrated Tax', 'Central Tax'],
+    ['All other ITC', 1000, 500]
+  ]);
+  XLSX.utils.book_append_sheet(wb, itcAvail, 'ITC Available');
+
+  // Sheet 3: B2B with 4 banner rows + 2-row merged header (Rows 5-6) + Data
+  const b2b = XLSX.utils.aoa_to_sheet([
+    ['GSTR-2B - B2B Invoices'],
+    [''],
+    [''],
+    [''],
+    ['GSTIN of supplier', 'Trade/Legal name', 'Invoice Details', '', '', '', 'Place of supply', 'Supply Attract Reverse Charge', 'Taxable Value (₹)', 'Tax Amount', '', '', '', 'GSTR-1/1A/IFF/GSTR-5 Period'],
+    ['', '', 'Invoice number', 'Invoice type', 'Invoice Date', 'Invoice Value(₹)', '', '', '', 'Integrated Tax(₹)', 'Central Tax(₹)', 'State/UT Tax(₹)', 'Cess(₹)', ''],
+    ['08AACCN6194P1ZP', 'Carrier Alpha', 'INV-2B-001', 'Regular', '11-11-2026', '10243.00', '27-MAHARASHTRA', 'N', '8344.00', '418.00', '0.00', '0.00', '0.00', '112026'],
+    ['27AAACB3222E1ZB', 'Supplier Beta', 'MK/02016/26-27', 'Regular', '14-11-2026', '57152.00', '27-MAHARASHTRA', 'N', '48434.00', '0.00', '4359.00', '4359.00', '0.00', '112026'],
+    ['Total', '', '', '', '', '67395.00', '', '', '56778.00', '418.00', '4359.00', '4359.00', '0.00', '']
+  ]);
+  XLSX.utils.book_append_sheet(wb, b2b, 'B2B');
+
+  // Sheet 4: B2BA with Original Details vs Revised Details
+  const b2ba = XLSX.utils.aoa_to_sheet([
+    ['GSTR-2B - B2BA Amended'],
+    [''],
+    ['Original Details', '', 'Revised Details', '', '', '', 'Taxable Value (₹)', 'Tax Amount', '', '', ''],
+    ['Invoice number', 'Invoice Date', 'GSTIN of supplier', 'Invoice number', 'Invoice Date', 'Invoice Value(₹)', '', 'Integrated Tax(₹)', 'Central Tax(₹)', 'State/UT Tax(₹)', 'Cess(₹)'],
+    ['OLD-001', '01-10-2026', '27AAA0000A1Z9', 'REV-002', '05-11-2026', '11800.00', '10000.00', '1800.00', '0.00', '0.00', '0.00']
+  ]);
+  XLSX.utils.book_append_sheet(wb, b2ba, 'B2BA');
+
+  // Sheet 5: B2B-CDNR Credit/Debit Notes
+  const cdnr = XLSX.utils.aoa_to_sheet([
+    ['Credit/Debit Notes'],
+    ['GSTIN of supplier', 'Trade/Legal name', 'Credit note/Debit note details', '', '', '', '', 'Taxable Value (₹)', 'Tax Amount', '', '', ''],
+    ['', '', 'Note number', 'Note type', 'Note Supply type', 'Note date', 'Note Value (₹)', '', 'Integrated Tax(₹)', 'Central Tax(₹)', 'State/UT Tax(₹)', 'Cess(₹)'],
+    ['27AAACB3222E1ZB', 'Supplier Beta', 'CN-001', 'Credit note', 'Regular', '20-11-2026', '1180.00', '1000.00', '0.00', '90.00', '90.00', '0.00']
+  ]);
+  XLSX.utils.book_append_sheet(wb, cdnr, 'B2B-CDNR');
+
+  // Sheet 6: Rejected sheet (must be skipped)
+  const rejected = XLSX.utils.aoa_to_sheet([
+    ['GSTIN of supplier', 'Invoice number', 'Invoice Value(₹)'],
+    ['27REJECTED000Z1', 'REJ-999', '9999']
+  ]);
+  XLSX.utils.book_append_sheet(wb, rejected, 'B2B(Rejected)');
+
+  const parsed = parseGstWorkbook(XLSX, wb);
+  assert.equal(parsed.filingPeriod, '2026-11');
+  assert.equal(parsed.recipientGstin, '27ABCDE1234F1Z5');
+  assert.equal(parsed.records.length, 4);
+  assert.deepEqual(parsed.sheetsUsed, ['B2B (2)', 'B2BA (1)', 'B2B-CDNR (1)']);
+
+  const first = parsed.records[0];
+  assert.equal(first.invoice_number, 'INV-2B-001');
+  assert.equal(first.counterparty_gstin, '08AACCN6194P1ZP');
+  assert.equal(first.taxable_value, 8344);
+  assert.equal(first.tax_amount, 418);
+  assert.equal(first.total_value, 10243);
+
+  const second = parsed.records[1];
+  assert.equal(second.invoice_number, 'MK/02016/26-27');
+  assert.equal(second.tax_amount, 8718);
+
+  const amended = parsed.records[2];
+  assert.equal(amended.invoice_number, 'REV-002');
+  assert.equal(amended.counterparty_gstin, '27AAA0000A1Z9');
+
+  const note = parsed.records[3];
+  assert.equal(note.invoice_number, 'CN-001');
+  assert.equal(note.tax_amount, 180);
+
+  // Also test portal JSON cdnr support
+  const jsonRes = parseGstJsonPayload({
+    data: {
+      rtnprd: '112026',
+      gstin: '27ABCDE1234F1Z5',
+      docdata: {
+        b2b: [
+          {
+            ctin: '08AACCN6194P1ZP',
+            inv: [{ inum: 'INV-2B-001', dt: '11-11-2026', val: 10243, itms: [{ txval: 8344, igst: 418, cgst: 0, sgst: 0, cess: 0 }] }]
+          }
+        ]
+      }
+    }
+  });
+  assert.equal(jsonRes.filingPeriod, '2026-11');
+  assert.equal(jsonRes.records.length, 1);
+
+  // Reconcile parsed workbook rows against a real purchase audit run in DB
+  const orgId = '44444444-4444-4444-4444-444444444444';
+  const fakeDb = createFakeAuditSupabase({
+    crr_organizations: [{ id: orgId, organization_name: 'Tenant Delta', currency: 'INR', settings: { org_slug: 'delta' } }],
+    audit_legal_entities: [{ id: 'le-d', organisation_id: orgId, entity_code: 'PRIMARY', legal_name: 'Tenant Delta', is_default: true }],
+    audit_stock_books: [{ id: 'sb-d', organisation_id: orgId, legal_entity_id: 'le-d', book_code: 'MAIN', is_default: true }],
+    audit_profiles: [
+      { id: 'prof-d', organisation_id: orgId, legal_entity_id: 'le-d', stock_book_id: 'sb-d', plan_tier: 'enterprise', enabled_flows: { purchase: true, sales: true } }
+    ],
+    org_delta_audit_runs: [
+      {
+        id: 'run-gst-2b-1',
+        organisation_id: orgId,
+        flow: 'purchase',
+        reference_number: 'MK/02016/26-27',
+        counterparty_name: 'Supplier Beta',
+        counterparty_tax_id: '27AAACB3222E1ZB',
+        doc_date: '2026-11-14',
+        currency: 'INR',
+        subtotal_amount: 48434,
+        tax_amount: 8718,
+        total_amount: 57152,
+        status: 'matched'
+      }
+    ],
+    org_delta_audit_documents: [
+      {
+        id: 'doc-gst-2b-1',
+        organisation_id: orgId,
+        audit_run_id: 'run-gst-2b-1',
+        doc_type: 'invoice',
+        doc_number: 'MK/02016/26-27',
+        party_name: 'Supplier Beta',
+        party_tax_id: '27AAACB3222E1ZB',
+        doc_date: '2026-11-14',
+        currency: 'INR',
+        subtotal_amount: 48434,
+        tax_amount: 8718,
+        total_amount: 57152,
+        version: 1
+      }
+    ],
+    org_delta_audit_gst: []
+  });
+  setAuditSupabaseClient(fakeDb);
+
+  const recon = await runAuditGstReconcile({
+    orgId,
+    orgSlug: 'delta',
+    returnType: 'GSTR-2B',
+    filingPeriod: parsed.filingPeriod,
+    sourceMethod: 'monthly_upload',
+    records: parsed.records
+  });
+  assert.equal(recon.summary.total, 4);
+  assert.equal(recon.summary.matched, 1);
+  assert.equal(recon.summary.missing, 3);
 });

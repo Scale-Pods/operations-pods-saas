@@ -382,6 +382,17 @@ export async function runAuditProfileSave(params = {}) {
     }
   }
 
+  if (Array.isArray(params.deleteCustomDocTypeIds) && params.deleteCustomDocTypeIds.length > 0) {
+    for (const dtId of params.deleteCustomDocTypeIds) {
+      const { error } = await supabase
+        .from('audit_document_types')
+        .delete()
+        .eq('id', dtId)
+        .eq('organisation_id', ctx.orgId);
+      if (error) return fail(`Could not remove custom document type: ${error.message}`);
+    }
+  }
+
   if (Array.isArray(params.customDocTypes) && params.customDocTypes.length > 0) {
     for (const dt of params.customDocTypes) {
       if (!dt.code || !dt.display_name) continue;
@@ -403,39 +414,110 @@ export async function runAuditProfileSave(params = {}) {
     }
   }
 
+  if (Array.isArray(params.deleteMasterPartyIds) && params.deleteMasterPartyIds.length > 0) {
+    for (const pid of params.deleteMasterPartyIds) {
+      const { error } = await supabase
+        .from('audit_master_parties')
+        .delete()
+        .eq('id', pid)
+        .eq('organisation_id', ctx.orgId);
+      if (error) return fail(`Could not delete master party: ${error.message}`);
+    }
+  }
+
   if (Array.isArray(params.masterParties) && params.masterParties.length > 0) {
-    const rows = params.masterParties.map((p) => ({
-      organisation_id: ctx.orgId,
-      legal_entity_id: ctx.entityId,
-      party_type: p.party_type || 'vendor',
-      party_code: p.party_code || '',
-      canonical_name: p.canonical_name,
-      aliases: Array.isArray(p.aliases) ? p.aliases : [],
-      tax_id: p.tax_id || '',
-      pan: p.pan || '',
-      payment_terms: p.payment_terms || '',
-      is_approved: p.is_approved !== false
-    }));
-    const { error } = await supabase.from('audit_master_parties').insert(rows);
-    if (error) return fail(`Could not save master parties: ${error.message}`);
+    const updates = params.masterParties.filter((p) => Boolean(p.id));
+    const inserts = params.masterParties.filter((p) => !p.id);
+
+    for (const p of updates) {
+      const { error } = await supabase
+        .from('audit_master_parties')
+        .update({
+          party_type: p.party_type || 'vendor',
+          party_code: p.party_code || '',
+          canonical_name: p.canonical_name,
+          aliases: Array.isArray(p.aliases) ? p.aliases : [],
+          tax_id: p.tax_id || '',
+          pan: p.pan || '',
+          payment_terms: p.payment_terms || '',
+          is_approved: p.is_approved !== false,
+          updated_at: new Date().toISOString()
+        })
+        .eq('id', p.id)
+        .eq('organisation_id', ctx.orgId);
+      if (error) return fail(`Could not update master party: ${error.message}`);
+    }
+
+    if (inserts.length > 0) {
+      const rows = inserts.map((p) => ({
+        organisation_id: ctx.orgId,
+        legal_entity_id: ctx.entityId,
+        party_type: p.party_type || 'vendor',
+        party_code: p.party_code || '',
+        canonical_name: p.canonical_name,
+        aliases: Array.isArray(p.aliases) ? p.aliases : [],
+        tax_id: p.tax_id || '',
+        pan: p.pan || '',
+        payment_terms: p.payment_terms || '',
+        is_approved: p.is_approved !== false
+      }));
+      const { error } = await supabase.from('audit_master_parties').insert(rows);
+      if (error) return fail(`Could not save master parties: ${error.message}`);
+    }
+  }
+
+  if (Array.isArray(params.deleteMasterItemIds) && params.deleteMasterItemIds.length > 0) {
+    for (const iid of params.deleteMasterItemIds) {
+      const { error } = await supabase
+        .from('audit_master_items')
+        .delete()
+        .eq('id', iid)
+        .eq('organisation_id', ctx.orgId);
+      if (error) return fail(`Could not delete master item: ${error.message}`);
+    }
   }
 
   if (Array.isArray(params.masterItems) && params.masterItems.length > 0) {
-    const rows = params.masterItems.map((it) => ({
-      organisation_id: ctx.orgId,
-      legal_entity_id: ctx.entityId,
-      item_code: it.item_code,
-      canonical_name: it.canonical_name,
-      aliases: Array.isArray(it.aliases) ? it.aliases : [],
-      classification_code: it.classification_code || '',
-      default_unit: it.default_unit || 'KG',
-      min_rate: it.min_rate ?? null,
-      max_rate: it.max_rate ?? null,
-      currency: it.currency || 'INR',
-      specs: it.specs || {}
-    }));
-    const { error } = await supabase.from('audit_master_items').upsert(rows, { onConflict: 'organisation_id,item_code' });
-    if (error) return fail(`Could not save master items: ${error.message}`);
+    const updates = params.masterItems.filter((it) => Boolean(it.id));
+    const upserts = params.masterItems.filter((it) => !it.id);
+
+    for (const it of updates) {
+      const { error } = await supabase
+        .from('audit_master_items')
+        .update({
+          item_code: it.item_code,
+          canonical_name: it.canonical_name,
+          aliases: Array.isArray(it.aliases) ? it.aliases : [],
+          classification_code: it.classification_code || '',
+          default_unit: it.default_unit || 'KG',
+          min_rate: it.min_rate ?? null,
+          max_rate: it.max_rate ?? null,
+          currency: it.currency || 'INR',
+          specs: it.specs || {},
+          updated_at: new Date().toISOString()
+        })
+        .eq('id', it.id)
+        .eq('organisation_id', ctx.orgId);
+      if (error) return fail(`Could not update master item: ${error.message}`);
+    }
+
+    if (upserts.length > 0) {
+      const rows = upserts.map((it) => ({
+        organisation_id: ctx.orgId,
+        legal_entity_id: ctx.entityId,
+        item_code: it.item_code,
+        canonical_name: it.canonical_name,
+        aliases: Array.isArray(it.aliases) ? it.aliases : [],
+        classification_code: it.classification_code || '',
+        default_unit: it.default_unit || 'KG',
+        min_rate: it.min_rate ?? null,
+        max_rate: it.max_rate ?? null,
+        currency: it.currency || 'INR',
+        specs: it.specs || {}
+      }));
+      const { error } = await supabase.from('audit_master_items').upsert(rows, { onConflict: 'organisation_id,item_code' });
+      if (error) return fail(`Could not save master items: ${error.message}`);
+    }
   }
 
   return runAuditProfileGet({ orgId: ctx.orgId, orgSlug: ctx.orgSlug, legalEntityId: ctx.entityId, stockBookId: ctx.stockBookId });
@@ -1057,6 +1139,23 @@ export async function runAuditResolveException(params = {}) {
   return { success: true, exception: data };
 }
 
+function normalizeGstInputRecord(rec = {}) {
+  const invoiceNumber = String(rec.invoice_number || rec.inum || rec.invoice_no || rec.inv_number || '').trim();
+  const gstin = String(rec.counterparty_gstin || rec.ctin || rec.gstin || rec.supplier_gstin || rec.recipient_gstin || '').trim();
+  const invoiceDate = rec.invoice_date || rec.idt || rec.doc_date || null;
+  const taxableValue = toNumber(rec.taxable_value ?? rec.txval ?? rec.taxable_amount);
+  const explicitTax = toNumber(rec.tax_amount);
+  const componentTax =
+    explicitTax !== null
+      ? explicitTax
+      : [rec.iamt, rec.camt, rec.samt, rec.csamt, rec.igst, rec.cgst, rec.sgst, rec.cess]
+          .map(toNumber)
+          .filter((v) => v !== null)
+          .reduce((a, b) => a + b, 0) || null;
+  const totalValue = toNumber(rec.total_value ?? rec.val ?? rec.total_amount ?? rec.invoice_value);
+  return { invoiceNumber, gstin, invoiceDate, taxableValue, taxAmount: componentTax, totalValue };
+}
+
 export async function runAuditGstReconcile(params = {}) {
   const ctx = await resolveOrgContext(params);
   if (ctx.error) return fail(ctx.error);
@@ -1073,22 +1172,25 @@ export async function runAuditGstReconcile(params = {}) {
   const tbl = orgTables(ctx.orgSlug);
   const { data: docs } = await supabase.from(tbl.docs).select('*');
   const effectiveDocs = getEffectiveDocuments(docs || []);
+  const preferredDocType = returnType === 'GSTR-1' ? 'sales_invoice' : 'invoice';
 
   const rowsToInsert = records.map((rec) => {
-    const invNorm = normalizeIdentifier(rec.invoice_number);
-    const gstinNorm = normalizeIdentifier(rec.counterparty_gstin);
-    const matchedDoc = effectiveDocs.find(
+    const norm = normalizeGstInputRecord(rec);
+    const invNorm = normalizeIdentifier(norm.invoiceNumber);
+    const gstinNorm = normalizeIdentifier(norm.gstin);
+    const invoiceDocs = effectiveDocs.filter(
       (d) =>
         (d.doc_type === 'invoice' || d.doc_type === 'sales_invoice') &&
         normalizeIdentifier(d.doc_number) === invNorm
     );
+    const matchedDoc = invoiceDocs.find((d) => d.doc_type === preferredDocType) || invoiceDocs[0] || null;
 
     let reconStatus = 'missing';
     const discrepancies = [];
     if (matchedDoc) {
       const docTaxId = normalizeIdentifier(matchedDoc.party_tax_id);
       const docTotal = toNumber(matchedDoc.total_amount);
-      const gstTotal = toNumber(rec.total_value);
+      const gstTotal = norm.totalValue;
       if (gstinNorm && docTaxId && gstinNorm !== docTaxId) {
         discrepancies.push(`GSTIN differs: doc=${docTaxId}, ${returnType}=${gstinNorm}`);
       }
@@ -1105,12 +1207,12 @@ export async function runAuditGstReconcile(params = {}) {
       return_type: returnType,
       filing_period: filingPeriod,
       source_method: sourceMethod,
-      counterparty_gstin: rec.counterparty_gstin || '',
-      invoice_number: rec.invoice_number || '',
-      invoice_date: normalizeDate(rec.invoice_date),
-      taxable_value: toNumber(rec.taxable_value),
-      tax_amount: toNumber(rec.tax_amount),
-      total_value: toNumber(rec.total_value),
+      counterparty_gstin: norm.gstin,
+      invoice_number: norm.invoiceNumber,
+      invoice_date: normalizeDate(norm.invoiceDate),
+      taxable_value: norm.taxableValue,
+      tax_amount: norm.taxAmount,
+      total_value: norm.totalValue,
       recon_status: reconStatus,
       discrepancies,
       raw_record: rec
@@ -1129,6 +1231,47 @@ export async function runAuditGstReconcile(params = {}) {
       missing: inserted.filter((r) => r.recon_status === 'missing').length
     },
     records: inserted
+  };
+}
+
+export async function runAuditGstHistory(params = {}) {
+  const ctx = await resolveOrgContext(params);
+  if (ctx.error) return fail(ctx.error);
+  const caps = getPlanCapabilities(ctx.profile.plan_tier);
+  if (!caps.gstEnabled) {
+    return { success: true, records: [], summary: { total: 0, matched: 0, different: 0, missing: 0 }, periods: [] };
+  }
+
+  const supabase = getDb();
+  const tbl = orgTables(ctx.orgSlug);
+  const { data, error } = await supabase
+    .from(tbl.gst)
+    .select('*')
+    .eq('organisation_id', ctx.orgId)
+    .order('created_at', { ascending: false })
+    .limit(500);
+
+  if (error) return fail(`Could not load GST history: ${error.message}`);
+
+  let records = data || [];
+  if (params.returnType && params.returnType !== 'all') {
+    records = records.filter((r) => r.return_type === params.returnType);
+  }
+  if (params.filingPeriod && params.filingPeriod !== 'all') {
+    records = records.filter((r) => r.filing_period === params.filingPeriod);
+  }
+
+  const periods = [...new Set((data || []).map((r) => r.filing_period).filter(Boolean))].sort().reverse();
+  return {
+    success: true,
+    periods,
+    summary: {
+      total: records.length,
+      matched: records.filter((r) => r.recon_status === 'matched').length,
+      different: records.filter((r) => r.recon_status === 'different').length,
+      missing: records.filter((r) => r.recon_status === 'missing').length
+    },
+    records
   };
 }
 

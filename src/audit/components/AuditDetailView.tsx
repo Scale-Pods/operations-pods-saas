@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
+  Download,
   Eye,
   FileText,
   GitCommit,
@@ -19,6 +20,7 @@ import type {
   AuditGstRecord,
   AuditRun
 } from '../types';
+import { exportRunDetailCsv, exportRunDetailJson } from '../lib/auditExport';
 import { AuditDocumentPreview } from './AuditDocumentPreview';
 import { ApprovalStatusBadge, AuditStatusBadge, RiskTierBadge } from './AuditStatusBadge';
 import { RadialProgress, SegmentedStatusBar } from './AuditVisuals';
@@ -169,21 +171,37 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
           </div>
         </div>
 
-        <div className="inline-flex rounded-xl p-1 bg-[var(--raised)] border border-[var(--line)] self-start">
+        <div className="flex items-center gap-2 flex-wrap self-start">
           <button
             type="button"
-            onClick={() => setViewMode('intelligence')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 ${viewMode === 'intelligence' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`}
+            onClick={() => exportRunDetailCsv({ run, effectiveDocuments, checks, exceptions })}
+            className="btn-secondary px-2.5 py-1.5 rounded-lg text-xs inline-flex items-center gap-1.5"
           >
-            <Sparkles className="w-3.5 h-3.5" /> Intelligence View
+            <Download className="w-3.5 h-3.5" /> Export CSV
           </button>
           <button
             type="button"
-            onClick={() => setViewMode('raw')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 ${viewMode === 'raw' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`}
+            onClick={() => exportRunDetailJson({ run, documents, effectiveDocuments, checks, exceptions, approvals, gst })}
+            className="btn-secondary px-2.5 py-1.5 rounded-lg text-xs inline-flex items-center gap-1.5"
           >
-            <Table2 className="w-3.5 h-3.5" /> Raw Data View
+            <Download className="w-3.5 h-3.5" /> Export JSON
           </button>
+          <div className="inline-flex rounded-xl p-1 bg-[var(--raised)] border border-[var(--line)]">
+            <button
+              type="button"
+              onClick={() => setViewMode('intelligence')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 ${viewMode === 'intelligence' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`}
+            >
+              <Sparkles className="w-3.5 h-3.5" /> Intelligence View
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('raw')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 ${viewMode === 'raw' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'}`}
+            >
+              <Table2 className="w-3.5 h-3.5" /> Raw Data View
+            </button>
+          </div>
         </div>
       </div>
 
@@ -429,40 +447,129 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
         </div>
       ) : (
         <div className="space-y-4">
-          <div className="liquid-glass rounded-xl overflow-hidden">
-            <div className="px-4 py-3 border-b border-[var(--line)]">
-              <h3 className="text-sm font-semibold text-white">Side-by-Side Field Comparison</h3>
+          <div className="p3-card pt-4 pb-2 overflow-hidden">
+            <div className="px-6 pb-3 border-b border-[var(--p3-line)] flex items-center justify-between">
+              <h3 className="p3-font-display text-sm font-bold text-white">Side-by-Side Field Comparison</h3>
+              <span className="text-[11px] text-[#5b76aa]">{checks.length} checks</span>
             </div>
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-[var(--raised)] text-slate-400 uppercase text-[11px]">
+              <table className="p3-table min-w-[780px]">
+                <thead>
                   <tr>
-                    <th className="px-4 py-2.5">Field / Rule</th>
-                    <th className="px-4 py-2.5">Mode</th>
+                    <th>Field / Rule</th>
+                    <th>Mode</th>
                     {docTypes.map((dt) => (
-                      <th key={dt} className="px-4 py-2.5">{dt}</th>
+                      <th key={dt}>{dt}</th>
                     ))}
-                    <th className="px-4 py-2.5">Result</th>
-                    <th className="px-4 py-2.5">Variance</th>
+                    <th>Result</th>
+                    <th>Variance</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[var(--line)]">
-                  {checks.map((chk, idx) => (
-                    <tr key={chk.id || idx}>
-                      <td className="px-4 py-2.5 font-medium text-white">{chk.check_label}</td>
-                      <td className="px-4 py-2.5 text-slate-400 uppercase text-[10px]">{chk.comparison_mode}</td>
-                      {docTypes.map((dt) => (
-                        <td key={dt} className="px-4 py-2.5 text-slate-200 font-mono">
-                          {chk.values_by_doc?.[dt] !== undefined ? String(chk.values_by_doc[dt]) : '—'}
-                        </td>
-                      ))}
-                      <td className="px-4 py-2.5"><AuditStatusBadge status={chk.status} /></td>
-                      <td className="px-4 py-2.5 text-slate-300">{chk.variance_explanation}</td>
-                    </tr>
-                  ))}
+                <tbody>
+                  {checks.map((chk, idx) => {
+                    const accent =
+                      chk.status === 'critical' || chk.status === 'mismatch' || chk.status === 'missing'
+                        ? 'crit'
+                        : chk.status === 'partial_match'
+                          ? 'rev'
+                          : 'ok';
+                    return (
+                      <tr key={chk.id || idx} data-accent={accent}>
+                        <td className="font-semibold text-white text-xs">{chk.check_label}</td>
+                        <td className="text-[#5b76aa] uppercase text-[10.5px] font-bold">{chk.comparison_mode}</td>
+                        {docTypes.map((dt) => (
+                          <td key={dt} className="text-slate-200 font-mono text-xs">
+                            {chk.values_by_doc?.[dt] !== undefined ? String(chk.values_by_doc[dt]) : '—'}
+                          </td>
+                        ))}
+                        <td><AuditStatusBadge status={chk.status} /></td>
+                        <td className="text-xs text-[#8da5d6]">{chk.variance_explanation}</td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
+          </div>
+
+          {/* Row-by-row Extracted Line Items per Effective Document */}
+          <div className="liquid-glass rounded-xl p-4 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-white">Extracted Line Items (Row-by-Row)</h3>
+              <span className="text-[11px] text-slate-400">
+                {effectiveDocuments.reduce((acc, d) => acc + (Array.isArray(d.line_items) ? d.line_items.length : 0), 0)} total item row(s)
+              </span>
+            </div>
+            {effectiveDocuments.every((d) => !Array.isArray(d.line_items) || d.line_items.length === 0) ? (
+              <p className="text-xs text-slate-400">No itemized table rows extracted for these documents (header totals only).</p>
+            ) : (
+              <div className="space-y-4">
+                {effectiveDocuments
+                  .filter((d) => Array.isArray(d.line_items) && d.line_items.length > 0)
+                  .map((doc) => {
+                    const items = doc.line_items;
+                    const first = items[0] || {};
+                    const isStandardOcr =
+                      first.item_description !== undefined || first.hsn_sac !== undefined || first.unit_price !== undefined;
+                    const stdCols: Array<{ key: string; label: string }> = [
+                      { key: 'line_number', label: '#' },
+                      { key: 'item_description', label: 'Description' },
+                      { key: 'hsn_sac', label: 'HSN/SAC' },
+                      { key: 'traceability_key', label: 'Batch/Lot' },
+                      { key: 'quantity', label: 'Qty' },
+                      { key: 'unit', label: 'Unit' },
+                      { key: 'unit_price', label: 'Rate' },
+                      { key: 'taxable_value', label: 'Taxable' },
+                      { key: 'tax_rate', label: 'Tax %' },
+                      { key: 'cgst', label: 'CGST' },
+                      { key: 'sgst', label: 'SGST' },
+                      { key: 'igst', label: 'IGST' },
+                      { key: 'total_amount', label: 'Total' },
+                      { key: 'page', label: 'Pg' }
+                    ];
+                    const cols = isStandardOcr
+                      ? stdCols
+                      : Object.keys(first)
+                          .slice(0, 12)
+                          .map((k) => ({ key: k, label: k }));
+
+                    return (
+                      <div key={doc.id} className="rounded-xl border border-[var(--line)] overflow-hidden">
+                        <div className="px-3 py-2 bg-[var(--raised)]/80 border-b border-[var(--line)] flex items-center justify-between text-xs">
+                          <span className="font-semibold text-white">
+                            {doc.doc_type} · {doc.doc_number || doc.file_name || doc.id.slice(0, 6)}
+                          </span>
+                          <span className="text-[11px] text-cyan-300 tabular-nums">{items.length} row(s)</span>
+                        </div>
+                        <div className="overflow-x-auto">
+                          <table className="p3-table min-w-[760px]">
+                            <thead>
+                              <tr>
+                                {cols.map((c) => (
+                                  <th key={c.key} className="whitespace-nowrap">{c.label}</th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {items.map((row, rIdx) => (
+                                <tr key={rIdx} data-accent="pend">
+                                  {cols.map((c) => (
+                                    <td key={c.key} className="text-xs text-slate-200 font-mono whitespace-nowrap">
+                                      {row[c.key] !== undefined && row[c.key] !== null && String(row[c.key]) !== ''
+                                        ? String(row[c.key])
+                                        : '—'}
+                                    </td>
+                                  ))}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">

@@ -24,8 +24,15 @@ async function postAudit<T>(path: string, body: Record<string, unknown> = {}): P
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body)
   });
-  const data = await res.json();
-  return data as T;
+  const text = await res.text();
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return {
+      success: false,
+      error: `Invalid response from ${path} (HTTP ${res.status}). If running locally, restart "npm run dev".`
+    } as T;
+  }
 }
 
 export function fetchAuditTenants() {
@@ -192,6 +199,21 @@ export function reconcileAuditGst(params: {
     summary?: { total: number; matched: number; different: number; missing: number };
     records?: AuditGstRecord[];
   }>('/api/audit/gst/reconcile', params);
+}
+
+export function fetchAuditGstHistory(params: {
+  orgId: string;
+  orgSlug: string;
+  returnType?: string;
+  filingPeriod?: string;
+}) {
+  return postAudit<{
+    success: boolean;
+    error?: string;
+    periods?: string[];
+    summary?: { total: number; matched: number; different: number; missing: number };
+    records?: AuditGstRecord[];
+  }>('/api/audit/gst/history', params);
 }
 
 export function fetchAuditAnalytics(params: { orgId: string; orgSlug: string }) {

@@ -1,4 +1,5 @@
 import React from 'react';
+import type { AuditRun } from '../types';
 
 interface RadialProgressProps {
   percent: number;
@@ -11,16 +12,16 @@ interface RadialProgressProps {
 }
 
 const TONE_COLORS: Record<string, { stroke: string; glow: string; text: string }> = {
-  emerald: { stroke: '#10b981', glow: 'rgba(16,185,129,0.35)', text: 'text-emerald-300' },
-  cyan: { stroke: '#06b6d4', glow: 'rgba(6,182,212,0.35)', text: 'text-cyan-300' },
-  amber: { stroke: '#f59e0b', glow: 'rgba(245,158,11,0.35)', text: 'text-amber-300' },
-  rose: { stroke: '#f43f5e', glow: 'rgba(244,63,94,0.35)', text: 'text-rose-300' },
-  indigo: { stroke: '#6366f1', glow: 'rgba(99,102,241,0.35)', text: 'text-indigo-300' }
+  emerald: { stroke: '#34d399', glow: 'rgba(52,211,153,0.42)', text: 'text-emerald-300' },
+  cyan: { stroke: '#8db4ff', glow: 'rgba(77,124,255,0.45)', text: 'text-[#8db4ff]' },
+  amber: { stroke: '#f5b83d', glow: 'rgba(245,184,61,0.42)', text: 'text-amber-300' },
+  rose: { stroke: '#ff5a6e', glow: 'rgba(255,90,110,0.42)', text: 'text-rose-300' },
+  indigo: { stroke: '#4d7cff', glow: 'rgba(77,124,255,0.45)', text: 'text-[#8db4ff]' }
 };
 
 export const RadialProgress: React.FC<RadialProgressProps> = ({
   percent,
-  size = 88,
+  size = 92,
   strokeWidth = 8,
   label,
   sublabel,
@@ -42,7 +43,7 @@ export const RadialProgress: React.FC<RadialProgressProps> = ({
             cy={size / 2}
             r={r}
             fill="none"
-            stroke="rgba(148,163,184,0.16)"
+            stroke="rgba(120,165,255,0.16)"
             strokeWidth={strokeWidth}
           />
           <circle
@@ -57,12 +58,12 @@ export const RadialProgress: React.FC<RadialProgressProps> = ({
             strokeLinecap="round"
             style={{
               transition: 'stroke-dashoffset 0.55s ease',
-              filter: `drop-shadow(0 0 6px ${palette.glow})`
+              filter: `drop-shadow(0 0 8px ${palette.glow})`
             }}
           />
         </svg>
         <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-          <span className={`text-sm font-bold tabular-nums ${palette.text}`}>
+          <span className={`p3-font-display text-base font-extrabold tabular-nums ${palette.text}`}>
             {valueText ?? `${Math.round(clamped)}%`}
           </span>
         </div>
@@ -74,6 +75,171 @@ export const RadialProgress: React.FC<RadialProgressProps> = ({
           {sublabel && <p className="text-[11px] text-slate-400 mt-0.5 leading-snug">{sublabel}</p>}
         </div>
       )}
+    </div>
+  );
+};
+
+export const ControlHealthRing: React.FC<{ score: number; label?: string }> = ({ score, label = '/100' }) => {
+  const clamped = Math.max(0, Math.min(100, Number.isFinite(score) ? score : 0));
+  const size = 112;
+  const strokeWidth = 9;
+  const r = 48;
+  const circumference = 2 * Math.PI * r;
+  const dash = (clamped / 100) * circumference;
+
+  return (
+    <div className="relative shrink-0" style={{ width: size, height: size }}>
+      <svg viewBox="0 0 112 112" className="w-full h-full -rotate-90">
+        <defs>
+          <linearGradient id="p3HealthGrad" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stopColor="#8db4ff" />
+            <stop offset="100%" stopColor="#2f5fe8" />
+          </linearGradient>
+        </defs>
+        <circle cx="56" cy="56" r={r} fill="none" stroke="rgba(120,165,255,0.15)" strokeWidth={strokeWidth} />
+        <circle
+          cx="56"
+          cy="56"
+          r={r}
+          fill="none"
+          stroke="url(#p3HealthGrad)"
+          strokeWidth={strokeWidth}
+          strokeLinecap="round"
+          strokeDasharray={`${dash} ${circumference}`}
+          style={{ filter: 'drop-shadow(0 0 8px #3b6cf5)', transition: 'stroke-dasharray 0.6s ease' }}
+        />
+      </svg>
+      <div className="absolute inset-0 grid place-content-center text-center">
+        <span className="p3-font-display text-[26px] font-extrabold leading-none tabular-nums text-white">
+          {Math.round(clamped)}
+        </span>
+        <span className="text-[11px] font-medium text-slate-400 mt-0.5">{label}</span>
+      </div>
+    </div>
+  );
+};
+
+export const AuditPerformanceChart: React.FC<{
+  runs: AuditRun[];
+  onSelectRun?: (id: string) => void;
+}> = ({ runs, onSelectRun }) => {
+  const ordered = runs.slice(0, 14).reverse();
+  const W = 760;
+  const H = 250;
+  const L = 42;
+  const R = 744;
+  const T = 16;
+  const B = 212;
+
+  const yVal = (pct: number) => B - ((B - T) * Math.max(0, Math.min(100, pct))) / 100;
+
+  // Build points from real runs (cleanly abbreviated so prefix hyphens are never left dangling)
+  const formatShortRef = (key: string, auditType?: string) => {
+    const clean = String(key || '').trim();
+    if (!clean) return 'RUN';
+    if (clean.length <= 9) return clean;
+    const prefix = auditType === 'sales' ? 'S' : auditType === 'purchase' ? 'P' : clean[0];
+    const tail = clean.replace(/^[a-zA-Z]+[-_]?/, '').replace(/^-+/, '').slice(-6);
+    return `${prefix}·${tail || clean.slice(-5)}`;
+  };
+
+  const pts = ordered.map((r, i) => {
+    const x = ordered.length <= 1 ? (L + R) / 2 : L + ((R - L) * i) / (ordered.length - 1);
+    const score = Number(r.audit_score || 0);
+    const riskPenalty = r.overall_status === 'critical' ? 88 : r.overall_status === 'mismatch' ? 65 : r.overall_status === 'partial_match' ? 35 : 8;
+    return {
+      id: r.id,
+      fullRef: r.reference_key,
+      ref: formatShortRef(r.reference_key, r.audit_type),
+      x,
+      yScore: yVal(score),
+      yRisk: yVal(riskPenalty),
+      score,
+      status: r.overall_status
+    };
+  });
+
+  const scorePoly = pts.map((p) => `${p.x.toFixed(1)},${p.yScore.toFixed(1)}`).join(' ');
+  const riskPoly = pts.map((p) => `${p.x.toFixed(1)},${p.yRisk.toFixed(1)}`).join(' ');
+  const areaPoly =
+    pts.length >= 2
+      ? `${pts[0].x.toFixed(1)},${B} ${scorePoly} ${pts[pts.length - 1].x.toFixed(1)},${B}`
+      : '';
+
+  return (
+    <div className="w-full">
+      <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-auto overflow-visible" role="img" aria-label="Audit score and exception risk trend">
+        <defs>
+          <linearGradient id="p3AreaFill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#4d7cff" stopOpacity="0.42" />
+            <stop offset="100%" stopColor="#4d7cff" stopOpacity="0" />
+          </linearGradient>
+        </defs>
+
+        {[0, 25, 50, 75, 100].map((tick) => {
+          const y = yVal(tick);
+          return (
+            <g key={tick}>
+              <line x1={L} x2={R} y1={y} y2={y} stroke="rgba(120,165,255,0.11)" strokeDasharray="4 5" />
+              <text x={L - 10} y={y + 4} textAnchor="end" fill="#5b76aa" fontSize="11">
+                {tick}%
+              </text>
+            </g>
+          );
+        })}
+
+        {pts.length === 0 ? (
+          <text x={W / 2} y={H / 2} textAnchor="middle" fill="#8da5d6" fontSize="12">
+            No runs yet — upload Purchase or Sales documents to chart verification scores.
+          </text>
+        ) : (
+          <>
+            {areaPoly && <polygon points={areaPoly} fill="url(#p3AreaFill)" />}
+            {pts.length >= 2 && (
+              <>
+                <polyline
+                  points={scorePoly}
+                  fill="none"
+                  stroke="#6f8fff"
+                  strokeWidth="3"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  style={{ filter: 'drop-shadow(0 0 7px #4d7cff)' }}
+                />
+                <polyline
+                  points={riskPoly}
+                  fill="none"
+                  stroke="#f5b83d"
+                  strokeWidth="2.2"
+                  strokeDasharray="5 7"
+                  strokeLinecap="round"
+                />
+              </>
+            )}
+
+            {pts.map((p) => (
+              <g
+                key={p.id}
+                onClick={() => onSelectRun?.(p.id)}
+                className={onSelectRun ? 'cursor-pointer' : undefined}
+              >
+                <title>{`${p.fullRef}: Score ${Math.round(p.score)}% (${p.status})`}</title>
+                <circle
+                  cx={p.x}
+                  cy={p.yScore}
+                  r="4.5"
+                  fill={p.status === 'critical' ? '#ff5a6e' : p.status === 'partial_match' ? '#f5b83d' : '#8db4ff'}
+                  stroke="#040a1d"
+                  strokeWidth="2"
+                />
+                <text x={p.x} y={B + 22} textAnchor="middle" fill="#5b76aa" fontSize="10.5">
+                  {p.ref}
+                </text>
+              </g>
+            ))}
+          </>
+        )}
+      </svg>
     </div>
   );
 };
@@ -95,11 +261,11 @@ export const SegmentedStatusBar: React.FC<{ segments: StatusSegment[]; emptyLabe
   return (
     <div className="space-y-3">
       {total === 0 ? (
-        <div className="h-3 w-full rounded-full bg-[var(--raised)] flex items-center justify-center">
+        <div className="h-2.5 w-full rounded-full bg-[rgba(120,165,255,0.12)] flex items-center justify-center">
           <span className="sr-only">{emptyLabel}</span>
         </div>
       ) : (
-        <div className="h-3 w-full rounded-full bg-[var(--raised)] overflow-hidden flex gap-0.5 p-0.5">
+        <div className="h-2.5 w-full rounded-full bg-[rgba(120,165,255,0.12)] overflow-hidden flex gap-0.5 p-0.5">
           {segments
             .filter((s) => s.count > 0)
             .map((seg) => (
@@ -148,11 +314,11 @@ export const MiniColumnChart: React.FC<{
   }
 
   const barTone = (status?: string, value?: number) => {
-    if (status === 'critical') return 'from-red-500 to-rose-400';
-    if (status === 'mismatch') return 'from-rose-500 to-amber-500';
-    if (status === 'partial_match') return 'from-amber-500 to-yellow-400';
-    if ((value ?? 0) >= 85 || status === 'match') return 'from-emerald-500 to-cyan-400';
-    return 'from-indigo-500 to-cyan-400';
+    if (status === 'critical') return 'from-[#ff5a6e] to-rose-400';
+    if (status === 'mismatch') return 'from-rose-500 to-[#f5b83d]';
+    if (status === 'partial_match') return 'from-[#f5b83d] to-yellow-300';
+    if ((value ?? 0) >= 85 || status === 'match') return 'from-[#2f5fe8] to-[#8db4ff]';
+    return 'from-[#4d7cff] to-cyan-300';
   };
 
   return (
@@ -170,7 +336,7 @@ export const MiniColumnChart: React.FC<{
             <span className="text-[10px] font-semibold tabular-nums text-slate-400 group-hover:text-white transition-colors">
               {Math.round(item.value)}%
             </span>
-            <div className="w-full max-w-[34px] flex-1 flex items-end bg-[var(--raised)]/60 rounded-lg p-0.5 overflow-hidden">
+            <div className="w-full max-w-[34px] flex-1 flex items-end bg-[rgba(120,165,255,0.1)] rounded-lg p-0.5 overflow-hidden">
               <div
                 className={`w-full rounded-md bg-gradient-to-t ${barTone(item.status, item.value)} transition-all duration-500 group-hover:brightness-110`}
                 style={{ height: `${pct}%` }}
