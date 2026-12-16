@@ -8,6 +8,7 @@ import type {
   AuditException,
   AuditFlowType,
   AuditGstRecord,
+  AuditInternalAlert,
   AuditLegalEntity,
   AuditMasterItem,
   AuditMasterParty,
@@ -125,6 +126,7 @@ export function fetchAuditDashboard(params: {
     metrics: AuditDashboardMetrics;
     runs: AuditRun[];
     exceptions: AuditException[];
+    alerts?: AuditInternalAlert[];
     quota: AuditQuotaSummary;
   }>('/api/audit/dashboard', params);
 }
@@ -161,7 +163,7 @@ export function decideAuditRun(params: {
   orgSlug: string;
   runId?: string;
   batchRunIds?: string[];
-  decision: 'approve' | 'reject' | 'request_correction';
+  decision: 'approve' | 'reject';
   reviewerNote?: string;
   comments?: string;
   actor?: { id?: string; name?: string; role?: string };
@@ -229,4 +231,33 @@ export function fetchAuditDocumentUrl(params: { orgId: string; orgSlug: string; 
     '/api/audit/document/url',
     params
   );
+}
+
+export function markAuditAlertsRead(params: {
+  orgId: string;
+  orgSlug: string;
+  alertIds?: string[];
+  markAll?: boolean;
+}) {
+  return postAudit<{
+    success: boolean;
+    error?: string;
+    alerts?: AuditInternalAlert[];
+  }>('/api/audit/alerts/read', params);
+}
+
+export function pullAuditGstDirect(params: {
+  orgId: string;
+  orgSlug: string;
+  legalEntityId?: string;
+  returnType: 'GSTR-2B' | 'GSTR-1';
+  filingPeriod: string;
+  gstin?: string;
+}) {
+  return postAudit<{
+    success: boolean;
+    error?: string;
+    summary?: { total: number; matched: number; different: number; missing: number };
+    records?: AuditGstRecord[];
+  }>('/api/audit/gst/pull', params);
 }

@@ -10,13 +10,14 @@ import {
   Layers,
   PackageCheck,
   Receipt,
+  Search,
   ShieldAlert,
   Sparkles,
   XCircle
 } from 'lucide-react';
 import type { AuditDashboardMetrics, AuditQuotaSummary, AuditRun } from '../types';
 import { exportRunsCsv, exportRunsJson } from '../lib/auditExport';
-import { ApprovalStatusBadge, AuditStatusBadge, RiskTierBadge } from './AuditStatusBadge';
+import { ApprovalStatusBadge, AuditStatusBadge, RiskTierBadge, statusTone } from './AuditStatusBadge';
 import { AuditPerformanceChart, ControlHealthRing } from './AuditVisuals';
 
 interface AuditDashboardViewProps {
@@ -30,11 +31,8 @@ interface AuditDashboardViewProps {
   onBatchApprove: (runIds: string[]) => Promise<void>;
 }
 
-function rowAccent(status: string): 'crit' | 'rev' | 'ok' | 'pend' {
-  if (status === 'critical' || status === 'mismatch') return 'crit';
-  if (status === 'partial_match') return 'rev';
-  if (status === 'match') return 'ok';
-  return 'pend';
+function rowAccent(status: string) {
+  return statusTone(status);
 }
 
 export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
@@ -49,6 +47,10 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
 }) => {
   const [batchBusy, setBatchBusy] = useState(false);
   const [flowTab, setFlowTab] = useState<'all' | 'purchase' | 'sales'>('all');
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [riskFilter, setRiskFilter] = useState('all');
+  const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'score_desc' | 'score_asc' | 'ref_asc'>('newest');
 
   const batchEligibleIds = runs
     .filter((r) => r.approval_status !== 'approved' && r.approval_status !== 'rejected' && r.ai_recommendation?.batch_approvable)
@@ -65,9 +67,25 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
   };
 
   const filteredRuns = useMemo(() => {
-    if (flowTab === 'all') return runs;
-    return runs.filter((r) => r.audit_type === flowTab);
-  }, [runs, flowTab]);
+    const q = search.trim().toLowerCase();
+    const list = runs.filter((r) => {
+      if (flowTab !== 'all' && r.audit_type !== flowTab) return false;
+      if (statusFilter !== 'all' && r.overall_status !== statusFilter) return false;
+      if (riskFilter !== 'all' && r.risk_tier !== riskFilter) return false;
+      if (q) {
+        const hay = `${r.reference_key || ''} ${r.p4_traceability_key || ''} ${r.summary || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    return [...list].sort((a, b) => {
+      if (sortBy === 'oldest') return Date.parse(a.created_at) - Date.parse(b.created_at);
+      if (sortBy === 'score_desc') return Number(b.audit_score || 0) - Number(a.audit_score || 0);
+      if (sortBy === 'score_asc') return Number(a.audit_score || 0) - Number(b.audit_score || 0);
+      if (sortBy === 'ref_asc') return String(a.reference_key || '').localeCompare(String(b.reference_key || ''));
+      return Date.parse(b.created_at) - Date.parse(a.created_at);
+    });
+  }, [runs, flowTab, search, statusFilter, riskFilter, sortBy]);
 
   const passRate = metrics.total_audits > 0 ? (metrics.passed_audits / metrics.total_audits) * 100 : 0;
   const avgScore = runs.length > 0 ? runs.reduce((acc, r) => acc + Number(r.audit_score || 0), 0) / runs.length : 100;
@@ -139,7 +157,16 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
           </div>
           <p className="text-xs text-[#8da5d6] mt-1.5">
             <strong className="text-white">{quota.remaining.toLocaleString()}</strong> of{' '}
-            {quota.pool_limit.toLocaleString()} pages available · {quota.pool_used.toLocaleString()} pages processed this cycle
+            {quota.pool_limit.toLocaleString()} monthly pages available · {quota.pool_used.toLocaleString()} used this cycle
+            {(quota.topup_remaining || 0) > 0 && (
+              <span className="text-cyan-300">
+                {' '}· +{Number(quota.topup_remaining).toLocaleString()} top-up active
+                {quota.next_topup_expiry ? ` (exp ${quota.next_topup_expiry.slice(0, 10)})` : ''}
+              </span>
+            )}
+            {quota.topup_ceiling_pages !== null && quota.topup_ceiling_pages !== undefined && (
+              <span className="text-[#5b76aa]"> · Cap: {quota.topup_ceiling_pages.toLocaleString()}</span>
+            )}
           </p>
           <div className="h-2 rounded-full bg-[rgba(120,165,255,0.14)] overflow-hidden mt-3">
             <div
@@ -315,6 +342,72 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
             >
               <Download className="w-3.5 h-3.5" /> JSON
             </button>
+          </div>
+        </div>
+
+        <div className="px-6 py-3.5 border-b border-[var(--p3-line)] flex flex-col lg:flex-row gap-3 justify-between">
+          <div className="relative flex-1 max-w-md">
+            <Search className="w-4 h-4 text-[#5b76aa] absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search by Reference, Batch/Lot Key, or Summary..."
+              className="liquid-glass-input w-full rounded-xl pl-9 pr-3 py-2 text-xs"
+            />
+          </div>
+          <div className="flex items-center gap-2 flex-wrap">
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              aria-label="Filter by status"
+              className="liquid-glass-input rounded-xl px-2.5 py-2 text-xs"
+            >
+              <option value="all">All statuses</option>
+              <option value="match">Match</option>
+              <option value="partial_match">Partial Match</option>
+              <option value="mismatch">Mismatch</option>
+              <option value="critical">Critical</option>
+              <option value="held_quota">Held (Quota)</option>
+            </select>
+            <select
+              value={riskFilter}
+              onChange={(e) => setRiskFilter(e.target.value)}
+              aria-label="Filter by risk"
+              className="liquid-glass-input rounded-xl px-2.5 py-2 text-xs"
+            >
+              <option value="all">All risks</option>
+              <option value="low">Low Risk</option>
+              <option value="medium">Medium Risk</option>
+              <option value="high">High Risk</option>
+            </select>
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as 'newest' | 'oldest' | 'score_desc' | 'score_asc' | 'ref_asc')}
+              aria-label="Sort runs"
+              className="liquid-glass-input rounded-xl px-2.5 py-2 text-xs"
+            >
+              <option value="newest">Sort: Newest</option>
+              <option value="oldest">Sort: Oldest</option>
+              <option value="score_desc">Sort: Score High → Low</option>
+              <option value="score_asc">Sort: Score Low → High</option>
+              <option value="ref_asc">Sort: Reference A → Z</option>
+            </select>
+            {(search || statusFilter !== 'all' || riskFilter !== 'all' || flowTab !== 'all' || sortBy !== 'newest') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFlowTab('all');
+                  setSearch('');
+                  setStatusFilter('all');
+                  setRiskFilter('all');
+                  setSortBy('newest');
+                }}
+                className="btn-secondary px-2.5 py-2 rounded-xl text-xs"
+              >
+                Reset
+              </button>
+            )}
           </div>
         </div>
 

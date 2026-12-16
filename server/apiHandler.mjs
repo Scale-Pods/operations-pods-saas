@@ -2,12 +2,15 @@
 import { runCrrIngest, runCrrPredict, runCrrSyncAndPredict } from './crrAnalyzer.mjs';
 import { runCrrDashboard, runCrrProvision, runCrrTenants } from './crrData.mjs';
 import {
+  runAuditAddTopup,
+  runAuditAlertsRead,
   runAuditAnalytics,
   runAuditCorrectDocument,
   runAuditDashboard,
   runAuditDecide,
   runAuditDocumentUrl,
   runAuditExecute,
+  runAuditGstDirectPull,
   runAuditGstHistory,
   runAuditGstReconcile,
   runAuditProfileGet,
@@ -41,6 +44,9 @@ const CRR_ROUTES = {
   '/api/audit/exception/resolve': runAuditResolveException,
   '/api/audit/gst/reconcile': runAuditGstReconcile,
   '/api/audit/gst/history': runAuditGstHistory,
+  '/api/audit/gst/pull': runAuditGstDirectPull,
+  '/api/audit/quota/topup': runAuditAddTopup,
+  '/api/audit/alerts/read': runAuditAlertsRead,
   '/api/audit/analytics': runAuditAnalytics,
   '/api/audit/webhook/test': runAuditTestWebhook,
   '/api/audit/document/url': runAuditDocumentUrl,

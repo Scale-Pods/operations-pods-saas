@@ -305,9 +305,11 @@
 
 .p3-chip.ok { --chip-c: var(--p3-grn); }
 .p3-chip.crit { --chip-c: var(--p3-red); }
+.p3-chip.mis { --chip-c: #fb923c; }
 .p3-chip.rev { --chip-c: var(--p3-amb); }
 .p3-chip.pend { --chip-c: #9db8ff; }
 .p3-chip.info { --chip-c: var(--p3-b2); }
+.p3-chip.miss { --chip-c: #c084fc; }
 
 /* Sleek Tables with left accent indicators */
 .p3-table {
@@ -351,9 +353,11 @@
 }
 
 .p3-table tbody tr[data-accent='crit'] td:first-child { box-shadow: inset 3px 0 0 var(--p3-red); }
+.p3-table tbody tr[data-accent='mis'] td:first-child { box-shadow: inset 3px 0 0 #fb923c; }
 .p3-table tbody tr[data-accent='rev'] td:first-child { box-shadow: inset 3px 0 0 var(--p3-amb); }
 .p3-table tbody tr[data-accent='ok'] td:first-child { box-shadow: inset 3px 0 0 var(--p3-grn); }
 .p3-table tbody tr[data-accent='pend'] td:first-child { box-shadow: inset 3px 0 0 #8db4ff; }
+.p3-table tbody tr[data-accent='miss'] td:first-child { box-shadow: inset 3px 0 0 #c084fc; }
 
 .p3-go-btn {
   width: 34px;

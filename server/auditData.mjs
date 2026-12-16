@@ -6,6 +6,7 @@ import { evaluateAuditRun, getPlanCapabilities, normalizeIdentifier, validatePla
 import { extractAuditDocument } from './auditOcr.mjs';
 import { normalizeDate, toNumber } from './ingestUtils.mjs';
 import { supabaseConfig } from './supabaseServer.mjs';
+import { parseGstJsonPayload } from '../shared/gstParse.mjs';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SLUG_RE = /^[a-z0-9_]{2,32}$/;
@@ -205,11 +206,65 @@ export function getEffectiveDocuments(allDocs = []) {
   return allDocs.filter((d) => !supersededIds.has(d.id));
 }
 
-async function computeQuotaSummary(orgId, planTier) {
+async function pushInternalAlerts({ supabase, profile, alertsToAdd = [], orgId, orgSlug }) {
+  const incoming = (alertsToAdd || []).filter(Boolean).map((a) => ({
+    id: a.id || `alrt-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    alert_type: a.alert_type || 'exception',
+    severity: a.severity || 'info',
+    title: a.title || 'P3 Internal Alert',
+    message: a.message || '',
+    run_id: a.run_id || null,
+    read: false,
+    created_at: a.created_at || new Date().toISOString()
+  }));
+  if (incoming.length === 0) return profile?.settings?.internal_alerts || [];
+
+  const existing = Array.isArray(profile?.settings?.internal_alerts) ? profile.settings.internal_alerts : [];
+  const nextAlerts = [...incoming, ...existing].slice(0, 50);
+  const nextSettings = { ...(profile?.settings || {}), internal_alerts: nextAlerts };
+
+  if (profile?.id && supabase) {
+    await supabase
+      .from('audit_profiles')
+      .update({ settings: nextSettings, updated_at: new Date().toISOString() })
+      .eq('id', profile.id);
+    profile.settings = nextSettings;
+  }
+
+  const webhookTarget = profile?.n8n_webhook_url || process.env.AUDIT_INTERNAL_ALERT_WEBHOOK_URL || '';
+  if (webhookTarget) {
+    await dispatchN8nWebhook(webhookTarget, {
+      event: 'audit_internal_alert',
+      org_id: orgId,
+      org_slug: orgSlug,
+      recipient_email: profile?.settings?.internal_alert_email || '',
+      alerts: incoming
+    });
+  }
+
+  return nextAlerts;
+}
+
+async function computeQuotaSummary(orgId, planTier, settings = {}) {
   const caps = getPlanCapabilities(planTier);
   const period = new Date().toISOString().slice(0, 7);
+  const topupCeiling =
+    settings?.topup_ceiling_pages !== undefined && settings?.topup_ceiling_pages !== null && settings?.topup_ceiling_pages !== ''
+      ? Math.max(0, Number(settings.topup_ceiling_pages))
+      : null;
+
   if (!caps.allowed) {
-    return { billing_period: period, pool_limit: 0, pool_used: 0, topup_remaining: 0, remaining: 0, usage_pct: 0, alert_80_pct: false };
+    return {
+      billing_period: period,
+      pool_limit: 0,
+      pool_used: 0,
+      topup_remaining: 0,
+      topup_ceiling_pages: topupCeiling,
+      next_topup_expiry: null,
+      remaining: 0,
+      usage_pct: 0,
+      alert_80_pct: false
+    };
   }
   const { data: ledger } = await getDb()
     .from('audit_usage_ledger')
@@ -222,9 +277,12 @@ async function computeQuotaSummary(orgId, planTier) {
     .reduce((acc, r) => acc + Math.abs(Number(r.pages_delta || 0)), 0);
 
   const now = Date.now();
-  const topupRemaining = rows
-    .filter((r) => r.is_topup && (!r.expires_at || Date.parse(r.expires_at) > now))
-    .reduce((acc, r) => acc + Number(r.pages_delta || 0), 0);
+  const activeTopups = rows.filter((r) => r.is_topup && (!r.expires_at || Date.parse(r.expires_at) > now));
+  const topupRemaining = activeTopups.reduce((acc, r) => acc + Number(r.pages_delta || 0), 0);
+  const nextExpiry = activeTopups
+    .map((r) => r.expires_at)
+    .filter(Boolean)
+    .sort()[0] || null;
 
   const remaining = Math.max(caps.monthlyPages - poolUsed, 0) + Math.max(topupRemaining, 0);
   const usagePct = caps.monthlyPages > 0 ? Number(((poolUsed / caps.monthlyPages) * 100).toFixed(2)) : 0;
@@ -234,6 +292,8 @@ async function computeQuotaSummary(orgId, planTier) {
     pool_limit: caps.monthlyPages,
     pool_used: poolUsed,
     topup_remaining: Math.max(topupRemaining, 0),
+    topup_ceiling_pages: topupCeiling,
+    next_topup_expiry: topupRemaining > 0 ? nextExpiry : null,
     remaining,
     usage_pct: usagePct,
     alert_80_pct: usagePct >= 80
@@ -298,7 +358,7 @@ export async function runAuditProfileGet(params = {}) {
     supabase.from('audit_document_types').select('*'),
     supabase.from('audit_master_parties').select('*').eq('organisation_id', ctx.orgId),
     supabase.from('audit_master_items').select('*').eq('organisation_id', ctx.orgId),
-    computeQuotaSummary(ctx.orgId, ctx.profile.plan_tier)
+    computeQuotaSummary(ctx.orgId, ctx.profile.plan_tier, ctx.profile.settings)
   ]);
 
   const docTypes = (docTypesRes.data || []).filter(
@@ -370,6 +430,9 @@ export async function runAuditProfileSave(params = {}) {
       risk_tier_rules: params.profilePatch.risk_tier_rules ?? ctx.profile.risk_tier_rules,
       gst_config: params.profilePatch.gst_config ?? ctx.profile.gst_config,
       n8n_webhook_url: params.profilePatch.n8n_webhook_url ?? ctx.profile.n8n_webhook_url ?? '',
+      settings: params.profilePatch.settings
+        ? { ...(ctx.profile.settings || {}), ...params.profilePatch.settings }
+        : (ctx.profile.settings || {}),
       updated_at: new Date().toISOString()
     };
 
@@ -543,9 +606,7 @@ export async function runAuditExecute(params = {}) {
   const supabase = getDb();
   const tbl = orgTables(ctx.orgSlug);
   const sourceMode = String(params.sourceMode || rawDocs[0]?.source_mode || 'ocr').toLowerCase();
-  const referenceKey =
-    String(params.referenceKey || '').trim() ||
-    `${auditType}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const explicitRefKey = String(params.referenceKey || '').trim();
 
   const [{ data: docTypes }, { data: masterParties }, { data: masterItems }, { data: priorDocs }] = await Promise.all([
     supabase.from('audit_document_types').select('*'),
@@ -573,8 +634,28 @@ export async function runAuditExecute(params = {}) {
     extractedDocs.push({ ...rawDoc, ...extracted });
   }
 
+  const preferredRefOrder = ['invoice', 'sales_invoice', 'po', 'sales_order'];
+  const getDocRef = (d) =>
+    String(
+      d?.extracted_header?.doc_number ||
+        d?.extracted_header?.invoice_number ||
+        d?.extracted_header?.po_number ||
+        d?.extracted_header?.so_number ||
+        d?.doc_number ||
+        ''
+    ).trim();
+  const extractedRefDoc =
+    preferredRefOrder
+      .map((t) => extractedDocs.find((d) => String(d.doc_type || '').toLowerCase() === t && getDocRef(d)))
+      .find(Boolean) ||
+    extractedDocs.find((d) => getDocRef(d));
+  const referenceKey =
+    explicitRefKey ||
+    getDocRef(extractedRefDoc) ||
+    `${auditType === 'sales' ? 'SALES' : 'PUR'}-${Date.now().toString().slice(-6)}`;
+
   // 2. Check & consume document-page credits (manual entry charges 0; held if quota exceeded)
-  let quotaResult = await computeQuotaSummary(ctx.orgId, planTier);
+  let quotaResult = await computeQuotaSummary(ctx.orgId, planTier, ctx.profile.settings);
   if (totalPagesToCharge > 0) {
     const { data: rpcQuota, error: quotaErr } = await supabase.rpc('consume_audit_page_credits', {
       p_org_id: ctx.orgId,
@@ -585,7 +666,11 @@ export async function runAuditExecute(params = {}) {
       p_doc_id: null
     });
     if (!quotaErr && rpcQuota) {
-      quotaResult = rpcQuota;
+      quotaResult = {
+        ...quotaResult,
+        ...rpcQuota,
+        topup_ceiling_pages: quotaResult.topup_ceiling_pages
+      };
       if (rpcQuota.allowed === false && rpcQuota.reason === 'quota_exceeded') {
         const { data: heldRun, error: heldErr } = await supabase
           .from(tbl.runs)
@@ -620,6 +705,21 @@ export async function runAuditExecute(params = {}) {
             payload: rpcQuota
           });
         }
+        await pushInternalAlerts({
+          supabase,
+          profile: ctx.profile,
+          orgId: ctx.orgId,
+          orgSlug: ctx.orgSlug,
+          alertsToAdd: [
+            {
+              alert_type: 'quota_held',
+              severity: 'critical',
+              title: `Audit Held (Quota Exhausted): ${referenceKey}`,
+              message: `Inbound ${auditType} run (${totalPagesToCharge} page(s)) was held with ${rpcQuota.remaining} page(s) remaining. Add a top-up pack to continue OCR.`,
+              run_id: heldRun?.id || null
+            }
+          ]
+        });
         return {
           success: false,
           held: true,
@@ -781,7 +881,44 @@ export async function runAuditExecute(params = {}) {
     payload: { doc_count: insertedDocs?.length || 0, pages_charged: totalPagesToCharge }
   });
 
-  // 6. Fire outbound n8n webhook (for both Purchase and Sales audits) when configured
+  // 6. Push internal alerts (exceptions, 80% quota, pending approval) + fire outbound webhook
+  const alertsToQueue = [];
+  if (quotaResult.alert_80_pct) {
+    alertsToQueue.push({
+      alert_type: quotaResult.remaining === 0 ? 'quota_100' : 'quota_80',
+      severity: quotaResult.remaining === 0 ? 'critical' : 'warning',
+      title: quotaResult.remaining === 0 ? 'Monthly Page Quota Reached (100%)' : `Page Quota Alert (${quotaResult.usage_pct}% used)`,
+      message: `${quotaResult.pool_used} of ${quotaResult.pool_limit} monthly pages used (${quotaResult.remaining} remaining).`,
+      run_id: runRow.id
+    });
+  }
+  const criticalExcs = evaluation.exceptions.filter((e) => e.severity === 'critical' || e.severity === 'mismatch');
+  if (criticalExcs.length > 0) {
+    alertsToQueue.push({
+      alert_type: 'exception',
+      severity: criticalExcs.some((e) => e.severity === 'critical') ? 'critical' : 'warning',
+      title: `${criticalExcs.length} Exception(s) on ${referenceKey}`,
+      message: criticalExcs[0].title || evaluation.summary,
+      run_id: runRow.id
+    });
+  }
+  if (evaluation.required_approval_levels > 1 || evaluation.overall_status !== 'match') {
+    alertsToQueue.push({
+      alert_type: 'approval_pending',
+      severity: 'info',
+      title: `Approval Required: ${referenceKey}`,
+      message: `Awaiting L1/${evaluation.required_approval_levels} review (${evaluation.risk_tier} risk).`,
+      run_id: runRow.id
+    });
+  }
+  await pushInternalAlerts({
+    supabase,
+    profile: ctx.profile,
+    orgId: ctx.orgId,
+    orgSlug: ctx.orgSlug,
+    alertsToAdd: alertsToQueue
+  });
+
   const n8nResult = await dispatchN8nWebhook(ctx.profile?.n8n_webhook_url, {
     event: 'audit_completed',
     audit_type: auditType,
@@ -815,7 +952,7 @@ export async function runAuditDashboard(params = {}) {
   const [runsRes, excRes, quota] = await Promise.all([
     supabase.from(tbl.runs).select('*').eq('organisation_id', ctx.orgId).order('created_at', { ascending: false }),
     supabase.from(tbl.exceptions).select('*').eq('organisation_id', ctx.orgId).order('created_at', { ascending: false }),
-    computeQuotaSummary(ctx.orgId, ctx.profile.plan_tier)
+    computeQuotaSummary(ctx.orgId, ctx.profile.plan_tier, ctx.profile.settings)
   ]);
 
   if (runsRes.error) return fail(`Could not load P3 dashboard: ${runsRes.error.message}`);
@@ -853,6 +990,7 @@ export async function runAuditDashboard(params = {}) {
     metrics,
     runs: params.limit ? runs.slice(0, Number(params.limit)) : runs,
     exceptions,
+    alerts: Array.isArray(ctx.profile?.settings?.internal_alerts) ? ctx.profile.settings.internal_alerts : [],
     quota
   };
 }
@@ -1006,8 +1144,8 @@ export async function runAuditDecide(params = {}) {
   if (ctx.error) return fail(ctx.error);
 
   const decision = String(params.decision || '').toLowerCase();
-  if (!['approve', 'reject', 'request_correction'].includes(decision)) {
-    return fail('decision must be approve, reject, or request_correction.');
+  if (!['approve', 'reject'].includes(decision)) {
+    return fail('decision must be approve or reject.');
   }
 
   const targetIds = Array.isArray(params.batchRunIds) && params.batchRunIds.length > 0
@@ -1055,12 +1193,9 @@ export async function runAuditDecide(params = {}) {
         nextApprovalStatus = `pending_l${nextLevel + 1}`;
       }
       eventType = isBatch ? 'batch_approved' : `approval_l${Math.min(3, Math.max(1, nextLevel))}`;
-    } else if (decision === 'reject') {
+    } else {
       nextApprovalStatus = 'rejected';
       eventType = 'rejected';
-    } else {
-      nextApprovalStatus = 'correction_requested';
-      eventType = 'correction_proposed';
     }
 
     await supabase
@@ -1375,4 +1510,174 @@ export async function runAuditDocumentUrl(params = {}) {
     return fail(error?.message || 'Could not generate signed URL for stored document.');
   }
   return { success: true, signedUrl: data.signedUrl, storagePath };
+}
+
+/**
+ * Add a prepaid 12-month document-page top-up pack (enforcing admin-set top-up ceiling).
+ */
+export async function runAuditAddTopup(params = {}) {
+  const ctx = await resolveOrgContext(params);
+  if (ctx.error) return fail(ctx.error);
+  const caps = getPlanCapabilities(ctx.profile.plan_tier);
+  if (!caps.allowed) return fail('Top-up packs require an active Growth or Enterprise plan.');
+
+  const pages = Math.round(Number(params.pages || 0));
+  if (!Number.isFinite(pages) || pages <= 0) {
+    return fail('Top-up page count must be a positive integer.');
+  }
+
+  const billingSecret = String(process.env.AUDIT_BILLING_SECRET || '').trim();
+  const hasValidSecret = Boolean(billingSecret && params.billingSecret === billingSecret);
+  const hasPaidProof = params.paymentVerified === true && String(params.paymentReference || '').trim().length >= 4;
+  if (!hasValidSecret && !hasPaidProof) {
+    return fail('Payment verification required: top-up packs are credited only after verified payment checkout or billing webhook.');
+  }
+
+  const supabase = getDb();
+  const beforeQuota = await computeQuotaSummary(ctx.orgId, ctx.profile.plan_tier, ctx.profile.settings);
+  if (
+    beforeQuota.topup_ceiling_pages !== null &&
+    beforeQuota.topup_ceiling_pages !== undefined &&
+    beforeQuota.topup_remaining + pages > beforeQuota.topup_ceiling_pages
+  ) {
+    return fail(
+      `Top-up ceiling exceeded: max ${beforeQuota.topup_ceiling_pages.toLocaleString()} top-up pages allowed (${beforeQuota.topup_remaining.toLocaleString()} currently active).`
+    );
+  }
+
+  const period = new Date().toISOString().slice(0, 7);
+  const expiresAt = new Date(Date.now() + 365 * 86400000).toISOString();
+  const { error } = await supabase.from('audit_usage_ledger').insert({
+    organisation_id: ctx.orgId,
+    product_code: 'P3',
+    unit_type: 'document_page',
+    entry_type: 'topup_pack',
+    billing_period: period,
+    pages_delta: pages,
+    pool_limit: caps.monthlyPages,
+    is_topup: true,
+    expires_at: expiresAt,
+    notes: String(
+      params.notes ||
+        `Top-up pack (+${pages} pages, 12-month validity, ref: ${String(params.paymentReference || 'admin').trim()})`
+    )
+  });
+  if (error) return fail(`Could not add top-up pack: ${error.message}`);
+
+  const alerts = await pushInternalAlerts({
+    supabase,
+    profile: ctx.profile,
+    orgId: ctx.orgId,
+    orgSlug: ctx.orgSlug,
+    alertsToAdd: [
+      {
+        alert_type: 'topup',
+        severity: 'info',
+        title: `Added +${pages.toLocaleString()} Top-Up Pages`,
+        message: `12-month pack expires ${expiresAt.slice(0, 10)}. Used automatically after monthly pool.`
+      }
+    ]
+  });
+
+  const quota = await computeQuotaSummary(ctx.orgId, ctx.profile.plan_tier, ctx.profile.settings);
+  return { success: true, quota, alerts };
+}
+
+/**
+ * Mark P3 internal alerts read (either selected IDs or all).
+ */
+export async function runAuditAlertsRead(params = {}) {
+  const ctx = await resolveOrgContext(params);
+  if (ctx.error) return fail(ctx.error);
+  const existing = Array.isArray(ctx.profile?.settings?.internal_alerts) ? ctx.profile.settings.internal_alerts : [];
+  const idSet = new Set(Array.isArray(params.alertIds) ? params.alertIds : []);
+  const markAll = params.markAll === true || idSet.size === 0;
+  const nextAlerts = existing.map((a) => (markAll || idSet.has(a.id) ? { ...a, read: true } : a));
+  const nextSettings = { ...(ctx.profile?.settings || {}), internal_alerts: nextAlerts };
+
+  if (ctx.profile?.id) {
+    const { error } = await getDb()
+      .from('audit_profiles')
+      .update({ settings: nextSettings, updated_at: new Date().toISOString() })
+      .eq('id', ctx.profile.id);
+    if (error) return fail(`Could not update alerts: ${error.message}`);
+  }
+  return { success: true, alerts: nextAlerts };
+}
+
+/**
+ * Direct GSP/GSTN pull for Enterprise (GSTR-2B / GSTR-1) when permitted & configured.
+ */
+export async function runAuditGstDirectPull(params = {}) {
+  const ctx = await resolveOrgContext(params);
+  if (ctx.error) return fail(ctx.error);
+  const caps = getPlanCapabilities(ctx.profile.plan_tier);
+  if (!caps.gstEnabled) return fail('GST (India) direct pull requires an Enterprise plan.');
+
+  const gstCfg = ctx.profile?.gst_config || {};
+  if (!gstCfg.direct_pull_permitted) {
+    return fail('Direct pull is not enabled for this organization. Enable Direct Pull in Rules & Doc Schema or use Monthly Upload.');
+  }
+
+  const endpoint = String(process.env.GST_GSP_API_URL || '').trim();
+  const gstin = String(params.gstin || gstCfg.gstin || '').trim().toUpperCase();
+  if (!gstin) {
+    return fail('Configure your company GSTIN in Rules & Doc Schema before running a direct GST pull.');
+  }
+  if (!endpoint || !/^https?:\/\//i.test(endpoint)) {
+    return fail(
+      'Platform GSTN/GSP gateway is not connected on this server yet (GST_GSP_API_URL not configured). Use Monthly Upload (.json/.csv/.xls/.xlsx) as fallback.'
+    );
+  }
+
+  const returnType = params.returnType === 'GSTR-1' ? 'GSTR-1' : 'GSTR-2B';
+  const filingPeriod = String(params.filingPeriod || '').trim() || new Date().toISOString().slice(0, 7);
+  const apiKey = String(process.env.GST_GSP_API_KEY || '').trim();
+  const gspProvider = String(process.env.GST_GSP_PROVIDER || 'platform_gsp').trim();
+  const fetchFn = params.fetchFn || fetch;
+
+  const headers = { 'Content-Type': 'application/json' };
+  if (apiKey) headers.Authorization = apiKey.startsWith('Bearer ') ? apiKey : `Bearer ${apiKey}`;
+
+  let payload;
+  try {
+    const resp = await fetchFn(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        gstin,
+        return_type: returnType,
+        filing_period: filingPeriod,
+        gsp_provider: gspProvider
+      })
+    });
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => '');
+      return fail(`GSP direct pull failed (HTTP ${resp.status}): ${errText.slice(0, 180) || 'Check GSP credentials or use Monthly Upload.'}`);
+    }
+    payload = await resp.json();
+  } catch (err) {
+    return fail(`Could not reach GSP endpoint: ${err?.message || 'Network error'}. Use Monthly Upload as fallback.`);
+  }
+
+  let parsed;
+  try {
+    parsed = parseGstJsonPayload(payload);
+  } catch (err) {
+    return fail(`Unexpected GSP response format: ${err?.message || 'Invalid portal JSON'}`);
+  }
+
+  if (!parsed.records || parsed.records.length === 0) {
+    return fail(`GSP returned 0 invoice records for ${gstin} (${returnType} ${filingPeriod}).`);
+  }
+
+  return runAuditGstReconcile({
+    orgId: ctx.orgId,
+    orgSlug: ctx.orgSlug,
+    legalEntityId: ctx.entityId,
+    returnType,
+    filingPeriod: parsed.filingPeriod || filingPeriod,
+    sourceMethod: 'direct_pull',
+    records: parsed.records
+  });
 }

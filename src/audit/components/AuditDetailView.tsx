@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -22,7 +22,7 @@ import type {
 } from '../types';
 import { exportRunDetailCsv, exportRunDetailJson } from '../lib/auditExport';
 import { AuditDocumentPreview } from './AuditDocumentPreview';
-import { ApprovalStatusBadge, AuditStatusBadge, RiskTierBadge } from './AuditStatusBadge';
+import { ApprovalStatusBadge, AuditStatusBadge, RiskTierBadge, statusTone } from './AuditStatusBadge';
 import { RadialProgress, SegmentedStatusBar } from './AuditVisuals';
 
 interface AuditDetailViewProps {
@@ -40,7 +40,7 @@ interface AuditDetailViewProps {
     correctionReason: string;
   }) => Promise<void>;
   onDecide: (payload: {
-    decision: 'approve' | 'reject' | 'request_correction';
+    decision: 'approve' | 'reject';
     reviewerNote: string;
     comments: string;
   }) => Promise<void>;
@@ -76,6 +76,28 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
   const [corrFieldKey, setCorrFieldKey] = useState('party_tax_id');
   const [corrFieldValue, setCorrFieldValue] = useState('');
   const [corrReason, setCorrReason] = useState('');
+  const [prefilledNotice, setPrefilledNotice] = useState('');
+  const [correctionFeedback, setCorrectionFeedback] = useState('');
+  const [decisionFeedback, setDecisionFeedback] = useState('');
+  const correctionFormRef = useRef<HTMLFormElement>(null);
+
+  useEffect(() => {
+    if (!prefilledNotice) return;
+    const t = window.setTimeout(() => setPrefilledNotice(''), 3500);
+    return () => window.clearTimeout(t);
+  }, [prefilledNotice]);
+
+  useEffect(() => {
+    if (!decisionFeedback) return;
+    const t = window.setTimeout(() => setDecisionFeedback(''), 5000);
+    return () => window.clearTimeout(t);
+  }, [decisionFeedback]);
+
+  useEffect(() => {
+    if (!correctionFeedback) return;
+    const t = window.setTimeout(() => setCorrectionFeedback(''), 5000);
+    return () => window.clearTimeout(t);
+  }, [correctionFeedback]);
 
   const docTypes = effectiveDocuments.map((d) => d.doc_type);
   const requireReviewerNote = Boolean(run.ai_recommendation?.require_reviewer_note);
@@ -84,13 +106,16 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
 
   const checkMatch = checks.filter((c) => c.status === 'match').length;
   const checkPartial = checks.filter((c) => c.status === 'partial_match').length;
-  const checkMismatch = checks.filter((c) => c.status === 'mismatch' || c.status === 'missing').length;
+  const checkMismatch = checks.filter((c) => c.status === 'mismatch').length;
+  const checkMissing = checks.filter((c) => c.status === 'missing').length;
   const checkCritical = checks.filter((c) => c.status === 'critical').length;
 
-  const handleDecision = async (decision: 'approve' | 'reject' | 'request_correction') => {
+  const handleDecision = async (decision: 'approve' | 'reject') => {
     setBusy(true);
+    setDecisionFeedback('');
     try {
       await onDecide({ decision, reviewerNote, comments });
+      setDecisionFeedback(decision === 'approve' ? 'Approval recorded' : 'Audit marked Rejected');
     } finally {
       setBusy(false);
     }
@@ -100,6 +125,7 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
     e.preventDefault();
     if (!correctingDocId || !corrFieldKey) return;
     setBusy(true);
+    setCorrectionFeedback('');
     try {
       await onCorrectDocument({
         originalDocumentId: correctingDocId,
@@ -108,6 +134,7 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
       });
       setCorrFieldValue('');
       setCorrReason('');
+      setCorrectionFeedback(`Saved correction for "${corrFieldKey}" and re-verified checks.`);
     } finally {
       setBusy(false);
     }
@@ -121,6 +148,8 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
       if (matchDoc) setCorrectingDocId(matchDoc.id);
     }
     setCorrReason('Applied AI suggested correction');
+    setPrefilledNotice(sugg.field ? `Prefilled ${sugg.field} = ${String(sugg.suggested_value ?? '')}` : 'Prefilled AI suggestion');
+    correctionFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   };
 
   const handleOpenStoredPreview = async (doc: AuditDocumentRecord) => {
@@ -227,8 +256,9 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
             segments={[
               { key: 'match', label: 'Matched', count: checkMatch, colorClass: 'bg-emerald-500', dotClass: 'bg-emerald-400' },
               { key: 'partial', label: 'Within Tolerance', count: checkPartial, colorClass: 'bg-amber-400', dotClass: 'bg-amber-400' },
-              { key: 'mismatch', label: 'Mismatch', count: checkMismatch, colorClass: 'bg-rose-500', dotClass: 'bg-rose-400' },
-              { key: 'critical', label: 'Critical', count: checkCritical, colorClass: 'bg-red-600', dotClass: 'bg-red-500' }
+              { key: 'mismatch', label: 'Mismatch', count: checkMismatch, colorClass: 'bg-orange-400', dotClass: 'bg-orange-400' },
+              { key: 'missing', label: 'Missing', count: checkMissing, colorClass: 'bg-purple-400', dotClass: 'bg-purple-400' },
+              { key: 'critical', label: 'Critical', count: checkCritical, colorClass: 'bg-rose-500', dotClass: 'bg-rose-500' }
             ]}
           />
         </div>
@@ -243,24 +273,29 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
                 <p className="text-xs text-emerald-300">No critical or exception flags raised.</p>
               ) : (
                 <div className="space-y-2">
-                  {exceptions.map((exc) => (
-                    <div
-                      key={exc.id}
-                      className={`p-3 rounded-lg border text-xs ${
-                        exc.severity === 'critical'
-                          ? 'bg-red-500/10 border-red-500/40 text-red-200'
-                          : exc.severity === 'mismatch'
-                            ? 'bg-rose-500/10 border-rose-500/30 text-rose-200'
-                            : 'bg-amber-500/10 border-amber-500/30 text-amber-200'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2 font-semibold">
-                        <span>{exc.title}</span>
-                        <span className="uppercase text-[10px]">{exc.severity} · {exc.resolution_status}</span>
+                  {exceptions.map((exc) => {
+                    const tone = statusTone(exc.severity);
+                    const cardStyle =
+                      tone === 'crit'
+                        ? 'bg-rose-500/10 border-rose-500/35 border-l-[3px] border-l-[#ff5a6e] text-rose-100'
+                        : tone === 'mis'
+                          ? 'bg-orange-500/10 border-orange-500/35 border-l-[3px] border-l-[#fb923c] text-orange-100'
+                          : tone === 'miss'
+                            ? 'bg-purple-500/10 border-purple-500/35 border-l-[3px] border-l-[#c084fc] text-purple-100'
+                            : 'bg-amber-500/10 border-amber-500/35 border-l-[3px] border-l-[#f5b83d] text-amber-100';
+                    return (
+                      <div key={exc.id} className={`p-3 rounded-lg border text-xs ${cardStyle}`}>
+                        <div className="flex items-center justify-between gap-2 font-semibold">
+                          <span>{exc.title}</span>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <AuditStatusBadge status={exc.severity} />
+                            <span className="uppercase text-[10px] opacity-80">{exc.resolution_status}</span>
+                          </div>
+                        </div>
+                        <p className="mt-1 opacity-90">{exc.description}</p>
                       </div>
-                      <p className="mt-1 opacity-90">{exc.description}</p>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -348,10 +383,23 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
               )}
             </div>
 
-            <form onSubmit={handleApplyCorrection} className="liquid-glass rounded-xl p-4 space-y-3">
-              <div className="flex items-center gap-2">
-                <GitCommit className="w-4 h-4 text-cyan-400" />
-                <h3 className="text-sm font-semibold text-white">Append Correction (Beside Original)</h3>
+            <form
+              ref={correctionFormRef}
+              onSubmit={handleApplyCorrection}
+              className={`liquid-glass rounded-xl p-4 space-y-3 transition-all ${
+                prefilledNotice ? 'ring-2 ring-cyan-400/70 bg-cyan-500/[0.06]' : ''
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2">
+                  <GitCommit className="w-4 h-4 text-cyan-400" />
+                  <h3 className="text-sm font-semibold text-white">Append Correction (Beside Original)</h3>
+                </div>
+                {prefilledNotice && (
+                  <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-cyan-500/20 text-cyan-200 border border-cyan-400/40 font-semibold">
+                    {prefilledNotice}
+                  </span>
+                )}
               </div>
               <p className="text-xs text-slate-400">
                 Original documents are preserved; submitting appends a new corrected version and re-runs all checks.
@@ -371,14 +419,26 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
                   {busy ? 'Saving…' : 'Append & Re-Verify'}
                 </button>
               </div>
+              {correctionFeedback && (
+                <div className="p-2 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-[11px] text-emerald-200">
+                  {correctionFeedback} Current status: <strong>{run.overall_status}</strong> ({score.toFixed(0)}%).
+                </div>
+              )}
             </form>
           </div>
 
           <div className="space-y-4">
             <div className="liquid-glass rounded-xl p-4 space-y-3">
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                <h3 className="text-sm font-semibold text-white">Human Approval Decision</h3>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                  <h3 className="text-sm font-semibold text-white">Human Approval Decision</h3>
+                </div>
+                <ApprovalStatusBadge
+                  status={run.approval_status}
+                  currentLevel={run.current_approval_level}
+                  requiredLevels={run.required_approval_levels}
+                />
               </div>
               <p className="text-xs text-slate-400">
                 AI recommends: <strong className="text-white uppercase">{run.ai_recommendation?.recommendation || 'review'}</strong>.
@@ -423,14 +483,36 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
                     ? `Approve Level ${run.current_approval_level + 1} of ${run.required_approval_levels}`
                     : 'Approve Audit'}
                 </button>
-                <button type="button" disabled={busy} onClick={() => handleDecision('request_correction')} className="btn-secondary w-full py-2 rounded-lg text-xs font-medium">
-                  Request Correction
-                </button>
                 <button type="button" disabled={busy} onClick={() => handleDecision('reject')} className="w-full py-2 rounded-lg text-xs font-semibold bg-rose-600/80 hover:bg-rose-600 text-white flex items-center justify-center gap-1.5">
                   <XCircle className="w-4 h-4" /> Reject Audit
                 </button>
+                {decisionFeedback && (
+                  <div className="p-2 rounded-lg bg-cyan-500/15 border border-cyan-400/35 text-[11px] text-cyan-200 text-center">
+                    {decisionFeedback}
+                  </div>
+                )}
               </div>
             </div>
+
+            {approvals.length > 0 && (
+              <div className="liquid-glass rounded-xl p-4 space-y-2">
+                <h3 className="text-xs font-semibold text-white uppercase tracking-wider">Audit & Approval Trail ({approvals.length})</h3>
+                <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                  {approvals.slice(0, 6).map((ev) => (
+                    <div key={ev.id} className="p-2 rounded-lg bg-[var(--raised)] border border-[var(--line)] text-[11px] space-y-0.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-cyan-300 uppercase">{ev.event_type}</span>
+                        <span className="text-[10px] text-slate-400">{new Date(ev.created_at).toLocaleTimeString()}</span>
+                      </div>
+                      <p className="text-slate-300">{ev.actor_name || 'System'} · {ev.decision}</p>
+                      {(ev.reviewer_note || ev.comments) && (
+                        <p className="text-slate-400 truncate">{ev.reviewer_note || ev.comments}</p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {gst.length > 0 && (
               <div className="liquid-glass rounded-xl p-4 space-y-2">
@@ -438,7 +520,7 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
                 {gst.map((g) => (
                   <div key={g.id} className="p-2 rounded bg-[var(--raised)] text-xs flex items-center justify-between">
                     <span>{g.return_type} · {g.invoice_number}</span>
-                    <AuditStatusBadge status={g.recon_status === 'matched' ? 'match' : g.recon_status === 'different' ? 'mismatch' : 'missing'} />
+                    <AuditStatusBadge status={g.recon_status === 'matched' ? 'match' : g.recon_status === 'different' ? 'different' : 'missing'} />
                   </div>
                 ))}
               </div>
@@ -467,12 +549,7 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
                 </thead>
                 <tbody>
                   {checks.map((chk, idx) => {
-                    const accent =
-                      chk.status === 'critical' || chk.status === 'mismatch' || chk.status === 'missing'
-                        ? 'crit'
-                        : chk.status === 'partial_match'
-                          ? 'rev'
-                          : 'ok';
+                    const accent = statusTone(chk.status);
                     return (
                       <tr key={chk.id || idx} data-accent={accent}>
                         <td className="font-semibold text-white text-xs">{chk.check_label}</td>
@@ -578,8 +655,18 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
                 <Layers className="w-4 h-4 text-cyan-400" />
                 <h3 className="text-sm font-semibold text-white">Document Versions (Append-Only: {documents.length})</h3>
               </div>
-              {documents.map((doc) => {
+              {documents.map((doc, dIdx) => {
                 const src = doc.source_data as Record<string, any> | undefined;
+                const prevDoc = doc.supersedes_document_id
+                  ? documents.find((p) => p.id === doc.supersedes_document_id)
+                  : undefined;
+                const hdr = (doc.extracted_header || {}) as Record<string, unknown>;
+                const prevHdr = (prevDoc?.extracted_header || {}) as Record<string, unknown>;
+                const diffEntries = prevDoc
+                  ? Object.keys({ ...prevHdr, ...hdr })
+                      .filter((k) => String(prevHdr[k] ?? '') !== String(hdr[k] ?? ''))
+                      .map((k) => ({ key: k, before: prevHdr[k], after: hdr[k] }))
+                  : [];
                 const diag = src?.diagnostics as
                   | {
                       unreadable_fields?: string[];
@@ -594,7 +681,7 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
 
                 return (
                   <div key={doc.id} className="p-2.5 rounded-lg bg-[var(--raised)] border border-[var(--line)] text-xs space-y-1.5">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold text-white">
                         {doc.doc_type} · {doc.doc_number || '(no number)'}
                       </span>
@@ -604,15 +691,33 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
                             OCR {(Number(doc.ocr_confidence) * 100).toFixed(0)}%
                           </span>
                         )}
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-700 text-slate-200">
-                          {doc.is_correction ? 'Correction entry' : doc.source_mode.toUpperCase()}
+                        <span
+                          className={`text-[10px] px-1.5 py-0.5 rounded ${
+                            doc.is_correction ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/30' : 'bg-slate-700 text-slate-200'
+                          }`}
+                        >
+                          {doc.is_correction ? `Correction v${dIdx + 1}` : `Original (${doc.source_mode.toUpperCase()})`}
                         </span>
                       </div>
                     </div>
                     {doc.correction_reason && <p className="text-cyan-300 text-[11px]">Reason: {doc.correction_reason}</p>}
                     <p className="text-[11px] text-slate-400">
                       Party: {doc.party_name || '—'} · Tax ID: {doc.party_tax_id || '—'} · Amount: {doc.total_amount ?? '—'}
+                      {hdr.quantity !== undefined && hdr.quantity !== '' ? ` · Qty: ${String(hdr.quantity)} ${String(hdr.uom || '')}` : ''}
+                      {hdr.unit_rate !== undefined && hdr.unit_rate !== '' ? ` · Rate: ${String(hdr.unit_rate)}` : ''}
+                      {doc.traceability_key ? ` · Key: ${doc.traceability_key}` : ''}
                     </p>
+                    {diffEntries.length > 0 && (
+                      <div className="p-2 rounded bg-cyan-500/10 border border-cyan-500/30 text-[11px] text-cyan-100 space-y-0.5">
+                        {diffEntries.map((df) => (
+                          <div key={df.key} className="font-mono">
+                            <span className="text-cyan-300">{df.key}</span>:{' '}
+                            <span className="line-through text-rose-300/80">{String(df.before ?? '—')}</span>{' '}
+                            → <span className="text-emerald-300 font-semibold">{String(df.after ?? '—')}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                     {src?.document_metadata?.detected_document_type && (
                       <p className="text-[10px] text-slate-400">
                         Detected: <span className="text-slate-200">{String(src.document_metadata.detected_document_type)}</span>

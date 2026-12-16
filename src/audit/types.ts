@@ -90,6 +90,10 @@ export interface AuditProfile {
     monthly_upload_fallback: boolean;
   };
   n8n_webhook_url: string;
+  settings?: {
+    topup_ceiling_pages?: number;
+    internal_alert_email?: string;
+  };
 }
 
 export interface AuditDocumentType {
@@ -267,9 +271,22 @@ export interface AuditQuotaSummary {
   pool_limit: number;
   pool_used: number;
   topup_remaining?: number;
+  topup_ceiling_pages?: number | null;
+  next_topup_expiry?: string | null;
   remaining: number;
   usage_pct: number;
   alert_80_pct: boolean;
+}
+
+export interface AuditInternalAlert {
+  id: string;
+  alert_type: 'quota_80' | 'quota_100' | 'quota_held' | 'exception' | 'approval_pending' | 'topup';
+  severity: 'info' | 'warning' | 'critical';
+  title: string;
+  message: string;
+  run_id?: string | null;
+  read: boolean;
+  created_at: string;
 }
 
 export interface AuditDashboardMetrics {

@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { BarChart3, ChevronRight, Download, PackageCheck, Receipt, Search } from 'lucide-react';
 import type { AuditAnalyticsResponse, AuditRun } from '../types';
 import { exportRunsCsv, exportRunsJson } from '../lib/auditExport';
-import { ApprovalStatusBadge, AuditStatusBadge, RiskTierBadge } from './AuditStatusBadge';
+import { ApprovalStatusBadge, AuditStatusBadge, RiskTierBadge, statusTone } from './AuditStatusBadge';
 import { RadialProgress } from './AuditVisuals';
 
 interface AuditHistoryAnalyticsViewProps {
@@ -180,14 +180,7 @@ export const AuditHistoryAnalyticsView: React.FC<AuditHistoryAnalyticsViewProps>
             <tbody>
               {filtered.map((run) => {
                 const score = Math.max(0, Math.min(100, Number(run.audit_score || 0)));
-                const accent =
-                  run.overall_status === 'critical' || run.overall_status === 'mismatch'
-                    ? 'crit'
-                    : run.overall_status === 'partial_match'
-                      ? 'rev'
-                      : run.overall_status === 'match'
-                        ? 'ok'
-                        : 'pend';
+                const accent = statusTone(run.overall_status);
                 const isSales = run.audit_type === 'sales';
                 return (
                   <tr key={run.id} data-accent={accent} onClick={() => onSelectRun(run.id)} className="cursor-pointer">

@@ -7,6 +7,7 @@ import type {
   AuditMasterItem,
   AuditMasterParty,
   AuditProfile,
+  AuditQuotaSummary,
   AuditStockBook
 } from '../types';
 
@@ -16,6 +17,7 @@ interface AuditRulesSetupViewProps {
   entities: AuditLegalEntity[];
   stockBooks: AuditStockBook[];
   profile: AuditProfile;
+  quota?: AuditQuotaSummary;
   documentTypes: AuditDocumentType[];
   masterParties: AuditMasterParty[];
   masterItems: AuditMasterItem[];
@@ -29,6 +31,7 @@ export const AuditRulesSetupView: React.FC<AuditRulesSetupViewProps> = ({
   entities,
   stockBooks,
   profile,
+  quota,
   documentTypes,
   masterParties,
   masterItems,
@@ -60,6 +63,12 @@ export const AuditRulesSetupView: React.FC<AuditRulesSetupViewProps> = ({
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [newDocName, setNewDocName] = useState('');
   const [newDocFlow, setNewDocFlow] = useState<'purchase' | 'sales'>('purchase');
+  const [topupCeiling, setTopupCeiling] = useState(
+    profile.settings?.topup_ceiling_pages !== undefined ? String(profile.settings.topup_ceiling_pages) : '10000'
+  );
+  const [alertEmail, setAlertEmail] = useState(profile.settings?.internal_alert_email || '');
+  const [gstin, setGstin] = useState(profile.gst_config?.gstin || '');
+  const [directPullPermitted, setDirectPullPermitted] = useState(Boolean(profile.gst_config?.direct_pull_permitted));
 
   const addSpecField = () => {
     if (!newSpecLabel.trim()) return;
@@ -97,6 +106,18 @@ export const AuditRulesSetupView: React.FC<AuditRulesSetupViewProps> = ({
             rate_variance_pct: Number(rateVarPct) || 0,
             hsn_prefix_digits: Number(hsnDigits) || 4,
             min_ocr_confidence: Number(minConf) || 0.75
+          },
+          gst_config: {
+            ...profile.gst_config,
+            enabled: profile.plan_tier === 'enterprise',
+            gstin: gstin.trim().toUpperCase(),
+            direct_pull_permitted: directPullPermitted,
+            monthly_upload_fallback: true
+          },
+          settings: {
+            ...(profile.settings || {}),
+            topup_ceiling_pages: topupCeiling.trim() ? Math.max(0, Number(topupCeiling) || 0) : null,
+            internal_alert_email: alertEmail.trim()
           }
         }
       });
@@ -260,6 +281,61 @@ export const AuditRulesSetupView: React.FC<AuditRulesSetupViewProps> = ({
             <button type="button" onClick={addSpecField} className="btn-secondary px-3 py-1.5 rounded-lg text-xs flex items-center gap-1">
               <Plus className="w-3.5 h-3.5" /> Add Field
             </button>
+          </div>
+        </div>
+
+        <div className="pt-3 border-t border-[var(--line)] grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+          <div className="space-y-2">
+            <p className="font-semibold text-white">Page Quota Top-Ups & Admin Cap Controls</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div>
+                <label className="block text-slate-400 mb-1">Admin Top-Up Ceiling (pages)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={topupCeiling}
+                  onChange={(e) => setTopupCeiling(e.target.value)}
+                  className="liquid-glass-input w-full rounded-lg px-2.5 py-1.5"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1">Internal Alert Email</label>
+                <input
+                  type="email"
+                  value={alertEmail}
+                  onChange={(e) => setAlertEmail(e.target.value)}
+                  placeholder="ops-alerts@company.com"
+                  className="liquid-glass-input w-full rounded-lg px-2.5 py-1.5"
+                />
+              </div>
+            </div>
+            <p className="text-[11px] text-slate-400">
+              Active prepaid top-up balance:{' '}
+              <strong className="text-slate-200">{(quota?.topup_remaining || 0).toLocaleString()} pgs</strong>
+              {quota?.next_topup_expiry ? ` (expires ${quota.next_topup_expiry.slice(0, 10)})` : ''}. Top-up packs carry 12-month validity and are credited automatically after verified billing checkout.
+            </p>
+          </div>
+
+          <div className="space-y-2">
+            <p className="font-semibold text-white">GST (India) Guided Setup</p>
+            <div>
+              <label className="block text-slate-400 mb-1">Company GSTIN</label>
+              <input
+                value={gstin}
+                onChange={(e) => setGstin(e.target.value)}
+                placeholder="27AABCA1234F1Z5"
+                className="liquid-glass-input w-full rounded-lg px-2.5 py-1.5 font-mono uppercase"
+              />
+            </div>
+            <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer pt-0.5">
+              <input
+                type="checkbox"
+                checked={directPullPermitted}
+                onChange={(e) => setDirectPullPermitted(e.target.checked)}
+                className="rounded border-slate-600"
+              />
+              Permit Direct GST Pull via platform GSP gateway (Enterprise; falls back to Monthly Upload)
+            </label>
           </div>
         </div>
       </div>

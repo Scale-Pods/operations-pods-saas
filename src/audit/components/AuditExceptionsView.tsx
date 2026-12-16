@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Check, ExternalLink, ShieldAlert } from 'lucide-react';
 import type { AuditException } from '../types';
+import { AuditStatusBadge, statusTone } from './AuditStatusBadge';
 
 interface AuditExceptionsViewProps {
   exceptions: AuditException[];
@@ -65,16 +66,22 @@ export const AuditExceptionsView: React.FC<AuditExceptionsViewProps> = ({
       ) : (
         <div className="space-y-3">
           {visible.map((exc) => {
-            const chipTone = exc.severity === 'critical' ? 'crit' : exc.severity === 'mismatch' ? 'crit' : 'rev';
+            const tone = statusTone(exc.severity);
             const borderAccent =
-              exc.severity === 'critical' || exc.severity === 'mismatch'
+              tone === 'crit'
                 ? 'border-l-[3px] border-l-[#ff5a6e]'
-                : 'border-l-[3px] border-l-[#f5b83d]';
+                : tone === 'mis'
+                  ? 'border-l-[3px] border-l-[#fb923c]'
+                  : tone === 'miss'
+                    ? 'border-l-[3px] border-l-[#c084fc]'
+                    : tone === 'ok'
+                      ? 'border-l-[3px] border-l-[#34d399]'
+                      : 'border-l-[3px] border-l-[#f5b83d]';
             return (
               <div key={exc.id} className={`p3-card p-5 space-y-3 ${borderAccent}`}>
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5 flex-wrap">
-                    <span className={`p3-chip ${chipTone} uppercase`}>{exc.severity}</span>
+                    <AuditStatusBadge status={exc.severity} />
                     <span className="text-xs font-mono text-[#5b76aa]">{exc.exception_type}</span>
                     <h3 className="p3-font-display text-sm font-bold text-white">{exc.title}</h3>
                   </div>

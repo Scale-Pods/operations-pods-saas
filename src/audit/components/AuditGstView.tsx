@@ -3,16 +3,29 @@ import { Download, ExternalLink, FileSpreadsheet, History, ShieldCheck, UploadCl
 import * as XLSX from 'xlsx';
 import type { AuditGstRecord } from '../types';
 import { exportGstRecordsCsv } from '../lib/auditExport';
-import { AuditStatusBadge } from './AuditStatusBadge';
+import { AuditStatusBadge, statusTone } from './AuditStatusBadge';
 import { RadialProgress, SegmentedStatusBar } from './AuditVisuals';
 import { mapGstRowAliases, parseGstJsonPayload, parseGstWorkbook, type ParsedGstResult } from '../../../shared/gstParse.mjs';
 
 interface AuditGstViewProps {
   planTier: string;
+  gstConfig?: {
+    enabled?: boolean;
+    gstin?: string;
+    direct_pull_permitted?: boolean;
+    monthly_upload_fallback?: boolean;
+    gsp_provider?: string;
+    gsp_endpoint_url?: string;
+  };
   savedHistory: AuditGstRecord[];
   savedPeriods: string[];
   onOpenRun: (runId: string) => void;
   onRefreshHistory: (filters?: { returnType?: string; filingPeriod?: string }) => Promise<void>;
+  onDirectPull?: (payload: {
+    returnType: 'GSTR-2B' | 'GSTR-1';
+    filingPeriod: string;
+    gstin?: string;
+  }) => Promise<{ summary?: { total: number; matched: number; different: number; missing: number }; records?: AuditGstRecord[] } | null>;
   onReconcile: (payload: {
     returnType: 'GSTR-2B' | 'GSTR-1';
     filingPeriod: string;
@@ -36,10 +49,12 @@ async function parseGstFile(file: File): Promise<ParsedGstResult> {
 
 export const AuditGstView: React.FC<AuditGstViewProps> = ({
   planTier,
+  gstConfig,
   savedHistory,
   savedPeriods,
   onOpenRun,
   onRefreshHistory,
+  onDirectPull,
   onReconcile
 }) => {
   const isEnterprise = planTier === 'enterprise';
@@ -177,6 +192,42 @@ export const AuditGstView: React.FC<AuditGstViewProps> = ({
           </div>
         </div>
 
+        {sourceMethod === 'direct_pull' && (
+          <div className="rounded-xl p-4 border border-[var(--line)] bg-[var(--raised)]/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+            <div className="space-y-1">
+              <p className="font-semibold text-white">
+                Direct GST Pull · GSTIN: {gstConfig?.gstin || 'Not configured in Rules & Doc Schema'}
+              </p>
+              <p className="text-slate-400">
+                {gstConfig?.direct_pull_permitted
+                  ? 'Uses the platform-managed GSP integration when connected on the server; otherwise use Monthly Upload fallback below.'
+                  : 'Direct pull is disabled for this entity. Enable "Permit Direct GST Pull" in Rules & Doc Schema, or use Monthly Upload.'}
+              </p>
+            </div>
+            {onDirectPull && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  try {
+                    const res = await onDirectPull({ returnType, filingPeriod, gstin: gstConfig?.gstin });
+                    if (res) {
+                      setResult(res);
+                      await onRefreshHistory();
+                    }
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+                className="btn-secondary px-4 py-2 rounded-lg text-xs font-semibold shrink-0"
+              >
+                {busy ? 'Pulling…' : `Pull ${returnType} Live`}
+              </button>
+            )}
+          </div>
+        )}
+
         <div className="space-y-2">
           <label className="flex flex-col items-center justify-center p-4 rounded-xl border border-dashed border-[var(--line-strong)] bg-[var(--raised)]/40 cursor-pointer hover:border-emerald-400/50 transition-colors">
             <UploadCloud className="w-5 h-5 text-emerald-400 mb-1" />
@@ -239,7 +290,7 @@ export const AuditGstView: React.FC<AuditGstViewProps> = ({
                 segments={[
                   { key: 'matched', label: 'Matched', count: result.summary.matched, colorClass: 'bg-emerald-500', dotClass: 'bg-emerald-400' },
                   { key: 'different', label: 'Different', count: result.summary.different, colorClass: 'bg-amber-400', dotClass: 'bg-amber-400' },
-                  { key: 'missing', label: 'Missing', count: result.summary.missing, colorClass: 'bg-rose-500', dotClass: 'bg-rose-400' }
+                  { key: 'missing', label: 'Missing', count: result.summary.missing, colorClass: 'bg-purple-400', dotClass: 'bg-purple-400' }
                 ]}
               />
             </div>
@@ -257,17 +308,20 @@ export const AuditGstView: React.FC<AuditGstViewProps> = ({
                 </tr>
               </thead>
               <tbody>
-                {(result.records || []).map((r) => (
-                  <tr key={r.id} data-accent={r.recon_status === 'matched' ? 'ok' : r.recon_status === 'different' ? 'rev' : 'crit'}>
+                {(result.records || []).map((r) => {
+                  const gstStatus = r.recon_status === 'matched' ? 'matched' : r.recon_status === 'different' ? 'different' : 'missing';
+                  return (
+                  <tr key={r.id} data-accent={statusTone(gstStatus)}>
                     <td className="font-mono font-bold text-white">{r.invoice_number}</td>
                     <td className="font-mono text-[#8da5d6]">{r.counterparty_gstin}</td>
                     <td className="tabular-nums text-slate-200">{r.total_value ?? '—'}</td>
                     <td>
-                      <AuditStatusBadge status={r.recon_status === 'matched' ? 'match' : r.recon_status === 'different' ? 'mismatch' : 'missing'} />
+                      <AuditStatusBadge status={gstStatus} />
                     </td>
                     <td className="text-xs text-[#8da5d6]">{r.discrepancies.join('; ') || '—'}</td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -331,15 +385,17 @@ export const AuditGstView: React.FC<AuditGstViewProps> = ({
                 </tr>
               </thead>
               <tbody>
-                {filteredHistory.map((r) => (
-                  <tr key={r.id} data-accent={r.recon_status === 'matched' ? 'ok' : r.recon_status === 'different' ? 'rev' : 'crit'}>
+                {filteredHistory.map((r) => {
+                  const gstStatus = r.recon_status === 'matched' ? 'matched' : r.recon_status === 'different' ? 'different' : 'missing';
+                  return (
+                  <tr key={r.id} data-accent={statusTone(gstStatus)}>
                     <td className="font-mono text-xs text-[#8da5d6]">{r.filing_period}</td>
                     <td className="text-xs font-semibold text-white">{r.return_type}</td>
                     <td className="font-mono font-bold text-white">{r.invoice_number}</td>
                     <td className="font-mono text-xs text-[#8da5d6]">{r.counterparty_gstin || '—'}</td>
                     <td className="tabular-nums text-xs text-slate-200">{r.total_value ?? '—'}</td>
                     <td>
-                      <AuditStatusBadge status={r.recon_status === 'matched' ? 'match' : r.recon_status === 'different' ? 'mismatch' : 'missing'} />
+                      <AuditStatusBadge status={gstStatus} />
                     </td>
                     <td className="text-xs text-[#8da5d6]">{(r.discrepancies || []).join('; ') || '—'}</td>
                     <td>
@@ -356,7 +412,8 @@ export const AuditGstView: React.FC<AuditGstViewProps> = ({
                       )}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

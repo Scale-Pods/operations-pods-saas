@@ -12,11 +12,14 @@ import {
   validateExtractionPayload
 } from '../server/auditOcrSchema.mjs';
 import {
+  runAuditAddTopup,
+  runAuditAlertsRead,
   runAuditCorrectDocument,
   runAuditDashboard,
   runAuditDecide,
   runAuditDocumentUrl,
   runAuditExecute,
+  runAuditGstDirectPull,
   runAuditGstHistory,
   runAuditGstReconcile,
   runAuditProfileSave,
@@ -909,4 +912,224 @@ test('parseGstWorkbook parses multi-sheet official Form GSTR-2B workbooks and re
   assert.equal(recon.summary.total, 4);
   assert.equal(recon.summary.matched, 1);
   assert.equal(recon.summary.missing, 3);
+});
+
+test('runAuditExecute auto-derives reference_key from extracted document number when omitted', async () => {
+  const orgId = '55555555-5555-5555-5555-555555555555';
+  const fakeDb = createFakeAuditSupabase({
+    crr_organizations: [{ id: orgId, organization_name: 'Tenant Epsilon', currency: 'INR', settings: { org_slug: 'epsilon' } }],
+    audit_legal_entities: [{ id: 'le-e', organisation_id: orgId, entity_code: 'PRIMARY', legal_name: 'Tenant Epsilon', is_default: true }],
+    audit_stock_books: [{ id: 'sb-e', organisation_id: orgId, legal_entity_id: 'le-e', book_code: 'MAIN', is_default: true }],
+    audit_profiles: [
+      { id: 'prof-e', organisation_id: orgId, legal_entity_id: 'le-e', stock_book_id: 'sb-e', plan_tier: 'enterprise', enabled_flows: { purchase: true, sales: true } }
+    ],
+    audit_document_types: [],
+    audit_master_parties: [],
+    audit_master_items: [],
+    audit_usage_ledger: [],
+    org_epsilon_audit_runs: [],
+    org_epsilon_audit_documents: [],
+    org_epsilon_audit_checks: [],
+    org_epsilon_audit_exceptions: [],
+    org_epsilon_audit_approvals: []
+  });
+  setAuditSupabaseClient(fakeDb);
+
+  const res = await runAuditExecute({
+    orgId,
+    orgSlug: 'epsilon',
+    auditType: 'purchase',
+    sourceMode: 'manual',
+    referenceKey: '',
+    documents: [
+      {
+        doc_type: 'po',
+        source_mode: 'manual',
+        extracted_header: { doc_number: 'PO-AUTO-101', party_name: 'Vendor X', quantity: 10, total_amount: 1000 }
+      },
+      {
+        doc_type: 'invoice',
+        source_mode: 'manual',
+        extracted_header: { doc_number: 'INV-AUTO-999', party_name: 'Vendor X', quantity: 10, total_amount: 1000 }
+      }
+    ]
+  });
+
+  assert.equal(res.success, true);
+  assert.equal(res.run.reference_key, 'INV-AUTO-999');
+});
+
+test('auditData: 80% quota alert, top-up pack ceiling, internal alerts read, and decision validation', async () => {
+  const orgId = '66666666-6666-6666-6666-666666666666';
+  const period = new Date().toISOString().slice(0, 7);
+  const fakeDb = createFakeAuditSupabase({
+    crr_organizations: [{ id: orgId, organization_name: 'Tenant Zeta', currency: 'INR', settings: { org_slug: 'zeta' } }],
+    audit_legal_entities: [{ id: 'le-z', organisation_id: orgId, entity_code: 'PRIMARY', legal_name: 'Tenant Zeta', is_default: true }],
+    audit_stock_books: [{ id: 'sb-z', organisation_id: orgId, legal_entity_id: 'le-z', book_code: 'MAIN', is_default: true }],
+    audit_profiles: [
+      {
+        id: 'prof-z',
+        organisation_id: orgId,
+        legal_entity_id: 'le-z',
+        stock_book_id: 'sb-z',
+        plan_tier: 'growth',
+        enabled_flows: { purchase: true, sales: false },
+        settings: { topup_ceiling_pages: 1000 }
+      }
+    ],
+    audit_document_types: [],
+    audit_master_parties: [],
+    audit_master_items: [],
+    audit_usage_ledger: [
+      {
+        id: 'led-z1',
+        organisation_id: orgId,
+        product_code: 'P3',
+        entry_type: 'page_consumption',
+        billing_period: period,
+        pages_delta: -420,
+        pool_limit: 500,
+        is_topup: false
+      }
+    ],
+    org_zeta_audit_runs: [],
+    org_zeta_audit_documents: [],
+    org_zeta_audit_checks: [],
+    org_zeta_audit_exceptions: [],
+    org_zeta_audit_approvals: []
+  });
+  setAuditSupabaseClient(fakeDb);
+
+  // Dashboard reflects 80%+ alert (420/500 = 84%)
+  const dash1 = await runAuditDashboard({ orgId, orgSlug: 'zeta' });
+  assert.equal(dash1.success, true);
+  assert.equal(dash1.quota.alert_80_pct, true);
+  assert.equal(dash1.quota.usage_pct, 84);
+  assert.equal(dash1.quota.topup_ceiling_pages, 1000);
+
+  // Unpaid top-up request without payment proof or billing secret is rejected cleanly
+  const topUnpaid = await runAuditAddTopup({ orgId, orgSlug: 'zeta', pages: 500 });
+  assert.equal(topUnpaid.success, false);
+  assert.match(topUnpaid.error, /Payment verification required/i);
+
+  // Add +500 top-up pack with verified payment proof succeeds and queues top-up alert
+  const top1 = await runAuditAddTopup({
+    orgId,
+    orgSlug: 'zeta',
+    pages: 500,
+    paymentVerified: true,
+    paymentReference: 'pay_test_1234'
+  });
+  assert.equal(top1.success, true);
+  assert.equal(top1.quota.topup_remaining, 500);
+  assert.equal(top1.quota.remaining, 580);
+  assert.equal(top1.alerts.some((a) => a.alert_type === 'topup' && !a.read), true);
+
+  // Exceeding admin top-up ceiling (500 + 600 > 1000) is blocked cleanly
+  const topFail = await runAuditAddTopup({
+    orgId,
+    orgSlug: 'zeta',
+    pages: 600,
+    paymentVerified: true,
+    paymentReference: 'pay_test_5678'
+  });
+  assert.equal(topFail.success, false);
+  assert.match(topFail.error, /ceiling exceeded/i);
+
+  // Mark alerts read
+  const readRes = await runAuditAlertsRead({ orgId, orgSlug: 'zeta', markAll: true });
+  assert.equal(readRes.success, true);
+  assert.equal(readRes.alerts.every((a) => a.read === true), true);
+
+  // request_correction is no longer accepted by runAuditDecide
+  const decFail = await runAuditDecide({
+    orgId,
+    orgSlug: 'zeta',
+    runId: 'missing-run',
+    decision: 'request_correction'
+  });
+  assert.equal(decFail.success, false);
+  assert.match(decFail.error, /approve or reject/i);
+});
+
+test('runAuditGstDirectPull validates permissions/GSP config and reconciles live GSP payload', async () => {
+  const orgId = '77777777-7777-7777-7777-777777777777';
+  const fakeDb = createFakeAuditSupabase({
+    crr_organizations: [{ id: orgId, organization_name: 'Tenant Eta', currency: 'INR', settings: { org_slug: 'eta' } }],
+    audit_legal_entities: [{ id: 'le-eta', organisation_id: orgId, entity_code: 'PRIMARY', legal_name: 'Tenant Eta', is_default: true }],
+    audit_stock_books: [{ id: 'sb-eta', organisation_id: orgId, legal_entity_id: 'le-eta', book_code: 'MAIN', is_default: true }],
+    audit_profiles: [
+      {
+        id: 'prof-eta',
+        organisation_id: orgId,
+        legal_entity_id: 'le-eta',
+        stock_book_id: 'sb-eta',
+        plan_tier: 'enterprise',
+        enabled_flows: { purchase: true, sales: true },
+        gst_config: { enabled: true, gstin: '27ABCDE1234F1Z5', direct_pull_permitted: false, gsp_endpoint_url: '' }
+      }
+    ],
+    org_eta_audit_documents: [
+      {
+        id: 'doc-eta-1',
+        organisation_id: orgId,
+        audit_run_id: 'run-eta-1',
+        doc_type: 'invoice',
+        doc_number: 'GSP-INV-77',
+        party_tax_id: '27AAA0000A1Z9',
+        total_amount: 11800,
+        version: 1
+      }
+    ],
+    org_eta_audit_gst: []
+  });
+  setAuditSupabaseClient(fakeDb);
+
+  // Disabled direct_pull_permitted fails cleanly
+  const blocked = await runAuditGstDirectPull({ orgId, orgSlug: 'eta', returnType: 'GSTR-2B', filingPeriod: '2026-11' });
+  assert.equal(blocked.success, false);
+  assert.match(blocked.error, /not enabled/i);
+
+  // Enable direct pull without platform server env URL -> honest config error
+  fakeDb.tables.audit_profiles[0].gst_config.direct_pull_permitted = true;
+  const prevGspUrl = process.env.GST_GSP_API_URL;
+  delete process.env.GST_GSP_API_URL;
+  try {
+    const noUrl = await runAuditGstDirectPull({ orgId, orgSlug: 'eta', returnType: 'GSTR-2B', filingPeriod: '2026-11' });
+    assert.equal(noUrl.success, false);
+    assert.match(noUrl.error, /GST_GSP_API_URL not configured/i);
+
+    // Server-side GSP endpoint + mocked GSP response succeeds & matches run-eta-1
+    process.env.GST_GSP_API_URL = 'https://gsp.example.test/pull';
+    const pulled = await runAuditGstDirectPull({
+      orgId,
+      orgSlug: 'eta',
+      returnType: 'GSTR-2B',
+      filingPeriod: '2026-11',
+      fetchFn: async () => ({
+        ok: true,
+        json: async () => ({
+          data: {
+            rtnprd: '112026',
+            gstin: '27ABCDE1234F1Z5',
+            docdata: {
+              b2b: [
+                {
+                  ctin: '27AAA0000A1Z9',
+                  inv: [{ inum: 'GSP-INV-77', dt: '15-11-2026', val: 11800, itms: [{ txval: 10000, igst: 1800 }] }]
+                }
+              ]
+            }
+          }
+        })
+      })
+    });
+    assert.equal(pulled.success, true);
+    assert.equal(pulled.summary.total, 1);
+    assert.equal(pulled.summary.matched, 1);
+    assert.equal(pulled.records[0].source_method, 'direct_pull');
+  } finally {
+    if (prevGspUrl === undefined) delete process.env.GST_GSP_API_URL;
+    else process.env.GST_GSP_API_URL = prevGspUrl;
+  }
 });

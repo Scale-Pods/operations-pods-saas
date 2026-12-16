@@ -11,14 +11,13 @@ import {
   Plus,
   Receipt,
   ShieldCheck,
-  Sparkles,
   Trash2,
   UploadCloud
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import type { AuditDocumentType, AuditFlowType, AuditProfile, AuditRun } from '../types';
 import { AuditDocumentPreview } from './AuditDocumentPreview';
-import { ApprovalStatusBadge, AuditStatusBadge } from './AuditStatusBadge';
+import { ApprovalStatusBadge, AuditStatusBadge, statusTone } from './AuditStatusBadge';
 import { RadialProgress } from './AuditVisuals';
 
 interface DraftDocument {
@@ -105,9 +104,7 @@ export const NewAuditView: React.FC<NewAuditViewProps> = ({
   onSubmitAudit
 }) => {
   const isEnterprise = profile.plan_tier === 'enterprise';
-  const [referenceKey, setReferenceKey] = useState(
-    () => `${flowType === 'sales' ? 'SALES' : 'PUR'}-${Date.now().toString().slice(-6)}`
-  );
+  const [referenceKey, setReferenceKey] = useState('');
   const [docs, setDocs] = useState<DraftDocument[]>(() => defaultDocsForFlow(flowType));
   const [submitting, setSubmitting] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -131,7 +128,7 @@ export const NewAuditView: React.FC<NewAuditViewProps> = ({
       });
       return defaultDocsForFlow(flowType);
     });
-    setReferenceKey(`${flowType === 'sales' ? 'SALES' : 'PUR'}-${Date.now().toString().slice(-6)}`);
+    setReferenceKey('');
   }, [flowType]);
 
   const availableDocTypes = useMemo(() => {
@@ -246,88 +243,6 @@ export const NewAuditView: React.FC<NewAuditViewProps> = ({
     });
   };
 
-  const loadPreset = (variant: 'clean' | 'critical') => {
-    if (flowType === 'sales') {
-      setReferenceKey(`SALES-${Date.now().toString().slice(-5)}`);
-      setDocs([
-        {
-          localId: 'p-so',
-          doc_type: 'sales_order',
-          source_mode: 'manual',
-          fields: {
-            doc_number: 'SO-2026-88',
-            doc_date: '2026-12-09',
-            party_name: 'MedCore Pharma Ltd',
-            product_description: 'Ascorbic Acid Granules',
-            quantity: '1000',
-            uom: 'PCS',
-            unit_rate: '25',
-            total_amount: '25000'
-          },
-          customFields: {}
-        },
-        {
-          localId: 'p-si',
-          doc_type: 'sales_invoice',
-          source_mode: 'manual',
-          fields: {
-            doc_number: 'SINV-440',
-            so_number: 'SO-2026-88',
-            doc_date: '2026-12-10',
-            party_name: 'MedCore Pharma Limited',
-            quantity: variant === 'critical' ? '1350' : '1000',
-            uom: 'PCS',
-            unit_rate: variant === 'critical' ? '28' : '25',
-            total_amount: variant === 'critical' ? '37800' : '25000'
-          },
-          customFields: {}
-        }
-      ]);
-      return;
-    }
-
-    setReferenceKey(`PUR-${Date.now().toString().slice(-5)}`);
-    setDocs([
-      {
-        localId: 'p-po',
-        doc_type: 'po',
-        source_mode: 'manual',
-        fields: {
-          doc_number: 'PO-101',
-          doc_date: '24-May-26',
-          party_name: 'Apex Alloys Pvt Ltd',
-          party_tax_id: '27AABCA1234F1Z5',
-          classification_code: '721420',
-          product_description: 'MS Angle',
-          quantity: '10',
-          uom: 'MT',
-          unit_rate: '50000',
-          total_amount: '500000'
-        },
-        customFields: {}
-      },
-      {
-        localId: 'p-inv',
-        doc_type: 'invoice',
-        source_mode: 'manual',
-        fields: {
-          doc_number: 'INV-9001',
-          doc_date: '24/05/2026',
-          party_name: 'Apex Alloys Private Limited',
-          party_tax_id: variant === 'critical' ? '29WRONG9999X1Z9' : '27AABCA1234F1Z5',
-          traceability_key: `BATCH-${Date.now().toString().slice(-4)}`,
-          classification_code: '721420',
-          product_description: 'Mild Steel Angle',
-          quantity: '10000',
-          uom: 'KG',
-          unit_rate: variant === 'critical' ? '58' : '50',
-          total_amount: variant === 'critical' ? '580000' : '500000'
-        },
-        customFields: {}
-      }
-    ]);
-  };
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
@@ -419,20 +334,14 @@ export const NewAuditView: React.FC<NewAuditViewProps> = ({
             <label className="block text-xs text-slate-400 mb-1">Audit Reference Key</label>
             <input
               type="text"
-              required
               value={referenceKey}
               onChange={(e) => setReferenceKey(e.target.value)}
+              placeholder="Auto from extracted doc (optional)"
               className="liquid-glass-input w-full rounded-lg px-3 py-2 text-xs font-mono"
             />
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
-            <button type="button" onClick={() => loadPreset('clean')} className="btn-secondary px-3 py-2 rounded-lg text-xs flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-emerald-400" /> Clean {flowType === 'purchase' ? 'Purchase' : 'Sales'} Sample
-            </button>
-            <button type="button" onClick={() => loadPreset('critical')} className="btn-secondary px-3 py-2 rounded-lg text-xs flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-rose-400" /> Critical Mismatch Sample
-            </button>
             <button type="button" onClick={addDoc} className="btn-secondary px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-1.5">
               <Plus className="w-3.5 h-3.5" /> Add Document
             </button>
@@ -626,7 +535,7 @@ export const NewAuditView: React.FC<NewAuditViewProps> = ({
                     <span className="text-xs font-mono text-slate-400 tabular-nums">{elapsedSec}s</span>
                   </div>
                   <h3 className="text-base font-bold text-white mt-0.5 truncate">
-                    Verifying {referenceKey}
+                    Verifying {referenceKey || `${flowType === 'sales' ? 'Sales' : 'Purchase'} Audit`}
                   </h3>
                   <p className="text-xs text-slate-400 mt-0.5">
                     Please keep this tab open while documents are extracted and cross-checked.
@@ -714,14 +623,7 @@ export const NewAuditView: React.FC<NewAuditViewProps> = ({
               </thead>
               <tbody>
                 {recentRuns.map((r) => {
-                  const accent =
-                    r.overall_status === 'critical' || r.overall_status === 'mismatch'
-                      ? 'crit'
-                      : r.overall_status === 'partial_match'
-                        ? 'rev'
-                        : r.overall_status === 'match'
-                          ? 'ok'
-                          : 'pend';
+                  const accent = statusTone(r.overall_status);
                   const score = Math.max(0, Math.min(100, Number(r.audit_score || 0)));
                   return (
                     <tr key={r.id} data-accent={accent} onClick={() => onSelectRun(r.id)} className="cursor-pointer">

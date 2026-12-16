@@ -315,7 +315,8 @@ export const MiniColumnChart: React.FC<{
 
   const barTone = (status?: string, value?: number) => {
     if (status === 'critical') return 'from-[#ff5a6e] to-rose-400';
-    if (status === 'mismatch') return 'from-rose-500 to-[#f5b83d]';
+    if (status === 'mismatch') return 'from-[#fb923c] to-orange-300';
+    if (status === 'missing') return 'from-[#c084fc] to-purple-300';
     if (status === 'partial_match') return 'from-[#f5b83d] to-yellow-300';
     if ((value ?? 0) >= 85 || status === 'match') return 'from-[#2f5fe8] to-[#8db4ff]';
     return 'from-[#4d7cff] to-cyan-300';

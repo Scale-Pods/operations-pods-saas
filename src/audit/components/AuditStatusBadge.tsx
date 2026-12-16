@@ -1,15 +1,24 @@
 import React from 'react';
 import type { AuditApprovalStatus, AuditCheckStatus, AuditOverallStatus, AuditRiskTier } from '../types';
 
-const STATUS_STYLES: Record<string, { label: string; tone: string }> = {
+export type P3StatusTone = 'ok' | 'rev' | 'mis' | 'crit' | 'miss' | 'pend';
+
+const STATUS_STYLES: Record<string, { label: string; tone: P3StatusTone }> = {
   match: { label: 'Match', tone: 'ok' },
+  matched: { label: 'Matched', tone: 'ok' },
   partial_match: { label: 'Review', tone: 'rev' },
-  mismatch: { label: 'Mismatch', tone: 'crit' },
+  warning: { label: 'Warning', tone: 'rev' },
+  different: { label: 'Different', tone: 'rev' },
+  mismatch: { label: 'Mismatch', tone: 'mis' },
   critical: { label: 'Critical', tone: 'crit' },
   held_quota: { label: 'Held (Quota)', tone: 'pend' },
   pending: { label: 'Pending', tone: 'pend' },
-  missing: { label: 'Missing', tone: 'crit' }
+  missing: { label: 'Missing', tone: 'miss' }
 };
+
+export function statusTone(status: string): P3StatusTone {
+  return (STATUS_STYLES[status] || STATUS_STYLES.pending).tone;
+}
 
 export const AuditStatusBadge: React.FC<{ status: AuditOverallStatus | AuditCheckStatus | string }> = ({ status }) => {
   const cfg = STATUS_STYLES[status] || STATUS_STYLES.pending;

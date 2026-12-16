@@ -33,7 +33,9 @@ import {
   fetchAuditProfile,
   fetchAuditRunDetail,
   fetchAuditTenants,
+  markAuditAlertsRead,
   provisionOrgAudit,
+  pullAuditGstDirect,
   reconcileAuditGst,
   resolveAuditException,
   saveAuditProfile
@@ -47,6 +49,7 @@ import type {
   AuditDocumentType,
   AuditException,
   AuditGstRecord,
+  AuditInternalAlert,
   AuditLegalEntity,
   AuditMasterItem,
   AuditMasterParty,
@@ -113,6 +116,8 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
   const [metrics, setMetrics] = useState<AuditDashboardMetrics>(EMPTY_METRICS);
   const [runs, setRuns] = useState<AuditRun[]>([]);
   const [exceptions, setExceptions] = useState<AuditException[]>([]);
+  const [alerts, setAlerts] = useState<AuditInternalAlert[]>([]);
+  const [alertsOpen, setAlertsOpen] = useState(false);
   const [analytics, setAnalytics] = useState<AuditAnalyticsResponse | null>(null);
   const [gstHistory, setGstHistory] = useState<AuditGstRecord[]>([]);
   const [gstPeriods, setGstPeriods] = useState<string[]>([]);
@@ -169,6 +174,7 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
           setMetrics(dashRes.metrics);
           setRuns(dashRes.runs);
           setExceptions(dashRes.exceptions);
+          setAlerts(dashRes.alerts || []);
           setQuota(dashRes.quota);
         } else if (dashRes.error) {
           setBanner({ ok: false, text: dashRes.error });
@@ -182,6 +188,7 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
         setMetrics(EMPTY_METRICS);
         setRuns([]);
         setExceptions([]);
+        setAlerts([]);
         setAnalytics(null);
         setGstHistory([]);
         setGstPeriods([]);
@@ -199,6 +206,13 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
     setSelectedRunDetail(null);
     loadOrgWorkspace(selectedTenant);
   }, [selectedTenant?.id, selectedTenant?.p3_provisioned, loadOrgWorkspace]);
+
+  useEffect(() => {
+    if (!banner) return;
+    const ms = banner.ok ? 4500 : 7500;
+    const timer = window.setTimeout(() => setBanner(null), ms);
+    return () => window.clearTimeout(timer);
+  }, [banner]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -264,6 +278,9 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
       setBanner({ ok: false, text: res.error || 'Failed to update plan.' });
     }
   };
+
+  const unreadAlertsCount = alerts.filter((a) => !a.read).length;
+  const bellCount = unreadAlertsCount + metrics.open_exceptions;
 
   const purchaseCount = runs.filter((r) => r.audit_type === 'purchase').length;
   const salesCount = runs.filter((r) => r.audit_type === 'sales').length;
@@ -432,6 +449,7 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
                     key={id}
                     type="button"
                     onClick={() => {
+                      setBanner(null);
                       setSelectedRunDetail(null);
                       setActiveTab(id);
                       setSidebarOpen(false);
@@ -538,20 +556,89 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
           >
             {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </button>
-          <button
-            type="button"
-            aria-label="View open exceptions"
-            onClick={() => {
-              setSelectedRunDetail(null);
-              setActiveTab('exceptions');
-            }}
-            className="btn-secondary relative w-10 h-10 rounded-[13px] grid place-items-center"
-          >
-            <Bell className="w-4 h-4" />
-            {metrics.open_exceptions > 0 && (
-              <span className="absolute top-2 right-2.5 w-2 h-2 rounded-full bg-[#ff5a6e] shadow-[0_0_8px_#ff5a6e]" />
+          <div className="relative">
+            <button
+              type="button"
+              aria-label="Internal Alerts Center"
+              onClick={() => setAlertsOpen((v) => !v)}
+              className="btn-secondary relative w-10 h-10 rounded-[13px] grid place-items-center"
+            >
+              <Bell className="w-4 h-4" />
+              {bellCount > 0 && (
+                <span className="absolute top-2 right-2.5 w-2 h-2 rounded-full bg-[#ff5a6e] shadow-[0_0_8px_#ff5a6e]" />
+              )}
+            </button>
+
+            {alertsOpen && (
+              <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-2xl border border-[var(--p3-line2)] bg-[#0c1428] shadow-2xl z-50 overflow-hidden">
+                <div className="px-4 py-3 border-b border-[var(--p3-line)] flex items-center justify-between">
+                  <div>
+                    <p className="text-xs font-bold text-white">Internal Alerts ({unreadAlertsCount} unread)</p>
+                    <p className="text-[10.5px] text-[#5b76aa]">Quota warnings, held runs, exceptions & approvals</p>
+                  </div>
+                  {alerts.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!selectedTenant) return;
+                        const res = await markAuditAlertsRead({ orgId: selectedTenant.id, orgSlug: selectedTenant.org_slug, markAll: true });
+                        if (res.success && res.alerts) setAlerts(res.alerts);
+                      }}
+                      className="text-[11px] text-[#8db4ff] hover:text-white"
+                    >
+                      Mark all read
+                    </button>
+                  )}
+                </div>
+                <div className="max-h-72 overflow-y-auto divide-y divide-[var(--p3-line)]">
+                  {alerts.length === 0 ? (
+                    <div className="p-5 text-center text-xs text-[#8da5d6]">No internal alerts yet.</div>
+                  ) : (
+                    alerts.slice(0, 15).map((al) => (
+                      <div key={al.id} className={`p-3 text-xs space-y-1 ${al.read ? 'opacity-70' : 'bg-[rgba(77,124,255,0.06)]'}`}>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className={`font-semibold ${al.severity === 'critical' ? 'text-[#ff5a6e]' : al.severity === 'warning' ? 'text-[#f5b83d]' : 'text-[#8db4ff]'}`}>
+                            {al.title}
+                          </span>
+                          <span className="text-[10px] text-[#5b76aa] shrink-0">{new Date(al.created_at).toLocaleTimeString()}</span>
+                        </div>
+                        <p className="text-[11px] text-[#8da5d6]">{al.message}</p>
+                        {al.run_id && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAlertsOpen(false);
+                              openRunDetail(al.run_id!);
+                            }}
+                            className="text-[11px] text-cyan-300 hover:underline"
+                          >
+                            Inspect run →
+                          </button>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+                <div className="px-4 py-2.5 border-t border-[var(--p3-line)] flex items-center justify-between bg-[rgba(7,13,28,0.6)]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAlertsOpen(false);
+                      setBanner(null);
+                      setSelectedRunDetail(null);
+                      setActiveTab('exceptions');
+                    }}
+                    className="text-[11px] font-semibold text-white hover:text-[#8db4ff]"
+                  >
+                    Open Exceptions Queue ({metrics.open_exceptions})
+                  </button>
+                  <button type="button" onClick={() => setAlertsOpen(false)} className="text-[11px] text-[#5b76aa] hover:text-white">
+                    Close
+                  </button>
+                </div>
+              </div>
             )}
-          </button>
+          </div>
         </div>
       </header>
 
@@ -580,11 +667,54 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
               </button>
               <button
                 type="button"
-                onClick={() => setActiveTab('purchase')}
+                onClick={() => {
+                  setBanner(null);
+                  setActiveTab('purchase');
+                }}
                 className="glass-btn-primary px-5 h-10 rounded-[13px] text-xs inline-flex items-center gap-2"
               >
                 <Plus className="w-4 h-4" />
                 New audit
+              </button>
+            </div>
+          </div>
+        )}
+        {(quota.alert_80_pct || (quota.pool_limit > 0 && quota.remaining === 0)) && !loading && profile && profile.plan_tier !== 'free' && profile.plan_tier !== 'basic' && (
+          <div
+            role="alert"
+            className={`p-3.5 rounded-xl border text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+              quota.remaining === 0
+                ? 'bg-rose-500/12 border-rose-500/40 text-rose-200'
+                : 'bg-amber-500/12 border-amber-500/40 text-amber-200'
+            }`}
+          >
+            <div>
+              <p className="font-semibold">
+                {quota.remaining === 0
+                  ? 'Monthly Page Quota Exhausted (100%)'
+                  : `80%+ Page Quota Alert (${quota.usage_pct}% of monthly pool used)`}
+              </p>
+              <p className="opacity-85 mt-0.5">
+                {quota.remaining === 0
+                  ? 'New OCR runs will be held (never discarded) until monthly reset or top-up.'
+                  : `${quota.pool_used.toLocaleString()} of ${quota.pool_limit.toLocaleString()} monthly pages processed (${quota.remaining.toLocaleString()} left including top-ups).`}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {profile.plan_tier !== 'enterprise' && (
+                <button type="button" onClick={() => handlePlanChange('enterprise')} className="btn-secondary px-3 py-1.5 rounded-lg text-xs font-semibold">
+                  Upgrade Plan
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedRunDetail(null);
+                  setActiveTab('rules');
+                }}
+                className="btn-ghost px-2.5 py-1.5 rounded-lg text-xs underline"
+              >
+                Quota & Billing Info
               </button>
             </div>
           </div>
@@ -634,7 +764,10 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
             exceptions={selectedRunDetail.exceptions}
             approvals={selectedRunDetail.approvals}
             gst={selectedRunDetail.gst}
-            onBack={() => setSelectedRunDetail(null)}
+            onBack={() => {
+              setBanner(null);
+              setSelectedRunDetail(null);
+            }}
             onCorrectDocument={async (payload) => {
               if (!selectedTenant) return;
               const res = await correctAuditDocument({
@@ -758,9 +891,25 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
         ) : activeTab === 'gst' ? (
           <AuditGstView
             planTier={profile?.plan_tier || 'growth'}
+            gstConfig={profile?.gst_config}
             savedHistory={gstHistory}
             savedPeriods={gstPeriods}
             onOpenRun={openRunDetail}
+            onDirectPull={async (payload) => {
+              if (!selectedTenant) return null;
+              const res = await pullAuditGstDirect({
+                orgId: selectedTenant.id,
+                orgSlug: selectedTenant.org_slug,
+                legalEntityId: entities[0]?.id,
+                ...payload
+              });
+              if (!res.success) {
+                setBanner({ ok: false, text: res.error || 'GST direct pull failed.' });
+                return null;
+              }
+              setBanner({ ok: true, text: `Direct GST pull reconciled (${res.summary?.matched || 0} matched).` });
+              return res;
+            }}
             onRefreshHistory={async (filters) => {
               if (!selectedTenant) return;
               const res = await fetchAuditGstHistory({
@@ -796,6 +945,7 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
             entities={entities}
             stockBooks={stockBooks}
             profile={profile}
+            quota={quota}
             documentTypes={documentTypes}
             masterParties={masterParties}
             masterItems={masterItems}
