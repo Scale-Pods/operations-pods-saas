@@ -914,7 +914,7 @@ test('parseGstWorkbook parses multi-sheet official Form GSTR-2B workbooks and re
   assert.equal(recon.summary.missing, 3);
 });
 
-test('runAuditExecute auto-derives reference_key from extracted document number when omitted', async () => {
+test('runAuditExecute auto-generates serial PUR-XX / SALES-XX reference keys and stores extracted keys with duplicate checks', async () => {
   const orgId = '55555555-5555-5555-5555-555555555555';
   const fakeDb = createFakeAuditSupabase({
     crr_organizations: [{ id: orgId, organization_name: 'Tenant Epsilon', currency: 'INR', settings: { org_slug: 'epsilon' } }],
@@ -935,7 +935,7 @@ test('runAuditExecute auto-derives reference_key from extracted document number 
   });
   setAuditSupabaseClient(fakeDb);
 
-  const res = await runAuditExecute({
+  const res1 = await runAuditExecute({
     orgId,
     orgSlug: 'epsilon',
     auditType: 'purchase',
@@ -955,8 +955,51 @@ test('runAuditExecute auto-derives reference_key from extracted document number 
     ]
   });
 
-  assert.equal(res.success, true);
-  assert.equal(res.run.reference_key, 'INV-AUTO-999');
+  assert.equal(res1.success, true);
+  assert.equal(res1.run.reference_key, 'PUR-01');
+  assert.equal(res1.run.metadata.extracted_reference_key, 'INV-AUTO-999');
+  assert.equal(res1.run.metadata.is_duplicate_extracted_key, false);
+
+  // Second purchase run increments to PUR-02 and flags duplicate extracted key INV-AUTO-999
+  const res2 = await runAuditExecute({
+    orgId,
+    orgSlug: 'epsilon',
+    auditType: 'purchase',
+    sourceMode: 'manual',
+    referenceKey: '',
+    documents: [
+      {
+        doc_type: 'invoice',
+        source_mode: 'manual',
+        extracted_header: { doc_number: 'INV-AUTO-999', party_name: 'Vendor X', quantity: 10, total_amount: 1000 }
+      }
+    ]
+  });
+
+  assert.equal(res2.success, true);
+  assert.equal(res2.run.reference_key, 'PUR-02');
+  assert.equal(res2.run.metadata.extracted_reference_key, 'INV-AUTO-999');
+  assert.equal(res2.run.metadata.is_duplicate_extracted_key, true);
+  assert.equal(res2.exceptions.some((e) => e.severity === 'critical'), true);
+
+  // Sales audit starts its own serial SALES-01 and stores extracted sales invoice number
+  const res3 = await runAuditExecute({
+    orgId,
+    orgSlug: 'epsilon',
+    auditType: 'sales',
+    sourceMode: 'manual',
+    referenceKey: '',
+    documents: [
+      {
+        doc_type: 'sales_invoice',
+        source_mode: 'manual',
+        extracted_header: { doc_number: 'SINV-101', party_name: 'Buyer Y', quantity: 5, total_amount: 500 }
+      }
+    ]
+  });
+  assert.equal(res3.success, true);
+  assert.equal(res3.run.reference_key, 'SALES-01');
+  assert.equal(res3.run.metadata.extracted_reference_key, 'SINV-101');
 });
 
 test('auditData: 80% quota alert, top-up pack ceiling, internal alerts read, and decision validation', async () => {
@@ -1132,4 +1175,125 @@ test('runAuditGstDirectPull validates permissions/GSP config and reconciles live
     if (prevGspUrl === undefined) delete process.env.GST_GSP_API_URL;
     else process.env.GST_GSP_API_URL = prevGspUrl;
   }
+});
+
+test('runAuditExecute returns structured failure message when document extraction fails', async () => {
+  const orgId = '88888888-8888-8888-8888-888888888888';
+  const fakeDb = createFakeAuditSupabase({
+    crr_organizations: [{ id: orgId, organization_name: 'Tenant Theta', currency: 'INR', settings: { org_slug: 'theta' } }],
+    audit_legal_entities: [{ id: 'le-t', organisation_id: orgId, entity_code: 'PRIMARY', legal_name: 'Tenant Theta', is_default: true }],
+    audit_stock_books: [{ id: 'sb-t', organisation_id: orgId, legal_entity_id: 'le-t', book_code: 'MAIN', is_default: true }],
+    audit_profiles: [
+      { id: 'prof-t', organisation_id: orgId, legal_entity_id: 'le-t', stock_book_id: 'sb-t', plan_tier: 'enterprise', enabled_flows: { purchase: true, sales: true } }
+    ],
+    audit_document_types: [],
+    audit_master_parties: [],
+    audit_master_items: [],
+    audit_usage_ledger: [],
+    org_theta_audit_documents: []
+  });
+  setAuditSupabaseClient(fakeDb);
+
+  const res = await runAuditExecute({
+    orgId,
+    orgSlug: 'theta',
+    auditType: 'purchase',
+    sourceMode: 'ocr',
+    anthropicKey: '',
+    documents: [{ doc_type: 'invoice', source_mode: 'ocr', rawText: 'Sample unreadable scan without key' }]
+  });
+  assert.equal(res.success, false);
+  assert.match(res.error, /invoice/i);
+});
+
+test('runAuditExecute and callAnthropicOcr honor AbortSignal to cancel mid-extraction without consuming quota or saving runs', async () => {
+  const orgId = '99999999-9999-9999-9999-999999999999';
+  const fakeDb = createFakeAuditSupabase({
+    crr_organizations: [{ id: orgId, organization_name: 'Tenant Iota', currency: 'INR', settings: { org_slug: 'iota' } }],
+    audit_legal_entities: [{ id: 'le-i', organisation_id: orgId, entity_code: 'PRIMARY', legal_name: 'Tenant Iota', is_default: true }],
+    audit_stock_books: [{ id: 'sb-i', organisation_id: orgId, legal_entity_id: 'le-i', book_code: 'MAIN', is_default: true }],
+    audit_profiles: [
+      { id: 'prof-i', organisation_id: orgId, legal_entity_id: 'le-i', stock_book_id: 'sb-i', plan_tier: 'enterprise', enabled_flows: { purchase: true, sales: true } }
+    ],
+    audit_document_types: [],
+    audit_master_parties: [],
+    audit_master_items: [],
+    audit_usage_ledger: [],
+    org_iota_audit_runs: [],
+    org_iota_audit_documents: []
+  });
+  setAuditSupabaseClient(fakeDb);
+
+  const ac = new AbortController();
+  ac.abort();
+  const res = await runAuditExecute(
+    {
+      orgId,
+      orgSlug: 'iota',
+      auditType: 'purchase',
+      sourceMode: 'manual',
+      documents: [{ doc_type: 'invoice', source_mode: 'manual', extracted_header: { doc_number: 'INV-CANCEL-1' } }]
+    },
+    { signal: ac.signal }
+  );
+
+  assert.equal(res.success, false);
+  assert.equal(res.cancelled, true);
+  assert.equal(fakeDb.tables.org_iota_audit_runs.length, 0);
+  assert.equal(fakeDb.tables.audit_usage_ledger.length, 0);
+});
+
+test('concurrent runAuditExecute calls serialize persist lock to catch duplicate keys, bump serial refs, and preserve all internal alerts', async () => {
+  const orgId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+  const fakeDb = createFakeAuditSupabase({
+    crr_organizations: [{ id: orgId, organization_name: 'Tenant Kappa', currency: 'INR', settings: { org_slug: 'kappa' } }],
+    audit_legal_entities: [{ id: 'le-k', organisation_id: orgId, entity_code: 'PRIMARY', legal_name: 'Tenant Kappa', is_default: true }],
+    audit_stock_books: [{ id: 'sb-k', organisation_id: orgId, legal_entity_id: 'le-k', book_code: 'MAIN', is_default: true }],
+    audit_profiles: [
+      { id: 'prof-k', organisation_id: orgId, legal_entity_id: 'le-k', stock_book_id: 'sb-k', plan_tier: 'enterprise', enabled_flows: { purchase: true, sales: true }, settings: {} }
+    ],
+    audit_document_types: [],
+    audit_master_parties: [],
+    audit_master_items: [],
+    audit_usage_ledger: [],
+    org_kappa_audit_runs: [],
+    org_kappa_audit_documents: [],
+    org_kappa_audit_checks: [],
+    org_kappa_audit_exceptions: [],
+    org_kappa_audit_approvals: []
+  });
+  setAuditSupabaseClient(fakeDb);
+
+  const [r1, r2] = await Promise.all([
+    runAuditExecute({
+      orgId,
+      orgSlug: 'kappa',
+      auditType: 'purchase',
+      sourceMode: 'manual',
+      referenceKey: 'PUR-01',
+      documents: [{ doc_type: 'invoice', source_mode: 'manual', extracted_header: { doc_number: 'INV-RACE-500', party_name: 'Vendor K', quantity: 10, total_amount: 600000 } }]
+    }),
+    runAuditExecute({
+      orgId,
+      orgSlug: 'kappa',
+      auditType: 'purchase',
+      sourceMode: 'manual',
+      referenceKey: 'PUR-01',
+      documents: [{ doc_type: 'invoice', source_mode: 'manual', extracted_header: { doc_number: 'INV-RACE-500', party_name: 'Vendor K', quantity: 10, total_amount: 600000 } }]
+    })
+  ]);
+
+  assert.equal(r1.success, true);
+  assert.equal(r2.success, true);
+  const refs = [r1.run.reference_key, r2.run.reference_key].sort();
+  assert.deepEqual(refs, ['PUR-01', 'PUR-02']);
+
+  // Exactly one of the two simultaneous runs catches the duplicate extracted key INV-RACE-500
+  const dupFlags = [r1.run.metadata.is_duplicate_extracted_key, r2.run.metadata.is_duplicate_extracted_key].sort();
+  assert.deepEqual(dupFlags, [false, true]);
+
+  // Internal alerts from both concurrent runs are preserved in profile settings without overwrite
+  const savedAlerts = fakeDb.tables.audit_profiles[0].settings.internal_alerts || [];
+  assert.equal(savedAlerts.some((a) => a.title.includes('PUR-01')), true);
+  assert.equal(savedAlerts.some((a) => a.title.includes('PUR-02')), true);
 });

@@ -73,7 +73,7 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
       if (statusFilter !== 'all' && r.overall_status !== statusFilter) return false;
       if (riskFilter !== 'all' && r.risk_tier !== riskFilter) return false;
       if (q) {
-        const hay = `${r.reference_key || ''} ${r.p4_traceability_key || ''} ${r.summary || ''}`.toLowerCase();
+        const hay = `${r.reference_key || ''} ${r.metadata?.extracted_reference_key || ''} ${r.p4_traceability_key || ''} ${r.summary || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -445,9 +445,15 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
                       className="cursor-pointer"
                     >
                       <td>
-                        <div className="p3-font-display text-[13.5px] font-bold text-white">{run.reference_key}</div>
+                        <div className="p3-font-display text-[13.5px] font-bold text-white flex items-center gap-2 flex-wrap">
+                          <span>{run.reference_key}</span>
+                          {run.metadata?.is_duplicate_extracted_key && (
+                            <span className="p3-chip crit text-[10px]">Duplicate Doc</span>
+                          )}
+                        </div>
                         <div className="text-[11px] text-[#5b76aa] mt-0.5 font-mono">
-                          {run.p4_traceability_key ? `Key · ${run.p4_traceability_key}` : `${run.source_mode.toUpperCase()} ingest`}
+                          {run.metadata?.extracted_reference_key ? `Doc · ${run.metadata.extracted_reference_key}` : `${run.source_mode.toUpperCase()} ingest`}
+                          {run.p4_traceability_key ? ` · Key · ${run.p4_traceability_key}` : ''}
                         </div>
                       </td>
                       <td>

@@ -98,10 +98,22 @@ export async function handleApi(req, res) {
   if (!handler) return send(res, 404, { success: false, error: 'This feature is not available yet.' });
   if (req.method !== 'POST') return send(res, 405, { success: false, error: 'Method not allowed' });
 
+  const ac = new AbortController();
+  const onClose = () => {
+    if (!res.writableEnded) ac.abort();
+  };
+  res.on('close', onClose);
+
   try {
-    const result = await handler(await readPayload(req));
-    send(res, result.success ? 200 : 400, result);
+    const result = await handler(await readPayload(req), { signal: ac.signal });
+    if (!res.writableEnded && !ac.signal.aborted) {
+      send(res, result.success ? 200 : 400, result);
+    }
   } catch (err) {
-    send(res, 500, { success: false, error: err?.message || 'Internal server error' });
+    if (!res.writableEnded && !ac.signal.aborted) {
+      send(res, 500, { success: false, error: err?.message || 'Internal server error' });
+    }
+  } finally {
+    res.off('close', onClose);
   }
 }

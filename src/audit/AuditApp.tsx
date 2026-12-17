@@ -48,6 +48,7 @@ import type {
   AuditDocumentRecord,
   AuditDocumentType,
   AuditException,
+  AuditFlowType,
   AuditGstRecord,
   AuditInternalAlert,
   AuditLegalEntity,
@@ -66,6 +67,7 @@ import { AuditExceptionsView } from './components/AuditExceptionsView';
 import { AuditHistoryAnalyticsView } from './components/AuditHistoryAnalyticsView';
 import { AuditRulesSetupView } from './components/AuditRulesSetupView';
 import { AuditGstView } from './components/AuditGstView';
+import { AuditExtractionMonitor, type BackgroundAuditJob } from './components/AuditExtractionMonitor';
 
 export type AuditTab = 'dashboard' | 'purchase' | 'sales' | 'exceptions' | 'history' | 'gst' | 'rules';
 
@@ -118,6 +120,12 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
   const [exceptions, setExceptions] = useState<AuditException[]>([]);
   const [alerts, setAlerts] = useState<AuditInternalAlert[]>([]);
   const [alertsOpen, setAlertsOpen] = useState(false);
+  const [bgJobs, setBgJobs] = useState<BackgroundAuditJob[]>([]);
+  const bgJobsRef = useRef<BackgroundAuditJob[]>([]);
+  bgJobsRef.current = bgJobs;
+  const jobControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const [jobNowMs, setJobNowMs] = useState(() => Date.now());
+  const [latestSubmitError, setLatestSubmitError] = useState<{ flow: AuditFlowType; message: string } | null>(null);
   const [analytics, setAnalytics] = useState<AuditAnalyticsResponse | null>(null);
   const [gstHistory, setGstHistory] = useState<AuditGstRecord[]>([]);
   const [gstPeriods, setGstPeriods] = useState<string[]>([]);
@@ -215,6 +223,13 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
   }, [banner]);
 
   useEffect(() => {
+    if (!bgJobs.some((j) => j.status === 'running')) return;
+    setJobNowMs(Date.now());
+    const timer = window.setInterval(() => setJobNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [bgJobs]);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -238,6 +253,7 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
         approvals: res.approvals,
         gst: res.gst
       });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     } else if (res.error) {
       setBanner({ ok: false, text: res.error });
     }
@@ -278,6 +294,26 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
       setBanner({ ok: false, text: res.error || 'Failed to update plan.' });
     }
   };
+
+  const nextSuggestedRef = useCallback(
+    (flow: AuditFlowType) => {
+      const prefix = flow === 'sales' ? 'SALES' : 'PUR';
+      const re = new RegExp(`^${prefix}-(\\d+)$`, 'i');
+      let max = 0;
+      for (const r of runs) {
+        const m = String(r.reference_key || '').trim().match(re);
+        if (m) max = Math.max(max, Number(m[1]) || 0);
+      }
+      for (const j of bgJobs) {
+        if (j.status === 'running') {
+          const m = String(j.label || '').trim().match(re);
+          if (m) max = Math.max(max, Number(m[1]) || 0);
+        }
+      }
+      return `${prefix}-${String(max + 1).padStart(2, '0')}`;
+    },
+    [runs, bgJobs]
+  );
 
   const unreadAlertsCount = alerts.filter((a) => !a.read).length;
   const bellCount = unreadAlertsCount + metrics.open_exceptions;
@@ -367,6 +403,7 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
     return runs.filter(
       (r) =>
         r.reference_key.toLowerCase().includes(q) ||
+        (r.metadata?.extracted_reference_key || '').toLowerCase().includes(q) ||
         (r.p4_traceability_key || '').toLowerCase().includes(q) ||
         (r.summary || '').toLowerCase().includes(q) ||
         r.audit_type.toLowerCase().includes(q)
@@ -846,25 +883,128 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
             profile={profile}
             documentTypes={documentTypes}
             recentRuns={runs.filter((r) => r.audit_type === activeTab).slice(0, 6)}
+            suggestedRefKey={nextSuggestedRef(activeTab)}
+            externalError={latestSubmitError?.flow === activeTab ? latestSubmitError.message : ''}
+            onClearExternalError={() => setLatestSubmitError(null)}
             onSelectRun={openRunDetail}
             onUpgradeEnterprise={() => handlePlanChange('enterprise')}
-            onSubmitAudit={async (payload) => {
-              if (!selectedTenant) return;
-              const res = await executeAudit({
-                orgId: selectedTenant.id,
-                orgSlug: selectedTenant.org_slug,
-                legalEntityId: entities[0]?.id,
-                stockBookId: stockBooks[0]?.id,
-                planTier: profile.plan_tier,
-                ...payload
-              });
-              if (res.success && res.run) {
-                setBanner({ ok: true, text: `Audit ${res.run.reference_key} completed (${res.run.overall_status}).` });
-                await loadOrgWorkspace(selectedTenant);
-                await openRunDetail(res.run.id);
-              } else {
-                setBanner({ ok: false, text: res.error || 'Audit execution failed.' });
+            onSubmitAudit={(payload) => {
+              if (!selectedTenant) {
+                const msg = 'Select an organization first before running an audit.';
+                setBanner({ ok: false, text: msg });
+                setLatestSubmitError({ flow: activeTab, message: msg });
+                return;
               }
+              setLatestSubmitError(null);
+              const jobId = `job-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+              const label = payload.referenceKey.trim() || `${payload.auditType === 'sales' ? 'Sales' : 'Purchase'} Audit`;
+              const newJob: BackgroundAuditJob = {
+                id: jobId,
+                auditType: payload.auditType,
+                sourceMode: payload.sourceMode,
+                label,
+                docs: payload.documents.map((d) => ({
+                  doc_type: String(d.doc_type || ''),
+                  fileName: d.fileName ? String(d.fileName) : undefined
+                })),
+                startedAt: Date.now(),
+                status: 'running',
+                minimized: false
+              };
+              const ac = new AbortController();
+              jobControllersRef.current.set(jobId, ac);
+              setBgJobs((prev) => [newJob, ...prev]);
+
+              void (async () => {
+                try {
+                  const res = await executeAudit(
+                    {
+                      orgId: selectedTenant.id,
+                      orgSlug: selectedTenant.org_slug,
+                      legalEntityId: entities[0]?.id,
+                      stockBookId: stockBooks[0]?.id,
+                      planTier: profile.plan_tier,
+                      ...payload
+                    },
+                    { signal: ac.signal }
+                  );
+                  if (ac.signal.aborted || res.cancelled) {
+                    return;
+                  }
+                  const currentJob = bgJobsRef.current.find((j) => j.id === jobId);
+                  const wasMinimized = Boolean(currentJob?.minimized);
+
+                  if (res.success && res.run) {
+                    setBanner({ ok: true, text: `Audit ${res.run.reference_key} completed (${res.run.overall_status}).` });
+                    setAlerts((prev) => [
+                      {
+                        id: `local-${jobId}`,
+                        alert_type: 'approval_pending',
+                        severity: res.run!.overall_status === 'critical' ? 'critical' : 'info',
+                        title: `Extraction Completed: ${res.run!.reference_key}`,
+                        message: `${res.run!.overall_status.toUpperCase()} · Score ${Number(res.run!.audit_score || 0).toFixed(0)}%`,
+                        run_id: res.run!.id,
+                        read: !wasMinimized,
+                        created_at: new Date().toISOString()
+                      },
+                      ...prev
+                    ]);
+
+                    if (wasMinimized) {
+                      setBgJobs((prev) =>
+                        prev.map((j) =>
+                          j.id === jobId
+                            ? { ...j, status: 'completed', finishedAt: Date.now(), run: res.run }
+                            : j
+                        )
+                      );
+                      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+                        new Notification(`Audit Ready: ${res.run.reference_key}`, {
+                          body: `${res.run.overall_status.toUpperCase()} · Score ${Number(res.run.audit_score || 0).toFixed(0)}%`
+                        });
+                      }
+                      await loadOrgWorkspace(selectedTenant);
+                    } else {
+                      setBgJobs((prev) => prev.filter((j) => j.id !== jobId));
+                      setActiveTab('dashboard');
+                      setSelectedRunDetail({
+                        run: res.run,
+                        documents: res.documents || [],
+                        effectiveDocuments: res.documents || [],
+                        checks: res.checks || [],
+                        exceptions: res.exceptions || [],
+                        approvals: [],
+                        gst: []
+                      });
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                      await Promise.all([loadOrgWorkspace(selectedTenant), openRunDetail(res.run.id)]);
+                    }
+                  } else {
+                    const errMsg = res.error || 'Audit execution failed.';
+                    setBanner({ ok: false, text: errMsg });
+                    setLatestSubmitError({ flow: payload.auditType, message: errMsg });
+                    if (wasMinimized) {
+                      setBgJobs((prev) =>
+                        prev.map((j) =>
+                          j.id === jobId
+                            ? { ...j, status: 'failed', finishedAt: Date.now(), error: errMsg }
+                            : j
+                        )
+                      );
+                      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+                        new Notification(`Audit Failed: ${label}`, { body: errMsg });
+                      }
+                    } else {
+                      setBgJobs((prev) => prev.filter((j) => j.id !== jobId));
+                    }
+                    if (res.held) {
+                      await loadOrgWorkspace(selectedTenant);
+                    }
+                  }
+                } finally {
+                  jobControllersRef.current.delete(jobId);
+                }
+              })();
             }}
           />
         ) : activeTab === 'exceptions' ? (
@@ -973,6 +1113,35 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
           </div>
         )}
       </main>
+
+      <AuditExtractionMonitor
+        jobs={bgJobs}
+        nowMs={jobNowMs}
+        onMinimize={(jobId) =>
+          setBgJobs((prev) => prev.map((j) => (j.id === jobId ? { ...j, minimized: true } : j)))
+        }
+        onExpand={(jobId) =>
+          setBgJobs((prev) => prev.map((j) => (j.id === jobId ? { ...j, minimized: false } : j)))
+        }
+        onCancel={(jobId) => {
+          const ctrl = jobControllersRef.current.get(jobId);
+          ctrl?.abort();
+          jobControllersRef.current.delete(jobId);
+          setBgJobs((prev) => prev.filter((j) => j.id !== jobId));
+          setBanner({ ok: false, text: 'Audit extraction cancelled — token processing stopped.' });
+        }}
+        onOpenRun={async (runId, jobId) => {
+          setBgJobs((prev) => prev.filter((j) => j.id !== jobId));
+          setActiveTab('dashboard');
+          await openRunDetail(runId);
+        }}
+        onRetryFlow={(flow, jobId) => {
+          setBgJobs((prev) => prev.filter((j) => j.id !== jobId));
+          setSelectedRunDetail(null);
+          setActiveTab(flow);
+        }}
+        onDismiss={(jobId) => setBgJobs((prev) => prev.filter((j) => j.id !== jobId))}
+      />
     </div>
   );
 };

@@ -183,6 +183,14 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
           <div>
             <div className="flex items-center gap-2 flex-wrap">
               <h2 className="text-base font-bold text-white font-mono">{run.reference_key}</h2>
+              {run.metadata?.extracted_reference_key && (
+                <span className="text-[11px] px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-200 border border-indigo-400/30 font-mono">
+                  Doc · {run.metadata.extracted_reference_key}
+                </span>
+              )}
+              {run.metadata?.is_duplicate_extracted_key && (
+                <span className="p3-chip crit">Duplicate Extracted Key</span>
+              )}
               <AuditStatusBadge status={run.overall_status} />
               <RiskTierBadge tier={run.risk_tier} />
               <ApprovalStatusBadge

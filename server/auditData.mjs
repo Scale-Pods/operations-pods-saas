@@ -13,6 +13,19 @@ const SLUG_RE = /^[a-z0-9_]{2,32}$/;
 
 let overrideClient = null;
 let defaultClient = null;
+const orgPersistLocks = new Map();
+
+function withOrgPersistLock(lockKey, fn) {
+  const key = String(lockKey || 'default');
+  const prev = orgPersistLocks.get(key) || Promise.resolve();
+  const next = prev.then(() => fn(), () => fn());
+  orgPersistLocks.set(key, next);
+  return next.finally(() => {
+    if (orgPersistLocks.get(key) === next) {
+      orgPersistLocks.delete(key);
+    }
+  });
+}
 
 export function setAuditSupabaseClient(client) {
   overrideClient = client;
@@ -219,17 +232,33 @@ async function pushInternalAlerts({ supabase, profile, alertsToAdd = [], orgId, 
   }));
   if (incoming.length === 0) return profile?.settings?.internal_alerts || [];
 
-  const existing = Array.isArray(profile?.settings?.internal_alerts) ? profile.settings.internal_alerts : [];
-  const nextAlerts = [...incoming, ...existing].slice(0, 50);
-  const nextSettings = { ...(profile?.settings || {}), internal_alerts: nextAlerts };
+  const nextAlerts = await withOrgPersistLock(`alerts:${orgId || profile?.id || 'default'}`, async () => {
+    let baseSettings = profile?.settings || {};
+    if (profile?.id && supabase) {
+      const { data: freshProfile } = await supabase
+        .from('audit_profiles')
+        .select('settings')
+        .eq('id', profile.id)
+        .limit(1)
+        .single();
+      if (freshProfile?.settings && typeof freshProfile.settings === 'object') {
+        baseSettings = freshProfile.settings;
+      }
+    }
 
-  if (profile?.id && supabase) {
-    await supabase
-      .from('audit_profiles')
-      .update({ settings: nextSettings, updated_at: new Date().toISOString() })
-      .eq('id', profile.id);
-    profile.settings = nextSettings;
-  }
+    const existing = Array.isArray(baseSettings.internal_alerts) ? baseSettings.internal_alerts : [];
+    const merged = [...incoming, ...existing].slice(0, 50);
+    const nextSettings = { ...baseSettings, internal_alerts: merged };
+
+    if (profile?.id && supabase) {
+      await supabase
+        .from('audit_profiles')
+        .update({ settings: nextSettings, updated_at: new Date().toISOString() })
+        .eq('id', profile.id);
+      profile.settings = nextSettings;
+    }
+    return merged;
+  });
 
   const webhookTarget = profile?.n8n_webhook_url || process.env.AUDIT_INTERNAL_ALERT_WEBHOOK_URL || '';
   if (webhookTarget) {
@@ -243,6 +272,70 @@ async function pushInternalAlerts({ supabase, profile, alertsToAdd = [], orgId, 
   }
 
   return nextAlerts;
+}
+
+const DOC_REF_PRIORITY = ['invoice', 'sales_invoice', 'po', 'sales_order'];
+
+function readExtractedDocRef(d) {
+  return String(
+    d?.extracted_header?.doc_number ||
+      d?.extracted_header?.invoice_number ||
+      d?.extracted_header?.po_number ||
+      d?.extracted_header?.so_number ||
+      d?.doc_number ||
+      ''
+  ).trim();
+}
+
+function resolveRunKeysAndDuplicates({ explicitRefKey, auditType, extractedDocs, priorDocs, priorRuns }) {
+  const extractedRefDoc =
+    DOC_REF_PRIORITY
+      .map((t) => extractedDocs.find((d) => String(d.doc_type || '').toLowerCase() === t && readExtractedDocRef(d)))
+      .find(Boolean) ||
+    extractedDocs.find((d) => readExtractedDocRef(d));
+  const extractedRefKey = readExtractedDocRef(extractedRefDoc);
+  const extractedDocNumbers = extractedDocs
+    .map((d) => ({ doc_type: String(d.doc_type || '').toLowerCase(), doc_number: readExtractedDocRef(d) }))
+    .filter((d) => d.doc_number);
+
+  const existingRunsList = priorRuns || [];
+  const serialPrefix = auditType === 'sales' ? 'SALES' : 'PUR';
+  const serialRe = new RegExp(`^${serialPrefix}-(\\d+)$`, 'i');
+  const existingRefSet = new Set(existingRunsList.map((r) => String(r.reference_key || '').trim().toUpperCase()));
+  let maxSerial = 0;
+  for (const r of existingRunsList) {
+    const m = String(r.reference_key || '').trim().match(serialRe);
+    if (m) maxSerial = Math.max(maxSerial, Number(m[1]) || 0);
+  }
+  let nextSerial = maxSerial + 1;
+  let generatedSerialRef = `${serialPrefix}-${String(nextSerial).padStart(2, '0')}`;
+  while (existingRefSet.has(generatedSerialRef.toUpperCase())) {
+    nextSerial += 1;
+    generatedSerialRef = `${serialPrefix}-${String(nextSerial).padStart(2, '0')}`;
+  }
+
+  // If user didn't pass a custom key, or two concurrent tabs submitted the same auto-serial prefix, pick next free serial
+  const explicitLooksLikeAutoSerial = serialRe.test(explicitRefKey);
+  const referenceKey =
+    explicitRefKey && !(explicitLooksLikeAutoSerial && existingRefSet.has(explicitRefKey.toUpperCase()))
+      ? explicitRefKey
+      : generatedSerialRef;
+
+  const prior = priorDocs || [];
+  const priorExtractedSet = new Set([
+    ...prior.map((d) => normalizeIdentifier(d.doc_number)).filter(Boolean),
+    ...existingRunsList.map((r) => normalizeIdentifier(r.metadata?.extracted_reference_key)).filter(Boolean)
+  ]);
+  const isDuplicateExtractedKey = Boolean(extractedRefKey && priorExtractedSet.has(normalizeIdentifier(extractedRefKey)));
+
+  return {
+    referenceKey,
+    extractedRefDoc,
+    extractedRefKey,
+    extractedDocNumbers,
+    isDuplicateExtractedKey,
+    prior
+  };
 }
 
 async function computeQuotaSummary(orgId, planTier, settings = {}) {
@@ -589,7 +682,11 @@ export async function runAuditProfileSave(params = {}) {
 /**
  * Ingest documents (from UI upload, manual entry, CSV/XLSX, or n8n webhook) and run audit verification.
  */
-export async function runAuditExecute(params = {}) {
+export async function runAuditExecute(params = {}, context = {}) {
+  const abortSignal = context?.signal || params.signal;
+  if (abortSignal?.aborted) {
+    return { success: false, cancelled: true, error: 'Audit extraction cancelled.' };
+  }
   const ctx = await resolveOrgContext(params);
   if (ctx.error) return fail(ctx.error);
 
@@ -608,51 +705,48 @@ export async function runAuditExecute(params = {}) {
   const sourceMode = String(params.sourceMode || rawDocs[0]?.source_mode || 'ocr').toLowerCase();
   const explicitRefKey = String(params.referenceKey || '').trim();
 
-  const [{ data: docTypes }, { data: masterParties }, { data: masterItems }, { data: priorDocs }] = await Promise.all([
+  const [{ data: docTypes }, { data: masterParties }, { data: masterItems }] = await Promise.all([
     supabase.from('audit_document_types').select('*'),
     supabase.from('audit_master_parties').select('*').eq('organisation_id', ctx.orgId),
-    supabase.from('audit_master_items').select('*').eq('organisation_id', ctx.orgId),
-    supabase.from(tbl.docs).select('id, doc_type, doc_number, traceability_key')
+    supabase.from('audit_master_items').select('*').eq('organisation_id', ctx.orgId)
   ]);
 
-  // 1. Extract / normalize each document
+  // 1. Extract / normalize each document in parallel across concurrent runs
   const extractedDocs = [];
   let totalPagesToCharge = 0;
-  for (const rawDoc of rawDocs) {
+  for (let i = 0; i < rawDocs.length; i += 1) {
+    if (abortSignal?.aborted) {
+      return { success: false, cancelled: true, error: 'Audit extraction cancelled by user.' };
+    }
+    const rawDoc = rawDocs[i];
     const dtSchema = (docTypes || []).find(
       (dt) => dt.code === String(rawDoc.doc_type || '').toLowerCase() && (dt.organisation_id === ctx.orgId || dt.organisation_id === null)
     );
-    const extracted = await extractAuditDocument({
-      doc: { ...rawDoc, source_mode: rawDoc.source_mode || sourceMode },
-      fieldSchema: dtSchema?.field_schema || [],
-      itemSchema: ctx.profile.item_schema || [],
-      anthropicKey: params.anthropicKey,
-      auditType,
-      docTypeLabel: dtSchema?.display_name || ''
-    });
+    let extracted;
+    try {
+      extracted = await extractAuditDocument({
+        doc: { ...rawDoc, source_mode: rawDoc.source_mode || sourceMode },
+        fieldSchema: dtSchema?.field_schema || [],
+        itemSchema: ctx.profile.item_schema || [],
+        anthropicKey: params.anthropicKey,
+        auditType,
+        docTypeLabel: dtSchema?.display_name || '',
+        signal: abortSignal
+      });
+    } catch (err) {
+      if (abortSignal?.aborted || err?.name === 'AbortError') {
+        return { success: false, cancelled: true, error: 'Audit extraction cancelled by user.' };
+      }
+      const label = dtSchema?.display_name || rawDoc.doc_type || `Document #${i + 1}`;
+      return fail(`${label}: ${err?.message || 'Document extraction failed.'}`);
+    }
     totalPagesToCharge += extracted.page_count || 0;
     extractedDocs.push({ ...rawDoc, ...extracted });
   }
 
-  const preferredRefOrder = ['invoice', 'sales_invoice', 'po', 'sales_order'];
-  const getDocRef = (d) =>
-    String(
-      d?.extracted_header?.doc_number ||
-        d?.extracted_header?.invoice_number ||
-        d?.extracted_header?.po_number ||
-        d?.extracted_header?.so_number ||
-        d?.doc_number ||
-        ''
-    ).trim();
-  const extractedRefDoc =
-    preferredRefOrder
-      .map((t) => extractedDocs.find((d) => String(d.doc_type || '').toLowerCase() === t && getDocRef(d)))
-      .find(Boolean) ||
-    extractedDocs.find((d) => getDocRef(d));
-  const referenceKey =
-    explicitRefKey ||
-    getDocRef(extractedRefDoc) ||
-    `${auditType === 'sales' ? 'SALES' : 'PUR'}-${Date.now().toString().slice(-6)}`;
+  if (abortSignal?.aborted) {
+    return { success: false, cancelled: true, error: 'Audit extraction cancelled by user.' };
+  }
 
   // 2. Check & consume document-page credits (manual entry charges 0; held if quota exceeded)
   let quotaResult = await computeQuotaSummary(ctx.orgId, planTier, ctx.profile.settings);
@@ -672,39 +766,61 @@ export async function runAuditExecute(params = {}) {
         topup_ceiling_pages: quotaResult.topup_ceiling_pages
       };
       if (rpcQuota.allowed === false && rpcQuota.reason === 'quota_exceeded') {
-        const { data: heldRun, error: heldErr } = await supabase
-          .from(tbl.runs)
-          .insert({
-            organisation_id: ctx.orgId,
-            legal_entity_id: ctx.entityId,
-            stock_book_id: ctx.stockBookId,
-            audit_type: auditType,
-            reference_key: referenceKey,
-            source_mode: sourceMode,
-            overall_status: 'held_quota',
-            risk_tier: 'medium',
-            audit_score: 0,
-            approval_status: 'pending',
-            summary: `Held: monthly document-page quota exceeded (${rpcQuota.remaining} pages remaining, ${totalPagesToCharge} needed).`,
-            metadata: { pending_documents_count: extractedDocs.length, quota: rpcQuota }
-          })
-          .select('*')
-          .single();
-
-        if (!heldErr && heldRun) {
-          await supabase.from(tbl.approvals).insert({
-            organisation_id: ctx.orgId,
-            legal_entity_id: ctx.entityId,
-            stock_book_id: ctx.stockBookId,
-            audit_run_id: heldRun.id,
-            event_type: 'quota_held',
-            decision: 'info',
-            actor_id: params.actor?.id || 'system',
-            actor_name: params.actor?.name || 'System',
-            comments: 'Audit held pending document-page top-up or monthly reset.',
-            payload: rpcQuota
+        const heldOutcome = await withOrgPersistLock(ctx.orgId, async () => {
+          const [{ data: freshPriorDocs }, { data: freshPriorRuns }] = await Promise.all([
+            supabase.from(tbl.docs).select('id, doc_type, doc_number, traceability_key'),
+            supabase.from(tbl.runs).select('reference_key, audit_type, metadata').eq('organisation_id', ctx.orgId)
+          ]);
+          const keyMeta = resolveRunKeysAndDuplicates({
+            explicitRefKey,
+            auditType,
+            extractedDocs,
+            priorDocs: freshPriorDocs,
+            priorRuns: freshPriorRuns
           });
-        }
+
+          const { data: heldRun, error: heldErr } = await supabase
+            .from(tbl.runs)
+            .insert({
+              organisation_id: ctx.orgId,
+              legal_entity_id: ctx.entityId,
+              stock_book_id: ctx.stockBookId,
+              audit_type: auditType,
+              reference_key: keyMeta.referenceKey,
+              source_mode: sourceMode,
+              overall_status: 'held_quota',
+              risk_tier: 'medium',
+              audit_score: 0,
+              approval_status: 'pending',
+              summary: `Held: monthly document-page quota exceeded (${rpcQuota.remaining} pages remaining, ${totalPagesToCharge} needed).`,
+              metadata: {
+                pending_documents_count: extractedDocs.length,
+                quota: rpcQuota,
+                extracted_reference_key: keyMeta.extractedRefKey,
+                extracted_doc_numbers: keyMeta.extractedDocNumbers,
+                is_duplicate_extracted_key: keyMeta.isDuplicateExtractedKey
+              }
+            })
+            .select('*')
+            .single();
+
+          if (!heldErr && heldRun) {
+            await supabase.from(tbl.approvals).insert({
+              organisation_id: ctx.orgId,
+              legal_entity_id: ctx.entityId,
+              stock_book_id: ctx.stockBookId,
+              audit_run_id: heldRun.id,
+              event_type: 'quota_held',
+              decision: 'info',
+              actor_id: params.actor?.id || 'system',
+              actor_name: params.actor?.name || 'System',
+              comments: 'Audit held pending document-page top-up or monthly reset.',
+              payload: rpcQuota
+            });
+          }
+          return { heldRun, referenceKey: keyMeta.referenceKey };
+        });
+
         await pushInternalAlerts({
           supabase,
           profile: ctx.profile,
@@ -714,9 +830,9 @@ export async function runAuditExecute(params = {}) {
             {
               alert_type: 'quota_held',
               severity: 'critical',
-              title: `Audit Held (Quota Exhausted): ${referenceKey}`,
+              title: `Audit Held (Quota Exhausted): ${heldOutcome.referenceKey}`,
               message: `Inbound ${auditType} run (${totalPagesToCharge} page(s)) was held with ${rpcQuota.remaining} page(s) remaining. Add a top-up pack to continue OCR.`,
-              run_id: heldRun?.id || null
+              run_id: heldOutcome.heldRun?.id || null
             }
           ]
         });
@@ -725,7 +841,7 @@ export async function runAuditExecute(params = {}) {
           held: true,
           error: 'Document page quota reached. Inbound audit has been held (not discarded) until reset or top-up.',
           quota: rpcQuota,
-          run: heldRun || null
+          run: heldOutcome.heldRun || null
         };
       }
     }
@@ -747,139 +863,188 @@ export async function runAuditExecute(params = {}) {
     });
   }
 
-  // 4. Evaluate cross-document rules against existing history
-  const prior = priorDocs || [];
-  const existingKeys = prior.map((d) => d.traceability_key).filter(Boolean);
-  const existingInvoices = prior
-    .filter((d) => d.doc_type === 'invoice' || d.doc_type === 'sales_invoice')
-    .map((d) => d.doc_number)
-    .filter(Boolean);
+  // 4 & 5. Re-read prior docs/runs inside per-org persist lock so concurrent runs never miss duplicates or collide on keys
+  const persistOutcome = await withOrgPersistLock(ctx.orgId, async () => {
+    const [{ data: freshPriorDocs }, { data: freshPriorRuns }] = await Promise.all([
+      supabase.from(tbl.docs).select('id, doc_type, doc_number, traceability_key'),
+      supabase.from(tbl.runs).select('reference_key, audit_type, metadata').eq('organisation_id', ctx.orgId)
+    ]);
 
-  const evaluation = evaluateAuditRun({
-    auditType,
-    planTier,
-    profile: ctx.profile,
-    documents: extractedDocs,
-    masterParties: masterParties || [],
-    masterItems: masterItems || [],
-    existingTraceabilityKeys: existingKeys,
-    existingInvoiceNumbers: existingInvoices
-  });
-
-  // 5. Persist run, documents, checks, exceptions & initial audit event
-  const { data: runRow, error: runErr } = await supabase
-    .from(tbl.runs)
-    .insert({
-      organisation_id: ctx.orgId,
-      legal_entity_id: ctx.entityId,
-      stock_book_id: ctx.stockBookId,
-      audit_type: auditType,
-      reference_key: referenceKey,
-      source_mode: sourceMode,
-      overall_status: evaluation.overall_status,
-      risk_tier: evaluation.risk_tier,
-      audit_score: evaluation.audit_score,
-      approval_status: evaluation.required_approval_levels > 1 ? 'pending_l1' : 'pending',
-      required_approval_levels: evaluation.required_approval_levels,
-      current_approval_level: 0,
-      missing_documents: evaluation.missing_documents,
-      summary: evaluation.summary,
-      ai_recommendation: evaluation.ai_recommendation,
-      p4_handoff_ready: false,
-      p4_traceability_key: evaluation.p4_traceability_key
-    })
-    .select('*')
-    .single();
-
-  if (runErr) return fail(`Could not save audit run: ${runErr.message}`);
-
-  const docRowsToInsert = [];
-  for (const d of extractedDocs) {
-    let storagePath = d.storage_path || '';
-    if (!storagePath && d.fileBase64) {
-      storagePath = await uploadOrgDocumentToStorage(supabase, {
-        orgSlug: ctx.orgSlug,
-        auditType,
-        runId: runRow.id,
-        docType: d.doc_type,
-        fileName: d.fileName,
-        mimeType: d.mimeType,
-        fileBase64: d.fileBase64
-      });
-    }
-    docRowsToInsert.push({
-      organisation_id: ctx.orgId,
-      legal_entity_id: ctx.entityId,
-      stock_book_id: ctx.stockBookId,
-      audit_run_id: runRow.id,
-      doc_type: d.doc_type,
-      doc_number: String(d.extracted_header?.doc_number || d.extracted_header?.invoice_number || ''),
-      doc_date: normalizeDate(d.extracted_header?.doc_date),
-      party_name: String(d.extracted_header?.party_name || ''),
-      party_tax_id: String(d.extracted_header?.party_tax_id || ''),
-      traceability_key: String(d.extracted_header?.traceability_key || ''),
-      total_amount: toNumber(d.extracted_header?.total_amount),
-      currency: String(d.extracted_header?.currency || ctx.org.currency || 'INR'),
-      source_mode: d.source_mode,
-      file_name: d.fileName || '',
-      storage_path: storagePath,
-      page_count: d.page_count || 0,
-      ocr_confidence: d.ocr_confidence,
-      extracted_header: d.extracted_header || {},
-      line_items: d.line_items || [],
-      source_data: d.source_data || {},
-      custom_fields: d.custom_fields || {},
-      is_correction: false,
-      created_by: params.actor?.name || 'system'
+    const {
+      referenceKey,
+      extractedRefDoc,
+      extractedRefKey,
+      extractedDocNumbers,
+      isDuplicateExtractedKey,
+      prior
+    } = resolveRunKeysAndDuplicates({
+      explicitRefKey,
+      auditType,
+      extractedDocs,
+      priorDocs: freshPriorDocs,
+      priorRuns: freshPriorRuns
     });
-  }
 
-  const { data: insertedDocs, error: docErr } = await supabase.from(tbl.docs).insert(docRowsToInsert).select('*');
-  if (docErr) return fail(`Could not save audit documents: ${docErr.message}`);
+    const existingKeys = prior.map((d) => d.traceability_key).filter(Boolean);
+    const existingInvoices = prior
+      .filter((d) => d.doc_type === 'invoice' || d.doc_type === 'sales_invoice')
+      .map((d) => d.doc_number)
+      .filter(Boolean);
 
-  if (evaluation.checks.length > 0) {
-    await supabase.from(tbl.checks).insert(
-      evaluation.checks.map((c) => ({
+    const evaluation = evaluateAuditRun({
+      auditType,
+      planTier,
+      profile: ctx.profile,
+      documents: extractedDocs,
+      masterParties: masterParties || [],
+      masterItems: masterItems || [],
+      existingTraceabilityKeys: existingKeys,
+      existingInvoiceNumbers: existingInvoices
+    });
+
+    if (
+      isDuplicateExtractedKey &&
+      !evaluation.exceptions.some((e) => String(e.title || '').toLowerCase().includes(extractedRefKey.toLowerCase()))
+    ) {
+      evaluation.exceptions.push({
+        document_id: null,
+        doc_type: String(extractedRefDoc?.doc_type || ''),
+        exception_type: 'duplicate_extracted_key',
+        severity: 'critical',
+        title: `Duplicate document key: ${extractedRefKey}`,
+        description: `Document reference "${extractedRefKey}" was already extracted and stored in a prior audit.`,
+        ai_suggested_action: { action: 'verify_duplicate_document', extracted_reference_key: extractedRefKey }
+      });
+      evaluation.overall_status = 'critical';
+      evaluation.risk_tier = 'high';
+      evaluation.audit_score = Number(Math.max(0, Number(evaluation.audit_score || 0) - 20).toFixed(2));
+      evaluation.summary = `${evaluation.checks.filter((c) => c.status !== 'match').length} check variance(s) and ${evaluation.exceptions.length} exception(s) flagged.`;
+    }
+
+    const { data: runRow, error: runErr } = await supabase
+      .from(tbl.runs)
+      .insert({
         organisation_id: ctx.orgId,
-        audit_run_id: runRow.id,
-        ...c
-      }))
-    );
-  }
+        legal_entity_id: ctx.entityId,
+        stock_book_id: ctx.stockBookId,
+        audit_type: auditType,
+        reference_key: referenceKey,
+        source_mode: sourceMode,
+        overall_status: evaluation.overall_status,
+        risk_tier: evaluation.risk_tier,
+        audit_score: evaluation.audit_score,
+        approval_status: evaluation.required_approval_levels > 1 ? 'pending_l1' : 'pending',
+        required_approval_levels: evaluation.required_approval_levels,
+        current_approval_level: 0,
+        missing_documents: evaluation.missing_documents,
+        summary: evaluation.summary,
+        ai_recommendation: evaluation.ai_recommendation,
+        p4_handoff_ready: false,
+        p4_traceability_key: evaluation.p4_traceability_key,
+        metadata: {
+          extracted_reference_key: extractedRefKey,
+          extracted_doc_numbers: extractedDocNumbers,
+          is_duplicate_extracted_key: isDuplicateExtractedKey
+        }
+      })
+      .select('*')
+      .single();
 
-  if (evaluation.exceptions.length > 0) {
-    await supabase.from(tbl.exceptions).insert(
-      evaluation.exceptions.map((e) => ({
+    if (runErr) return { error: `Could not save audit run: ${runErr.message}` };
+
+    const docRowsToInsert = [];
+    for (const d of extractedDocs) {
+      let storagePath = d.storage_path || '';
+      if (!storagePath && d.fileBase64) {
+        storagePath = await uploadOrgDocumentToStorage(supabase, {
+          orgSlug: ctx.orgSlug,
+          auditType,
+          runId: runRow.id,
+          docType: d.doc_type,
+          fileName: d.fileName,
+          mimeType: d.mimeType,
+          fileBase64: d.fileBase64
+        });
+      }
+      docRowsToInsert.push({
         organisation_id: ctx.orgId,
         legal_entity_id: ctx.entityId,
         stock_book_id: ctx.stockBookId,
         audit_run_id: runRow.id,
-        document_id: e.document_id || null,
-        exception_type: e.exception_type,
-        severity: e.severity,
-        title: e.title,
-        description: e.description || '',
-        ai_suggested_action: e.ai_suggested_action || {},
-        resolution_status: 'open'
-      }))
-    );
-  }
+        doc_type: d.doc_type,
+        doc_number: String(d.extracted_header?.doc_number || d.extracted_header?.invoice_number || ''),
+        doc_date: normalizeDate(d.extracted_header?.doc_date),
+        party_name: String(d.extracted_header?.party_name || ''),
+        party_tax_id: String(d.extracted_header?.party_tax_id || ''),
+        traceability_key: String(d.extracted_header?.traceability_key || ''),
+        total_amount: toNumber(d.extracted_header?.total_amount),
+        currency: String(d.extracted_header?.currency || ctx.org.currency || 'INR'),
+        source_mode: d.source_mode,
+        file_name: d.fileName || '',
+        storage_path: storagePath,
+        page_count: d.page_count || 0,
+        ocr_confidence: d.ocr_confidence,
+        extracted_header: d.extracted_header || {},
+        line_items: d.line_items || [],
+        source_data: d.source_data || {},
+        custom_fields: d.custom_fields || {},
+        is_correction: false,
+        created_by: params.actor?.name || 'system'
+      });
+    }
 
-  await supabase.from(tbl.approvals).insert({
-    organisation_id: ctx.orgId,
-    legal_entity_id: ctx.entityId,
-    stock_book_id: ctx.stockBookId,
-    audit_run_id: runRow.id,
-    event_type: sourceMode === 'manual' ? 'manual_entered' : 'ocr_extracted',
-    decision: 'info',
-    approval_level: 0,
-    risk_tier: evaluation.risk_tier,
-    actor_id: params.actor?.id || 'system',
-    actor_name: params.actor?.name || 'System',
-    actor_role: params.actor?.role || 'operator',
-    comments: `Audit evaluated (${evaluation.overall_status}, score ${evaluation.audit_score}%).`,
-    payload: { doc_count: insertedDocs?.length || 0, pages_charged: totalPagesToCharge }
+    const { data: insertedDocs, error: docErr } = await supabase.from(tbl.docs).insert(docRowsToInsert).select('*');
+    if (docErr) return { error: `Could not save audit documents: ${docErr.message}` };
+
+    if (evaluation.checks.length > 0) {
+      await supabase.from(tbl.checks).insert(
+        evaluation.checks.map((c) => ({
+          organisation_id: ctx.orgId,
+          audit_run_id: runRow.id,
+          ...c
+        }))
+      );
+    }
+
+    if (evaluation.exceptions.length > 0) {
+      await supabase.from(tbl.exceptions).insert(
+        evaluation.exceptions.map((e) => ({
+          organisation_id: ctx.orgId,
+          legal_entity_id: ctx.entityId,
+          stock_book_id: ctx.stockBookId,
+          audit_run_id: runRow.id,
+          document_id: e.document_id || null,
+          exception_type: e.exception_type,
+          severity: e.severity,
+          title: e.title,
+          description: e.description || '',
+          ai_suggested_action: e.ai_suggested_action || {},
+          resolution_status: 'open'
+        }))
+      );
+    }
+
+    await supabase.from(tbl.approvals).insert({
+      organisation_id: ctx.orgId,
+      legal_entity_id: ctx.entityId,
+      stock_book_id: ctx.stockBookId,
+      audit_run_id: runRow.id,
+      event_type: sourceMode === 'manual' ? 'manual_entered' : 'ocr_extracted',
+      decision: 'info',
+      approval_level: 0,
+      risk_tier: evaluation.risk_tier,
+      actor_id: params.actor?.id || 'system',
+      actor_name: params.actor?.name || 'System',
+      actor_role: params.actor?.role || 'operator',
+      comments: `Audit evaluated (${evaluation.overall_status}, score ${evaluation.audit_score}%).`,
+      payload: { doc_count: insertedDocs?.length || 0, pages_charged: totalPagesToCharge }
+    });
+
+    return { referenceKey, evaluation, runRow, insertedDocs };
   });
+
+  if (persistOutcome.error) return fail(persistOutcome.error);
+  const { referenceKey, evaluation, runRow, insertedDocs } = persistOutcome;
 
   // 6. Push internal alerts (exceptions, 80% quota, pending approval) + fire outbound webhook
   const alertsToQueue = [];
@@ -965,6 +1130,7 @@ export async function runAuditDashboard(params = {}) {
     runs = runs.filter(
       (r) =>
         String(r.reference_key || '').toLowerCase().includes(q) ||
+        String(r.metadata?.extracted_reference_key || '').toLowerCase().includes(q) ||
         String(r.p4_traceability_key || '').toLowerCase().includes(q) ||
         String(r.summary || '').toLowerCase().includes(q)
     );
@@ -1589,20 +1755,35 @@ export async function runAuditAddTopup(params = {}) {
 export async function runAuditAlertsRead(params = {}) {
   const ctx = await resolveOrgContext(params);
   if (ctx.error) return fail(ctx.error);
-  const existing = Array.isArray(ctx.profile?.settings?.internal_alerts) ? ctx.profile.settings.internal_alerts : [];
   const idSet = new Set(Array.isArray(params.alertIds) ? params.alertIds : []);
   const markAll = params.markAll === true || idSet.size === 0;
-  const nextAlerts = existing.map((a) => (markAll || idSet.has(a.id) ? { ...a, read: true } : a));
-  const nextSettings = { ...(ctx.profile?.settings || {}), internal_alerts: nextAlerts };
 
-  if (ctx.profile?.id) {
-    const { error } = await getDb()
-      .from('audit_profiles')
-      .update({ settings: nextSettings, updated_at: new Date().toISOString() })
-      .eq('id', ctx.profile.id);
-    if (error) return fail(`Could not update alerts: ${error.message}`);
-  }
-  return { success: true, alerts: nextAlerts };
+  return withOrgPersistLock(`alerts:${ctx.orgId}`, async () => {
+    let baseSettings = ctx.profile?.settings || {};
+    if (ctx.profile?.id) {
+      const { data: freshProfile } = await getDb()
+        .from('audit_profiles')
+        .select('settings')
+        .eq('id', ctx.profile.id)
+        .limit(1)
+        .single();
+      if (freshProfile?.settings && typeof freshProfile.settings === 'object') {
+        baseSettings = freshProfile.settings;
+      }
+    }
+    const existing = Array.isArray(baseSettings.internal_alerts) ? baseSettings.internal_alerts : [];
+    const nextAlerts = existing.map((a) => (markAll || idSet.has(a.id) ? { ...a, read: true } : a));
+    const nextSettings = { ...baseSettings, internal_alerts: nextAlerts };
+
+    if (ctx.profile?.id) {
+      const { error } = await getDb()
+        .from('audit_profiles')
+        .update({ settings: nextSettings, updated_at: new Date().toISOString() })
+        .eq('id', ctx.profile.id);
+      if (error) return fail(`Could not update alerts: ${error.message}`);
+    }
+    return { success: true, alerts: nextAlerts };
+  });
 }
 
 /**

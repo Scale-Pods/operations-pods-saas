@@ -15,17 +15,28 @@ function attachJsonHandler(server, path, getHandler) {
       body += chunk;
     });
     req.on('end', async () => {
+      const ac = new AbortController();
+      const onClose = () => {
+        if (!res.writableEnded) ac.abort();
+      };
+      res.on('close', onClose);
       try {
         const handler = await getHandler();
         const payload = JSON.parse(body || '{}');
-        const result = await handler(payload);
-        res.statusCode = result.success ? 200 : 400;
-        res.setHeader('Content-Type', 'application/json');
-        res.end(JSON.stringify(result));
+        const result = await handler(payload, { signal: ac.signal });
+        if (!res.writableEnded && !ac.signal.aborted) {
+          res.statusCode = result.success ? 200 : 400;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify(result));
+        }
       } catch (err) {
-        res.statusCode = 500;
-        res.setHeader('Content-Type', 'application/json');
-        res.end(JSON.stringify({ success: false, error: err?.message || 'Internal server error' }));
+        if (!res.writableEnded && !ac.signal.aborted) {
+          res.statusCode = 500;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ success: false, error: err?.message || 'Internal server error' }));
+        }
+      } finally {
+        res.off('close', onClose);
       }
     });
   });

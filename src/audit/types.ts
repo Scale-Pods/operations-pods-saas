@@ -168,6 +168,12 @@ export interface AuditRun {
   };
   p4_handoff_ready: boolean;
   p4_traceability_key: string;
+  metadata?: {
+    extracted_reference_key?: string;
+    extracted_doc_numbers?: Array<{ doc_type: string; doc_number: string }>;
+    is_duplicate_extracted_key?: boolean;
+    [key: string]: unknown;
+  };
   created_at: string;
   updated_at?: string;
 }

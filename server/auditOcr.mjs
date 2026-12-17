@@ -92,9 +92,10 @@ function normalizeExtractedRow(row = {}) {
   return { ...entries, ...header };
 }
 
-async function postAnthropicMessages({ anthropicKey, model, maxTokens, systemPrompt, contentBlocks, fetchFn = fetch }) {
+async function postAnthropicMessages({ anthropicKey, model, maxTokens, systemPrompt, contentBlocks, fetchFn = fetch, signal }) {
   return fetchFn('https://api.anthropic.com/v1/messages', {
     method: 'POST',
+    signal,
     headers: {
       'Content-Type': 'application/json',
       'x-api-key': anthropicKey,
@@ -109,9 +110,10 @@ async function postAnthropicMessages({ anthropicKey, model, maxTokens, systemPro
   });
 }
 
-async function resolveFallbackSonnetModel(anthropicKey, failedModel, fetchFn = fetch) {
+async function resolveFallbackSonnetModel(anthropicKey, failedModel, fetchFn = fetch, signal) {
   try {
     const res = await fetchFn('https://api.anthropic.com/v1/models', {
+      signal,
       headers: {
         'x-api-key': anthropicKey,
         'anthropic-version': '2023-06-01'
@@ -162,7 +164,8 @@ export async function callAnthropicOcr({
   fieldSchema = [],
   itemSchema = [],
   pageCountHint = 1,
-  fetchFn = fetch
+  fetchFn = fetch,
+  signal
 }) {
   let activeModel = process.env.ANTHROPIC_OCR_MODEL || 'claude-sonnet-5-5';
   const expectedFields = [
@@ -244,6 +247,9 @@ export async function callAnthropicOcr({
 
   contentBlocks.push({ type: 'text', text: userPrompt });
 
+  if (signal?.aborted) {
+    throw new Error('Extraction cancelled by user.');
+  }
   const maxTokens = Number(process.env.ANTHROPIC_OCR_MAX_TOKENS || 4096);
   let res = await postAnthropicMessages({
     anthropicKey,
@@ -251,11 +257,15 @@ export async function callAnthropicOcr({
     maxTokens,
     systemPrompt,
     contentBlocks,
-    fetchFn
+    fetchFn,
+    signal
   });
 
   if (res.status === 404) {
-    const fallbackModel = await resolveFallbackSonnetModel(anthropicKey, activeModel, fetchFn);
+    if (signal?.aborted) {
+      throw new Error('Extraction cancelled by user.');
+    }
+    const fallbackModel = await resolveFallbackSonnetModel(anthropicKey, activeModel, fetchFn, signal);
     if (fallbackModel) {
       activeModel = fallbackModel;
       res = await postAnthropicMessages({
@@ -264,7 +274,8 @@ export async function callAnthropicOcr({
         maxTokens,
         systemPrompt,
         contentBlocks,
-        fetchFn
+        fetchFn,
+        signal
       });
     }
   }
@@ -293,13 +304,17 @@ export async function callAnthropicOcr({
     ? [...contentBlocks.slice(0, -1), { type: 'text', text: repairPromptText }]
     : [{ type: 'text', text: repairPromptText }];
 
+  if (signal?.aborted) {
+    throw new Error('Extraction cancelled by user.');
+  }
   const repairRes = await postAnthropicMessages({
     anthropicKey,
     model: activeModel,
     maxTokens: repairMaxTokens,
     systemPrompt: `${systemPrompt}\n\nSTRICT REPAIR MODE: Output ONLY a repaired valid JSON object matching the exact schema.`,
     contentBlocks: repairContentBlocks,
-    fetchFn
+    fetchFn,
+    signal
   });
 
   if (!repairRes.ok) {
@@ -337,7 +352,8 @@ export async function extractAuditDocument({
   anthropicKey = '',
   auditType = '',
   docTypeLabel = '',
-  fetchFn = fetch
+  fetchFn = fetch,
+  signal
 } = {}) {
   const sourceMode = String(doc.source_mode || 'ocr').toLowerCase();
   const preHeader = doc.extracted_header || doc.header || doc.fields || null;
@@ -407,7 +423,8 @@ export async function extractAuditDocument({
     fieldSchema,
     itemSchema,
     pageCountHint: pageCount,
-    fetchFn
+    fetchFn,
+    signal
   });
 
   const flatHeader = buildLegacyFlatHeader(sanitized, { auditType, docType });

@@ -19,19 +19,38 @@ import type {
   AuditTenant
 } from '../types';
 
-async function postAudit<T>(path: string, body: Record<string, unknown> = {}): Promise<T> {
-  const res = await fetch(path, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
-  });
-  const text = await res.text();
+async function postAudit<T>(
+  path: string,
+  body: Record<string, unknown> = {},
+  options?: { signal?: AbortSignal }
+): Promise<T> {
   try {
-    return JSON.parse(text) as T;
-  } catch {
+    const res = await fetch(path, {
+      method: 'POST',
+      signal: options?.signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const text = await res.text();
+    try {
+      return JSON.parse(text) as T;
+    } catch {
+      return {
+        success: false,
+        error: `Invalid response from ${path} (HTTP ${res.status}). If running locally, restart "npm run dev".`
+      } as T;
+    }
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      return {
+        success: false,
+        cancelled: true,
+        error: 'Extraction cancelled by user.'
+      } as T;
+    }
     return {
       success: false,
-      error: `Invalid response from ${path} (HTTP ${res.status}). If running locally, restart "npm run dev".`
+      error: err instanceof Error ? `Network error reaching ${path}: ${err.message}` : `Request failed for ${path}`
     } as T;
   }
 }
@@ -84,21 +103,25 @@ export function saveAuditProfile(params: Record<string, unknown>) {
   }>('/api/audit/profile/save', params);
 }
 
-export function executeAudit(params: {
-  orgId: string;
-  orgSlug: string;
-  legalEntityId?: string;
-  stockBookId?: string;
-  auditType: AuditFlowType;
-  sourceMode: 'ocr' | 'manual' | 'sheet';
-  referenceKey?: string;
-  planTier?: string;
-  documents: Array<Record<string, unknown>>;
-  actor?: { id?: string; name?: string; role?: string };
-}) {
+export function executeAudit(
+  params: {
+    orgId: string;
+    orgSlug: string;
+    legalEntityId?: string;
+    stockBookId?: string;
+    auditType: AuditFlowType;
+    sourceMode: 'ocr' | 'manual' | 'sheet';
+    referenceKey?: string;
+    planTier?: string;
+    documents: Array<Record<string, unknown>>;
+    actor?: { id?: string; name?: string; role?: string };
+  },
+  options?: { signal?: AbortSignal }
+) {
   return postAudit<{
     success: boolean;
     held?: boolean;
+    cancelled?: boolean;
     error?: string;
     run?: AuditRun;
     documents?: AuditDocumentRecord[];
@@ -106,7 +129,7 @@ export function executeAudit(params: {
     exceptions?: AuditException[];
     quota?: AuditQuotaSummary;
     n8n?: { sent: boolean; skipped?: boolean; status?: number; error?: string };
-  }>('/api/audit/execute', params);
+  }>('/api/audit/execute', params, options);
 }
 
 export function fetchAuditDashboard(params: {

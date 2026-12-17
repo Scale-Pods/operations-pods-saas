@@ -28,6 +28,7 @@ export const AuditHistoryAnalyticsView: React.FC<AuditHistoryAnalyticsViewProps>
       if (!q) return true;
       return (
         r.reference_key.toLowerCase().includes(q) ||
+        (r.metadata?.extracted_reference_key || '').toLowerCase().includes(q) ||
         (r.p4_traceability_key || '').toLowerCase().includes(q) ||
         (r.summary || '').toLowerCase().includes(q)
       );
@@ -186,9 +187,18 @@ export const AuditHistoryAnalyticsView: React.FC<AuditHistoryAnalyticsViewProps>
                   <tr key={run.id} data-accent={accent} onClick={() => onSelectRun(run.id)} className="cursor-pointer">
                     <td className="text-xs text-[#8da5d6] whitespace-nowrap">{new Date(run.created_at).toLocaleDateString()}</td>
                     <td>
-                      <div className="p3-font-display text-[13px] font-bold text-white">{run.reference_key}</div>
-                      {run.p4_traceability_key && (
-                        <div className="text-[11px] text-[#5b76aa] font-mono">Key · {run.p4_traceability_key}</div>
+                      <div className="p3-font-display text-[13px] font-bold text-white flex items-center gap-1.5 flex-wrap">
+                        <span>{run.reference_key}</span>
+                        {run.metadata?.is_duplicate_extracted_key && (
+                          <span className="p3-chip crit text-[10px]">Duplicate Doc</span>
+                        )}
+                      </div>
+                      {(run.metadata?.extracted_reference_key || run.p4_traceability_key) && (
+                        <div className="text-[11px] text-[#5b76aa] font-mono">
+                          {run.metadata?.extracted_reference_key ? `Doc · ${run.metadata.extracted_reference_key}` : ''}
+                          {run.metadata?.extracted_reference_key && run.p4_traceability_key ? ' · ' : ''}
+                          {run.p4_traceability_key ? `Key · ${run.p4_traceability_key}` : ''}
+                        </div>
                       )}
                     </td>
                     <td>

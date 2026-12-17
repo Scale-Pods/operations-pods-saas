@@ -1,16 +1,14 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   CheckCircle2,
-  Cpu,
-  FileSearch,
   FileUp,
-  Loader2,
   Lock,
   PackageCheck,
   Plus,
   Receipt,
-  ShieldCheck,
+  RotateCcw,
   Trash2,
   UploadCloud
 } from 'lucide-react';
@@ -39,6 +37,9 @@ interface NewAuditViewProps {
   profile: AuditProfile;
   documentTypes: AuditDocumentType[];
   recentRuns: AuditRun[];
+  suggestedRefKey?: string;
+  externalError?: string;
+  onClearExternalError?: () => void;
   onSelectRun: (runId: string) => void;
   onUpgradeEnterprise: () => Promise<void>;
   onSubmitAudit: (payload: {
@@ -46,7 +47,7 @@ interface NewAuditViewProps {
     sourceMode: 'ocr' | 'manual' | 'sheet';
     referenceKey: string;
     documents: Array<Record<string, unknown>>;
-  }) => Promise<void>;
+  }) => void;
 }
 
 const STANDARD_INPUTS: Array<{ key: string; label: string; placeholder: string; flows?: 'purchase' | 'sales' }> = [
@@ -99,26 +100,35 @@ export const NewAuditView: React.FC<NewAuditViewProps> = ({
   profile,
   documentTypes,
   recentRuns,
+  suggestedRefKey = '',
+  externalError = '',
+  onClearExternalError,
   onSelectRun,
   onUpgradeEnterprise,
   onSubmitAudit
 }) => {
   const isEnterprise = profile.plan_tier === 'enterprise';
-  const [referenceKey, setReferenceKey] = useState('');
+  const fallbackRef = suggestedRefKey || `${flowType === 'sales' ? 'SALES' : 'PUR'}-01`;
+  const [referenceKey, setReferenceKey] = useState(fallbackRef);
+  const [isCustomRef, setIsCustomRef] = useState(false);
   const [docs, setDocs] = useState<DraftDocument[]>(() => defaultDocsForFlow(flowType));
-  const [submitting, setSubmitting] = useState(false);
-  const [elapsedSec, setElapsedSec] = useState(0);
+  const [submitError, setSubmitError] = useState('');
+  const errorBoxRef = useRef<HTMLDivElement>(null);
+
+  const visibleError = submitError || externalError;
 
   useEffect(() => {
-    if (!submitting) {
-      setElapsedSec(0);
-      return;
+    if (!isCustomRef) {
+      setReferenceKey(fallbackRef);
     }
-    const timer = window.setInterval(() => {
-      setElapsedSec((prev) => prev + 1);
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [submitting]);
+  }, [fallbackRef, isCustomRef]);
+
+  useEffect(() => {
+    if (!visibleError) return;
+    window.requestAnimationFrame(() => {
+      errorBoxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  }, [visibleError]);
 
   // Reset form cleanly whenever user switches between Purchase Audit and Sales Audit tabs
   useEffect(() => {
@@ -128,7 +138,9 @@ export const NewAuditView: React.FC<NewAuditViewProps> = ({
       });
       return defaultDocsForFlow(flowType);
     });
-    setReferenceKey('');
+    setIsCustomRef(false);
+    setReferenceKey(fallbackRef);
+    setSubmitError('');
   }, [flowType]);
 
   const availableDocTypes = useMemo(() => {
@@ -201,6 +213,19 @@ export const NewAuditView: React.FC<NewAuditViewProps> = ({
     ]);
   };
 
+  const handleResetForm = () => {
+    setDocs((prev) => {
+      prev.forEach((d) => {
+        if (d.previewUrl) URL.revokeObjectURL(d.previewUrl);
+      });
+      return defaultDocsForFlow(flowType);
+    });
+    setIsCustomRef(false);
+    setReferenceKey(fallbackRef);
+    setSubmitError('');
+    onClearExternalError?.();
+  };
+
   const removeDoc = (localId: string) =>
     setDocs((prev) => {
       const target = prev.find((d) => d.localId === localId);
@@ -214,59 +239,61 @@ export const NewAuditView: React.FC<NewAuditViewProps> = ({
 
   const handleFilePick = async (localId: string, file: File | null) => {
     if (!file) return;
-    const prevDoc = docs.find((d) => d.localId === localId);
-    if (prevDoc?.previewUrl) URL.revokeObjectURL(prevDoc.previewUrl);
+    setSubmitError('');
+    try {
+      const prevDoc = docs.find((d) => d.localId === localId);
+      if (prevDoc?.previewUrl) URL.revokeObjectURL(prevDoc.previewUrl);
 
-    const previewUrl = URL.createObjectURL(file);
-    const base64 = await fileToBase64(file);
-    const isSheet = /\.(csv|xlsx|xls)$/i.test(file.name);
-    let previewRows: Array<Record<string, unknown>> | undefined;
-    if (isSheet) {
-      try {
-        const buf = await file.arrayBuffer();
-        const wb = XLSX.read(buf, { type: 'array' });
-        const firstSheet = wb.SheetNames[0];
-        if (firstSheet) {
-          previewRows = XLSX.utils.sheet_to_json(wb.Sheets[firstSheet], { defval: '' }) as Array<Record<string, unknown>>;
+      const previewUrl = URL.createObjectURL(file);
+      const base64 = await fileToBase64(file);
+      const isSheet = /\.(csv|xlsx|xls)$/i.test(file.name);
+      let previewRows: Array<Record<string, unknown>> | undefined;
+      if (isSheet) {
+        try {
+          const buf = await file.arrayBuffer();
+          const wb = XLSX.read(buf, { type: 'array' });
+          const firstSheet = wb.SheetNames[0];
+          if (firstSheet) {
+            previewRows = XLSX.utils.sheet_to_json(wb.Sheets[firstSheet], { defval: '' }) as Array<Record<string, unknown>>;
+          }
+        } catch {
+          previewRows = undefined;
         }
-      } catch {
-        previewRows = undefined;
       }
+      updateDoc(localId, {
+        source_mode: isSheet ? 'sheet' : 'ocr',
+        fileName: file.name,
+        mimeType: file.type || (isSheet ? 'text/csv' : 'application/pdf'),
+        fileBase64: base64,
+        previewUrl,
+        previewRows
+      });
+    } catch (err) {
+      setSubmitError(err instanceof Error ? `Could not read "${file.name}": ${err.message}` : 'Could not read uploaded file.');
     }
-    updateDoc(localId, {
-      source_mode: isSheet ? 'sheet' : 'ocr',
-      fileName: file.name,
-      mimeType: file.type || (isSheet ? 'text/csv' : 'application/pdf'),
-      fileBase64: base64,
-      previewUrl,
-      previewRows
-    });
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    setSubmitting(true);
-    try {
-      const hasOcr = docs.some((d) => d.source_mode === 'ocr');
-      const hasSheet = docs.some((d) => d.source_mode === 'sheet');
-      await onSubmitAudit({
-        auditType: flowType,
-        sourceMode: hasOcr ? 'ocr' : hasSheet ? 'sheet' : 'manual',
-        referenceKey,
-        documents: docs.map((d) => ({
-          doc_type: d.doc_type,
-          source_mode: d.source_mode,
-          fileName: d.fileName,
-          mimeType: d.mimeType,
-          fileBase64: d.fileBase64,
-          rawText: d.rawText,
-          extracted_header: d.source_mode === 'manual' ? d.fields : undefined,
-          custom_fields: d.customFields
-        }))
-      });
-    } finally {
-      setSubmitting(false);
-    }
+    setSubmitError('');
+    onClearExternalError?.();
+    const hasOcr = docs.some((d) => d.source_mode === 'ocr');
+    const hasSheet = docs.some((d) => d.source_mode === 'sheet');
+    onSubmitAudit({
+      auditType: flowType,
+      sourceMode: hasOcr ? 'ocr' : hasSheet ? 'sheet' : 'manual',
+      referenceKey,
+      documents: docs.map((d) => ({
+        doc_type: d.doc_type,
+        source_mode: d.source_mode,
+        fileName: d.fileName,
+        mimeType: d.mimeType,
+        fileBase64: d.fileBase64,
+        rawText: d.rawText,
+        extracted_header: d.source_mode === 'manual' ? d.fields : undefined,
+        custom_fields: d.customFields
+      }))
+    });
   };
 
   const flowChain =
@@ -335,13 +362,20 @@ export const NewAuditView: React.FC<NewAuditViewProps> = ({
             <input
               type="text"
               value={referenceKey}
-              onChange={(e) => setReferenceKey(e.target.value)}
-              placeholder="Auto from extracted doc (optional)"
+              onChange={(e) => {
+                const v = e.target.value;
+                setReferenceKey(v);
+                setIsCustomRef(v.trim() !== '' && v.trim() !== fallbackRef);
+              }}
+              placeholder={`Auto serial (e.g. ${fallbackRef})`}
               className="liquid-glass-input w-full rounded-lg px-3 py-2 text-xs font-mono"
             />
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
+            <button type="button" onClick={handleResetForm} className="btn-secondary px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-1.5">
+              <RotateCcw className="w-3.5 h-3.5" /> Reset
+            </button>
             <button type="button" onClick={addDoc} className="btn-secondary px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-1.5">
               <Plus className="w-3.5 h-3.5" /> Add Document
             </button>
@@ -475,131 +509,39 @@ export const NewAuditView: React.FC<NewAuditViewProps> = ({
           ))}
         </div>
 
+        {visibleError && (
+          <div
+            ref={errorBoxRef}
+            role="alert"
+            className="p-3.5 rounded-xl border border-rose-500/40 bg-rose-500/12 text-xs text-rose-200 flex items-start justify-between gap-3"
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-semibold text-rose-100">Audit could not be completed</p>
+                <p className="mt-0.5">{visibleError}</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setSubmitError('');
+                onClearExternalError?.();
+              }}
+              className="px-1 opacity-75 hover:opacity-100"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+
         <div className="flex justify-end">
-          <button type="submit" disabled={submitting || docs.length === 0} className="glass-btn-primary px-5 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-2">
-            {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileUp className="w-4 h-4" />}
-            {submitting
-              ? docs.some((d) => d.source_mode === 'ocr')
-                ? 'Running AI OCR & Verifying…'
-                : 'Verifying documents…'
-              : `Run ${flowType === 'purchase' ? 'Purchase' : 'Sales'} Audit`}
+          <button type="submit" disabled={docs.length === 0} className="glass-btn-primary px-5 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-2">
+            <FileUp className="w-4 h-4" />
+            {`Run ${flowType === 'purchase' ? 'Purchase' : 'Sales'} Audit`}
           </button>
         </div>
       </form>
-
-      {/* AI Verification Loading Overlay */}
-      {submitting && (() => {
-        const hasOcrDocs = docs.some((d) => d.source_mode === 'ocr');
-        const hasSheetDocs = docs.some((d) => d.source_mode === 'sheet');
-        const stages = [
-          {
-            title: 'Preparing & archiving source files',
-            detail: `Staging ${docs.length} document(s) for ${flowType === 'purchase' ? 'Purchase' : 'Sales'} audit`,
-            icon: UploadCloud
-          },
-          {
-            title: hasOcrDocs ? 'AI OCR extraction & schema parsing' : hasSheetDocs ? 'Parsing spreadsheet rows' : 'Normalizing manual entries',
-            detail: hasOcrDocs
-              ? 'Reading headers, line items, GST breakup, and field evidence'
-              : 'Structuring quantities, dates, units, and financial totals',
-            icon: Cpu
-          },
-          {
-            title: 'Cross-document verification & tolerances',
-            detail: 'Checking GSTIN, identifiers, rates, quantities, taxes, and traceability keys',
-            icon: FileSearch
-          },
-          {
-            title: 'Risk scoring & audit trail persistence',
-            detail: 'Saving append-only records, exceptions, and firing alerts',
-            icon: ShieldCheck
-          }
-        ];
-        const activeStage = Math.min(stages.length - 1, Math.floor(elapsedSec / 2));
-
-        return (
-          <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-md flex items-center justify-center p-4">
-            <div className="liquid-glass w-full max-w-lg rounded-2xl border border-cyan-500/30 p-6 space-y-5 shadow-2xl">
-              <div className="flex items-center gap-4">
-                <div className="relative flex items-center justify-center w-14 h-14 shrink-0">
-                  <span className="absolute inset-0 rounded-full border-2 border-cyan-400/25 animate-ping" />
-                  <div className="w-14 h-14 rounded-full bg-gradient-to-br from-cyan-500/20 to-indigo-500/20 border border-cyan-400/40 flex items-center justify-center">
-                    <Loader2 className="w-7 h-7 text-cyan-300 animate-spin" />
-                  </div>
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-cyan-300">
-                      {hasOcrDocs ? 'AI Extraction & Audit Running' : 'Verification Running'}
-                    </span>
-                    <span className="text-xs font-mono text-slate-400 tabular-nums">{elapsedSec}s</span>
-                  </div>
-                  <h3 className="text-base font-bold text-white mt-0.5 truncate">
-                    Verifying {referenceKey || `${flowType === 'sales' ? 'Sales' : 'Purchase'} Audit`}
-                  </h3>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    Please keep this tab open while documents are extracted and cross-checked.
-                  </p>
-                </div>
-              </div>
-
-              <div className="w-full h-1.5 rounded-full bg-[var(--raised)] overflow-hidden">
-                <div
-                  className="h-full bg-gradient-to-r from-cyan-400 via-indigo-400 to-emerald-400 transition-all duration-700"
-                  style={{ width: `${Math.min(92, 24 + activeStage * 22 + (elapsedSec % 2) * 8)}%` }}
-                />
-              </div>
-
-              <div className="space-y-2">
-                {stages.map((st, idx) => {
-                  const Icon = st.icon;
-                  const done = idx < activeStage;
-                  const active = idx === activeStage;
-                  return (
-                    <div
-                      key={st.title}
-                      className={`flex items-start gap-3 p-2.5 rounded-xl border transition-colors ${
-                        active
-                          ? 'bg-cyan-500/10 border-cyan-400/35'
-                          : done
-                            ? 'bg-emerald-500/5 border-emerald-500/20'
-                            : 'bg-[var(--raised)]/40 border-[var(--line)] opacity-55'
-                      }`}
-                    >
-                      <div className="mt-0.5 shrink-0">
-                        {done ? (
-                          <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                        ) : active ? (
-                          <Loader2 className="w-4 h-4 text-cyan-300 animate-spin" />
-                        ) : (
-                          <Icon className="w-4 h-4 text-slate-400" />
-                        )}
-                      </div>
-                      <div className="min-w-0">
-                        <p className={`text-xs font-semibold ${active ? 'text-white' : done ? 'text-emerald-200' : 'text-slate-300'}`}>
-                          {st.title}
-                        </p>
-                        <p className="text-[11px] text-slate-400">{st.detail}</p>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {docs.map((d) => (
-                  <span
-                    key={d.localId}
-                    className="text-[11px] px-2 py-0.5 rounded-full bg-[var(--raised)] border border-[var(--line)] text-slate-300"
-                  >
-                    {d.doc_type}{d.fileName ? ` · ${d.fileName}` : ''}
-                  </span>
-                ))}
-              </div>
-            </div>
-          </div>
-        );
-      })()}
 
       {/* Recent Runs for this flow */}
       {recentRuns.length > 0 && (
@@ -627,7 +569,17 @@ export const NewAuditView: React.FC<NewAuditViewProps> = ({
                   const score = Math.max(0, Math.min(100, Number(r.audit_score || 0)));
                   return (
                     <tr key={r.id} data-accent={accent} onClick={() => onSelectRun(r.id)} className="cursor-pointer">
-                      <td className="p3-font-display text-xs font-bold text-white">{r.reference_key}</td>
+                      <td>
+                        <div className="p3-font-display text-xs font-bold text-white flex items-center gap-1.5 flex-wrap">
+                          <span>{r.reference_key}</span>
+                          {r.metadata?.is_duplicate_extracted_key && (
+                            <span className="p3-chip crit text-[10px]">Duplicate Doc</span>
+                          )}
+                        </div>
+                        {r.metadata?.extracted_reference_key && (
+                          <div className="text-[11px] text-[#5b76aa] font-mono">Doc · {r.metadata.extracted_reference_key}</div>
+                        )}
+                      </td>
                       <td><AuditStatusBadge status={r.overall_status} /></td>
                       <td>
                         <div className="flex items-center gap-2 p3-font-display text-xs font-bold text-white tabular-nums">
