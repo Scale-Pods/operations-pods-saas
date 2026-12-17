@@ -15,6 +15,7 @@ import {
   CcTicketFilters,
 } from '../../types/customerCare';
 import { fetchTickets } from '../../lib/customerCareApi';
+import { formatAssignedAgentLabel, getAssignedAgentDisplay, getTicketDecision } from './memberDisplay';
 
 interface P2TicketsViewProps {
   organizationId: string;
@@ -23,6 +24,32 @@ interface P2TicketsViewProps {
   refreshKey: number;
   onSelectTicket: (ticket: CcTicket) => void;
   onOpenCreateTicket: () => void;
+}
+
+const PRIORITY_DUE_HOURS: Record<string, number> = {
+  low: 48,
+  medium: 24,
+  high: 5,
+  urgent: 2,
+};
+
+function getTicketDueInfo(t: CcTicket): { label: string; overdue: boolean } {
+  if (t.status === 'resolved' || t.status === 'closed') {
+    return { label: '-', overdue: false };
+  }
+  const createdMs = new Date(t.created_at).getTime();
+  if (Number.isNaN(createdMs)) return { label: '-', overdue: false };
+  const hours = PRIORITY_DUE_HOURS[t.priority] ?? 24;
+  const dueMs = createdMs + hours * 3600000;
+  const dueDate = new Date(dueMs);
+  const label = dueDate.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  const overdue = Date.now() > dueMs && t.status !== 'cancelled';
+  return { label, overdue };
 }
 
 export const P2TicketsView: React.FC<P2TicketsViewProps> = ({
@@ -83,11 +110,8 @@ export const P2TicketsView: React.FC<P2TicketsViewProps> = ({
 
   const totalPages = Math.max(1, Math.ceil(totalCount / filters.pageSize));
 
-  const getMemberName = (userId: string | null) => {
-    if (!userId) return 'Unassigned';
-    const found = members.find((m) => (m.user_id || m.id) === userId);
-    return found ? found.full_name || found.email || userId : userId;
-  };
+  const getMemberName = (assignedTo: string | null) =>
+    getAssignedAgentDisplay(members, assignedTo);
 
   if (!organizationId) {
     return (
@@ -149,10 +173,15 @@ export const P2TicketsView: React.FC<P2TicketsViewProps> = ({
         >
           <option value="all">All Statuses</option>
           <option value="open">Open</option>
+          <option value="submitted">Submitted</option>
+          <option value="unassigned">Unassigned</option>
+          <option value="assigned">Assigned</option>
           <option value="in_progress">In Progress</option>
-          <option value="pending">Pending</option>
+          <option value="waiting_for_customer">Waiting for Customer</option>
+          <option value="escalated">Escalated</option>
           <option value="resolved">Resolved</option>
           <option value="closed">Closed</option>
+          <option value="reopened">Reopened</option>
         </select>
 
         <select
@@ -194,8 +223,8 @@ export const P2TicketsView: React.FC<P2TicketsViewProps> = ({
           <option value="all">All Assignees</option>
           <option value="unassigned">Unassigned</option>
           {members.map((m) => (
-            <option key={m.id} value={m.user_id || m.id}>
-              {m.full_name || m.email || m.id}
+            <option key={m.id} value={m.user_id || ''}>
+              {formatAssignedAgentLabel(m)}
             </option>
           ))}
         </select>
@@ -257,6 +286,7 @@ export const P2TicketsView: React.FC<P2TicketsViewProps> = ({
                       Status <ArrowUpDown className="w-3 h-3" />
                     </span>
                   </th>
+                  <th className="py-3 px-4">Decision</th>
                   <th className="py-3 px-4">Assigned To</th>
                   <th
                     onClick={() => toggleSort('created_at')}
@@ -266,6 +296,7 @@ export const P2TicketsView: React.FC<P2TicketsViewProps> = ({
                       Created Date <ArrowUpDown className="w-3 h-3" />
                     </span>
                   </th>
+                  <th className="py-3 px-4">Due</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/10">
@@ -276,7 +307,19 @@ export const P2TicketsView: React.FC<P2TicketsViewProps> = ({
                     className="hover:bg-white/[0.04] cursor-pointer transition-colors"
                   >
                     <td className="py-3 px-4 font-mono text-xs text-cyan-300 whitespace-nowrap">
-                      {t.ticket_number}
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span>{t.ticket_number}</span>
+                        {t.source_channel && (
+                          <span className="px-1.5 py-0.5 rounded bg-white/10 text-slate-300 text-[10px] uppercase">
+                            {t.source_channel}
+                          </span>
+                        )}
+                        {t.is_escalated && (
+                          <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/30 text-[10px] font-semibold">
+                            Escalated
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="py-3 px-4 text-white font-medium max-w-[240px] truncate">
                       {t.subject}
@@ -301,13 +344,40 @@ export const P2TicketsView: React.FC<P2TicketsViewProps> = ({
                       </span>
                     </td>
                     <td className="py-3 px-4 capitalize text-xs text-slate-300 whitespace-nowrap">
-                      {t.status.replace('_', ' ')}
+                      {t.status.replace(/_/g, ' ')}
+                    </td>
+                    <td className="py-3 px-4 whitespace-nowrap text-xs">
+                      {(() => {
+                        const d = getTicketDecision(t);
+                        return (
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className={`px-2 py-0.5 rounded-full border ${d.tone}`}>{d.label}</span>
+                            {d.note && <span className="text-[10px] text-slate-500">{d.note}</span>}
+                          </span>
+                        );
+                      })()}
                     </td>
                     <td className="py-3 px-4 text-slate-300 whitespace-nowrap text-xs">
                       {getMemberName(t.assigned_to)}
                     </td>
                     <td className="py-3 px-4 text-slate-400 whitespace-nowrap text-xs">
                       {new Date(t.created_at).toLocaleDateString()}
+                    </td>
+                    <td className="py-3 px-4 text-slate-300 whitespace-nowrap text-xs">
+                      {(() => {
+                        const due = getTicketDueInfo(t);
+                        if (due.label === '-') return <span className="text-slate-500">-</span>;
+                        return (
+                          <div className="flex items-center gap-1.5">
+                            <span>{due.label}</span>
+                            {due.overdue && (
+                              <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/30 text-[10px] font-semibold">
+                                Overdue
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </td>
                   </tr>
                 ))}

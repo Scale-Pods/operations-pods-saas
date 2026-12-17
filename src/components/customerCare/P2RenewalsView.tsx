@@ -25,6 +25,7 @@ import {
   cancelReminder,
   createContract,
   fetchContractsPaginated,
+  fetchExpiringContracts,
   fetchRemindersPaginated,
   scheduleReminder,
   updateContract,
@@ -41,6 +42,17 @@ function formatCalendarDate(dateStr: string | null | undefined): string {
   const parts = datePart.split('-');
   if (parts.length !== 3) return dateStr;
   return `${parts[2]}/${parts[1]}/${parts[0]}`;
+}
+
+function getDaysLeft(dateStr: string | null | undefined): number {
+  if (!dateStr) return 0;
+  const datePart = dateStr.split('T')[0];
+  const [y, m, d] = datePart.split('-').map(Number);
+  if (!y || !m || !d) return 0;
+  const now = new Date();
+  const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  const targetUtc = Date.UTC(y, m - 1, d);
+  return Math.max(0, Math.round((targetUtc - todayUtc) / 86400000));
 }
 
 export const P2RenewalsView: React.FC<P2RenewalsViewProps> = ({
@@ -63,6 +75,8 @@ export const P2RenewalsView: React.FC<P2RenewalsViewProps> = ({
   const [contractsTotal, setContractsTotal] = useState(0);
   const [contractsLoading, setContractsLoading] = useState(true);
   const [contractsError, setContractsError] = useState<string | null>(null);
+  const [expiringContracts, setExpiringContracts] = useState<CcServiceContract[]>([]);
+  const [expiringLoading, setExpiringLoading] = useState(true);
 
   // Contract modal state
   const [isContractModalOpen, setIsContractModalOpen] = useState(false);
@@ -131,9 +145,26 @@ export const P2RenewalsView: React.FC<P2RenewalsViewProps> = ({
     }
   }, [organisationId, reminderFilters]);
 
+  const loadExpiring = useCallback(async () => {
+    if (!organisationId) return;
+    setExpiringLoading(true);
+    try {
+      const data = await fetchExpiringContracts(organisationId);
+      setExpiringContracts(data);
+    } catch {
+      setExpiringContracts([]);
+    } finally {
+      setExpiringLoading(false);
+    }
+  }, [organisationId]);
+
   useEffect(() => {
     loadContracts();
   }, [loadContracts]);
+
+  useEffect(() => {
+    loadExpiring();
+  }, [loadExpiring]);
 
   useEffect(() => {
     loadReminders();
@@ -198,6 +229,7 @@ export const P2RenewalsView: React.FC<P2RenewalsViewProps> = ({
       }
       setIsContractModalOpen(false);
       loadContracts();
+      loadExpiring();
     } catch (err: any) {
       setCError(err?.message || 'Failed to save contract.');
     } finally {
@@ -290,6 +322,66 @@ export const P2RenewalsView: React.FC<P2RenewalsViewProps> = ({
             Schedule Reminder
           </button>
         </div>
+      </div>
+
+      {/* Expiring in 30 days summary */}
+      <div className="liquid-glass-card rounded-2xl p-4 border border-white/15 space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <CalendarClock className="w-4 h-4 text-amber-400" />
+            <h2 className="text-sm font-semibold text-white">
+              Expiring in 30 days
+            </h2>
+            <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-amber-500/20 text-amber-300 border border-amber-500/30">
+              {expiringLoading ? '...' : expiringContracts.length}
+            </span>
+          </div>
+        </div>
+        {!expiringLoading && expiringContracts.length === 0 ? (
+          <p className="text-xs text-slate-400">No contracts expiring in the next 30 days.</p>
+        ) : !expiringLoading && expiringContracts.length > 0 ? (
+          <div className="overflow-x-auto max-h-48 overflow-y-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-white/10 text-[11px] uppercase text-slate-400">
+                  <th className="py-2 px-3">Customer</th>
+                  <th className="py-2 px-3">Contract Ref</th>
+                  <th className="py-2 px-3">Expiry Date</th>
+                  <th className="py-2 px-3 text-right">Days Left</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/10">
+                {expiringContracts.map((c) => {
+                  const daysLeft = getDaysLeft(c.expiry_date);
+                  return (
+                    <tr key={c.id} className="hover:bg-white/[0.03]">
+                      <td className="py-2 px-3 text-white font-medium">
+                        {c.customer?.customer_name || '—'}
+                      </td>
+                      <td className="py-2 px-3 font-mono text-cyan-300">
+                        {c.contract_reference || '—'}
+                      </td>
+                      <td className="py-2 px-3 text-slate-300">
+                        {formatCalendarDate(c.expiry_date)}
+                      </td>
+                      <td className="py-2 px-3 text-right">
+                        <span
+                          className={`px-2 py-0.5 rounded-full border text-[11px] ${
+                            daysLeft <= 7
+                              ? 'bg-rose-500/20 text-rose-300 border-rose-500/30'
+                              : 'bg-amber-500/20 text-amber-300 border-amber-500/30'
+                          }`}
+                        >
+                          {daysLeft}d
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : null}
       </div>
 
       {/* Sub-tabs */}
@@ -533,19 +625,31 @@ export const P2RenewalsView: React.FC<P2RenewalsViewProps> = ({
                           {r.channel}
                         </td>
                         <td className="py-3 px-4 text-xs capitalize">
-                          <span
-                            className={`px-2 py-0.5 rounded-full border ${
-                              r.status === 'sent'
-                                ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
-                                : r.status === 'failed'
-                                ? 'bg-rose-500/20 text-rose-300 border-rose-500/30'
-                                : r.status === 'cancelled'
-                                ? 'bg-slate-500/20 text-slate-400 border-slate-500/30'
-                                : 'bg-amber-500/20 text-amber-300 border-amber-500/30'
-                            }`}
-                          >
-                            {r.status}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`px-2 py-0.5 rounded-full border ${
+                                r.status === 'sent'
+                                  ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+                                  : r.status === 'failed'
+                                  ? 'bg-rose-500/20 text-rose-300 border-rose-500/30'
+                                  : r.status === 'cancelled'
+                                  ? 'bg-slate-500/20 text-slate-400 border-slate-500/30'
+                                  : 'bg-amber-500/20 text-amber-300 border-amber-500/30'
+                              }`}
+                            >
+                              {r.status}
+                            </span>
+                            {r.response_received_at && (
+                              <span className="px-2 py-0.5 rounded-full border bg-emerald-500/20 text-emerald-300 border-emerald-500/30 normal-case">
+                                Replied
+                              </span>
+                            )}
+                          </div>
+                          {r.status === 'failed' && r.error_message && (
+                            <div className="mt-1 text-[11px] text-rose-300/90 normal-case max-w-xs break-words">
+                              {r.error_message}
+                            </div>
+                          )}
                         </td>
                         <td className="py-3 px-4 text-xs text-slate-400">
                           {r.sent_at ? new Date(r.sent_at).toLocaleString() : 'Not sent'}

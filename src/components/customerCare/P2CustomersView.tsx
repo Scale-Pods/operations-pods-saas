@@ -133,7 +133,6 @@ export const P2CustomersView: React.FC<P2CustomersViewProps> = ({
           <option value="all">All Customer Types</option>
           <option value="business">Business</option>
           <option value="individual">Individual</option>
-          <option value="enterprise">Enterprise</option>
         </select>
 
         <select
@@ -146,7 +145,7 @@ export const P2CustomersView: React.FC<P2CustomersViewProps> = ({
           <option value="all">All Statuses</option>
           <option value="active">Active</option>
           <option value="inactive">Inactive</option>
-          <option value="prospect">Prospect</option>
+          
         </select>
       </div>
 

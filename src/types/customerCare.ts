@@ -1,18 +1,57 @@
 export type P2Tab =
   | 'overview'
   | 'tickets'
+  | 'workspace'
   | 'customers'
+  | 'team'
   | 'knowledge_base'
   | 'renewals'
   | 'campaigns'
   | 'settings';
 
 export type TicketStatus =
-  | 'open'
+  | 'submitted'
+  | 'ai_analysis'
+  | 'unassigned'
+  | 'assigned'
+  | 'acknowledged'
   | 'in_progress'
-  | 'pending'
+  | 'waiting_for_customer'
+  | 'escalated'
   | 'resolved'
-  | 'closed';
+  | 'closed'
+  | 'reopened'
+  | 'cancelled'
+  | 'open'
+  | 'pending';
+
+export type P2Role =
+  | 'owner'
+  | 'admin'
+  | 'manager'
+  | 'developer'
+  | 'support_agent'
+  | 'viewer'
+  | 'frontend_developer'
+  | 'backend_developer'
+  | 'payment_developer'
+  | 'mobile_developer'
+  | 'database_developer'
+  | 'devops_engineer'
+  | 'security_engineer'
+  | 'qa_engineer'
+  | 'tech_lead'
+  | (string & {});
+
+export interface CcCustomRole {
+  id: string;
+  organisation_id: string;
+  role_key: string;
+  role_label: string;
+}
+
+export type MemberAvailability = 'available' | 'busy' | 'offline' | 'on_leave';
+export type MemberStatus = 'invited' | 'active' | 'inactive';
 
 export type TicketPriority = 'low' | 'medium' | 'high' | 'urgent';
 
@@ -35,6 +74,9 @@ export interface CcCustomer {
   status?: string | null;
   notes?: string | null;
   custom_fields?: Record<string, any>;
+  do_not_contact?: boolean;
+  whatsapp_opt_in?: boolean;
+  whatsapp_opt_in_at?: string | null;
   created_at?: string;
   updated_at?: string | null;
 }
@@ -81,11 +123,19 @@ export interface CcTicket {
   due_at: string | null;
   resolved_at: string | null;
   closed_at?: string | null;
+  // sla_response_due_at?: string | null;
+  // sla_resolution_due_at?: string | null;
+  ai_confidence?: number | null;
+  ai_analysis?: Record<string, any> | null;
+  assignment_status?: string | null;
   custom_fields?: Record<string, any>;
   created_at: string;
   updated_at: string | null;
   // Joined relations
-  customer?: Pick<CcCustomer, 'id' | 'customer_name' | 'email' | 'phone' | 'company_name'> | null;
+  customer?: Pick<
+    CcCustomer,
+    'id' | 'customer_name' | 'email' | 'phone' | 'company_name' | 'do_not_contact' | 'whatsapp_opt_in' | 'whatsapp_opt_in_at' | 'custom_fields'
+  > | null;
   service_type?: Pick<CcServiceType, 'id' | 'service_name'> | null;
 }
 
@@ -142,6 +192,7 @@ export interface CcTicketFilters {
   priority: string;
   serviceTypeId: string;
   assignedTo: string;
+  assignmentBucket?: 'assigned' | 'new_assignments' | 'in_progress' | 'waiting' | 'resolved' | 'closed' | 'escalated';
   sortBy: 'created_at' | 'priority' | 'status' | 'ticket_number';
   sortDir: 'asc' | 'desc';
   page: number;
@@ -158,6 +209,13 @@ export interface CreateTicketInput {
   urgency: TicketUrgency | null;
   assignedTo: string | null;
   sourceChannel: TicketSourceChannel;
+  custom_fields?: Record<string, any>;
+  attachments?: Array<{
+    file_name: string;
+    file_size?: number;
+    mime_type?: string;
+    storage_path: string;
+  }>;
 }
 
 export interface CcCustomerFilters {
@@ -184,6 +242,8 @@ export interface SaveCustomerInput {
   notes?: string | null;
   status: string;
   custom_fields?: Record<string, any>;
+  do_not_contact?: boolean;
+  whatsapp_opt_in?: boolean;
 }
 
 export interface CcServiceContract {
@@ -216,6 +276,15 @@ export interface SaveServiceTypeInput {
 
 export type KbArticleStatus = 'draft' | 'published' | 'archived';
 
+export type KbArticleType =
+  | 'article'
+  | 'faq'
+  | 'policy'
+  | 'product'
+  | 'service'
+  | 'company_info'
+  | 'troubleshooting';
+
 export interface CcKbArticle {
   id: string;
   organisation_id: string;
@@ -224,6 +293,11 @@ export interface CcKbArticle {
   category: string | null;
   tags: string[];
   status: KbArticleStatus;
+  article_type?: KbArticleType | string | null;
+  question?: string | null;
+  short_answer?: string | null;
+  keywords?: string[];
+  last_reviewed_at?: string | null;
   version: number;
   created_by: string | null;
   updated_by: string | null;
@@ -237,6 +311,7 @@ export interface CcKbFilters {
   search: string;
   category: string;
   status: string;
+  articleType?: string;
   sortBy: 'created_at' | 'updated_at' | 'title';
   sortDir: 'asc' | 'desc';
   page: number;
@@ -250,6 +325,59 @@ export interface SaveKbArticleInput {
   category: string | null;
   tags: string[];
   status: KbArticleStatus;
+  article_type?: KbArticleType;
+  question?: string | null;
+  short_answer?: string | null;
+  keywords?: string[];
+  last_reviewed_at?: string | null;
+}
+
+export interface CcKbCategory {
+  id: string;
+  organisation_id: string;
+  name: string;
+  description?: string | null;
+  sort_order?: number;
+}
+
+export interface SaveKbCategoryInput {
+  organisationId: string;
+  id?: string;
+  name: string;
+  description?: string | null;
+  sort_order?: number;
+}
+
+export type KbDraftReplyStatus = 'pending_review' | 'approved' | 'rejected' | 'sent' | 'failed';
+
+export interface CcKbDraftReply {
+  id: string;
+  organisation_id: string;
+  ticket_id?: string | null;
+  customer_id?: string | null;
+  channel?: string | null;
+  customer_question: string;
+  draft_answer: string;
+  article_ids?: string[];
+  confidence?: number | null;
+  reviewer_member_id?: string | null;
+  status: KbDraftReplyStatus;
+  review_note?: string | null;
+  reviewed_at?: string | null;
+  sent_at?: string | null;
+  created_at: string;
+}
+
+export type KbGapStatus = 'open' | 'article_created' | 'ignored';
+
+export interface CcKbGap {
+  id: string;
+  organisation_id: string;
+  ticket_id?: string | null;
+  question: string;
+  channel?: string | null;
+  status: KbGapStatus;
+  created_at: string;
 }
 
 export interface CcContractFilters {
@@ -289,6 +417,7 @@ export interface CcRenewalReminder {
   status: ReminderStatus;
   sent_at: string | null;
   response_received_at: string | null;
+  error_message?: string | null;
   created_at: string;
   updated_at: string | null;
   customer?: Pick<CcCustomer, 'id' | 'customer_name' | 'email' | 'phone'> | null;
@@ -349,6 +478,25 @@ export interface SegmentCriteria {
   status?: string;
   customer_type?: string;
   preferred_channel?: string;
+  inactive_days?: number;
+}
+
+export interface CcCampaignStats {
+  sent: number;
+  failed: number;
+  replies: number;
+  renewals: number;
+}
+
+export interface CcCampaignRecipient {
+  id: string;
+  campaign_id: string;
+  customer_id: string;
+  channel: TicketSourceChannel | string;
+  status: string;
+  sent_at: string | null;
+  error_message?: string | null;
+  customer?: Pick<CcCustomer, 'id' | 'customer_name'> | null;
 }
 
 export interface CcCampaign {
@@ -395,4 +543,136 @@ export interface SaveCampaignInput {
   message_template: string;
   status: 'draft' | 'scheduled';
   scheduled_at: string | null;
+}
+
+
+// ==========================================
+// P2 PHASE 1: INDEPENDENT ORGS, TEAM & PORTAL
+// ==========================================
+
+export interface CcOrganisation {
+  id: string;
+  company_name: string;
+  industry: string | null;
+  contact_name: string | null;
+  contact_phone: string | null;
+  address: string | null;
+  website: string | null;
+  timezone: string;
+  currency: string;
+  support_email: string | null;
+  onboarding_step: number;
+  onboarding_completed: boolean;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SaveCcOrganisationInput {
+  id?: string;
+  company_name: string;
+  industry?: string | null;
+  contact_name?: string | null;
+  contact_phone?: string | null;
+  address?: string | null;
+  website?: string | null;
+  timezone?: string;
+  currency?: string;
+  support_email?: string | null;
+  onboarding_step?: number;
+  onboarding_completed?: boolean;
+  owner_email?: string | null;
+  owner_name?: string | null;
+}
+
+export interface CcTeamMember {
+  id: string;
+  organisation_id: string;
+  user_id: string | null;
+  email: string;
+  full_name: string;
+  availability: MemberAvailability;
+  role: P2Role;
+  is_active: boolean;
+  invitation_status: string;
+  invited_at: string | null;
+  accepted_at?: string | null;
+  created_at: string;
+  updated_at: string;
+  open_ticket_count?: number;
+}
+
+export interface SaveTeamMemberInput {
+  organisationId: string;
+  email: string;
+  full_name: string;
+  availability?: MemberAvailability;
+  role: P2Role;
+}
+
+export interface CcTicketAttachment {
+  id: string;
+  organisation_id: string;
+  ticket_id: string;
+  message_id: string | null;
+  file_name: string;
+  file_size: number | null;
+  mime_type: string | null;
+  storage_path: string;
+  uploaded_by_type: 'agent' | 'customer';
+  uploaded_by_id: string | null;
+  created_at: string;
+}
+
+
+// ==========================================
+// P2 PHASE 2: AI, SLA, ROUTING & NOTIFICATIONS
+// ==========================================
+
+export interface AiTicketAnalysis {
+  category: string;
+  recommended_priority: TicketPriority;
+  required_skills: string[];
+  escalation_required: boolean;
+  confidence: number;
+  summary: string;
+  suggested_next_steps: string[];
+  matched_kb_article_ids?: string[];
+}
+
+// export interface CcSlaPolicy {
+//   id: string;
+//   organisation_id: string;
+//   priority: TicketPriority;
+//   first_response_minutes: number;
+//   resolution_minutes: number;
+//   working_hours_start: string;
+//   working_hours_end: string;
+//   timezone: string;
+//   is_active: boolean;
+//   created_at: string;
+//   updated_at: string;
+// }
+
+// export interface SaveSlaPolicyInput {
+//   organisationId: string;
+//   priority: TicketPriority;
+//   first_response_minutes: number;
+//   resolution_minutes: number;
+//   working_hours_start: string;
+//   working_hours_end: string;
+//   timezone: string;
+//   is_active: boolean;
+// }
+
+export interface CcNotification {
+  id: string;
+  organisation_id: string;
+  recipient_member_id: string | null;
+  ticket_id: string | null;
+  notification_type: string;
+  title: string;
+  message: string;
+  is_read: boolean;
+  created_at: string;
 }

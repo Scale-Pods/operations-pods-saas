@@ -4,3 +4,10 @@ dist
 .env.local
 *.local
 node_modules/
+node_modules/
+dist/
+
+
+node_modules/
+dist/
+

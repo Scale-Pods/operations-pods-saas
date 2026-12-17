@@ -16,6 +16,7 @@ import {
 import {
   fetchCustomerServiceContracts,
   fetchCustomerTickets,
+  updateCustomer,
 } from '../../lib/customerCareApi';
 
 interface P2CustomerDetailModalProps {

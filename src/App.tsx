@@ -758,6 +758,7 @@ export const App: React.FC = () => {
         onRunPrediction={() => handleRunPrediction()}
         isPredicting={isPredicting}
         canPredict={ordersInDbCount > 0}
+        showRunPrediction={activeModule !== 'm1_p2'}
       />
 
       <main className="max-w-[1400px] mx-auto px-4 lg:px-8 py-6 space-y-5">
@@ -954,6 +955,7 @@ export const App: React.FC = () => {
           setIsHelpOpen(false);
           setIsOnboardingOpen(true);
         }}
+        activeModule={activeModule}
       />
 
     </div>

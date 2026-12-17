@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import {
   X,
   AlertCircle,
@@ -10,23 +10,29 @@ import {
   Clock,
   ShieldAlert,
   RefreshCw,
+  Paperclip,
+  Mail,
+  MessageCircle,
 } from 'lucide-react';
 import {
   CcOrgMember,
   CcTicket,
+  CcTicketAttachment,
   CcTicketEvent,
   CcTicketMessage,
   TicketPriority,
-  TicketStatus,
 } from '../../types/customerCare';
 import {
   addInternalNote,
+  addTicketReply,
   assignTicket,
+  fetchTicketAttachments,
   fetchTicketEvents,
   fetchTicketMessages,
+  fetchTickets,
   updateTicketPriority,
-  updateTicketStatus,
 } from '../../lib/customerCareApi';
+import { findAssignedMember, formatAssignedAgentLabel, getTicketDecision } from './memberDisplay';
 
 interface P2TicketDetailModalProps {
   organizationId: string;
@@ -46,20 +52,32 @@ export const P2TicketDetailModal: React.FC<P2TicketDetailModalProps> = ({
   const [currentTicket, setCurrentTicket] = useState<CcTicket>(ticket);
   const [messages, setMessages] = useState<CcTicketMessage[]>([]);
   const [events, setEvents] = useState<CcTicketEvent[]>([]);
+  const [attachments, setAttachments] = useState<CcTicketAttachment[]>([]);
   const [loadingHistory, setLoadingHistory] = useState<boolean>(true);
   const [noteText, setNoteText] = useState<string>('');
+  const [replyMode, setReplyMode] = useState<'internal_note' | 'reply'>('internal_note');
+  const [replyChannel, setReplyChannel] = useState<'email' | 'whatsapp'>('email');
+  const [aiDismissed, setAiDismissed] = useState<boolean>(false);
   const [savingAction, setSavingAction] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
   const loadHistory = useCallback(async () => {
     setLoadingHistory(true);
     try {
-      const [msgs, evs] = await Promise.all([
+      const [msgs, evs, atts] = await Promise.all([
         fetchTicketMessages(organizationId, currentTicket.id),
         fetchTicketEvents(organizationId, currentTicket.id),
+        fetchTicketAttachments(organizationId, currentTicket.id).catch(() => []),
       ]);
       setMessages(msgs);
       setEvents(evs);
+      setAttachments(atts);
+      const lastInbound = [...msgs].reverse().find((m) => m.direction === 'inbound');
+      if (lastInbound?.channel === 'whatsapp' || lastInbound?.channel === 'email') {
+        setReplyChannel(lastInbound.channel);
+      } else if (currentTicket.source_channel === 'whatsapp') {
+        setReplyChannel('whatsapp');
+      }
     } catch (err: any) {
       setError(err?.message || 'Failed to load ticket history.');
     } finally {
@@ -75,26 +93,42 @@ export const P2TicketDetailModal: React.FC<P2TicketDetailModalProps> = ({
     loadHistory();
   }, [loadHistory]);
 
-  const handleStatusChange = async (newStatus: TicketStatus) => {
-    if (newStatus === currentTicket.status) return;
-    setSavingAction(true);
-    setError(null);
-    try {
-      const updated = await updateTicketStatus(
-        organizationId,
-        currentTicket.id,
-        currentTicket.status,
-        newStatus
-      );
-      setCurrentTicket(updated);
-      onTicketUpdated(updated);
-      await loadHistory();
-    } catch (err: any) {
-      setError(err?.message || 'Failed to update status.');
-    } finally {
-      setSavingAction(false);
-    }
-  };
+  const hasAi = !!(
+    currentTicket.ai_summary ||
+    (currentTicket.ai_analysis && Object.keys(currentTicket.ai_analysis).length > 0)
+  );
+
+  // A brand-new ticket may still be getting its automatic AI analysis / assignment
+  // (e.g. tickets created from email or WhatsApp). Refresh it once after ~3 seconds.
+  useEffect(() => {
+    const isNew = Date.now() - new Date(currentTicket.created_at).getTime() < 120000;
+    if (!isNew || hasAi) return;
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetchTickets(organizationId, {
+          search: currentTicket.ticket_number,
+          status: 'all',
+          priority: 'all',
+          serviceTypeId: 'all',
+          assignedTo: 'all',
+          sortBy: 'created_at',
+          sortDir: 'desc',
+          page: 1,
+          pageSize: 5,
+        });
+        const fresh = res.tickets.find((t) => t.id === currentTicket.id);
+        if (fresh) {
+          setCurrentTicket(fresh);
+          onTicketUpdated(fresh);
+          await loadHistory();
+        }
+      } catch {
+        // Best-effort refresh only.
+      }
+    }, 3000);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentTicket.id]);
 
   const handlePriorityChange = async (newPriority: TicketPriority) => {
     if (newPriority === currentTicket.priority) return;
@@ -142,12 +176,42 @@ export const P2TicketDetailModal: React.FC<P2TicketDetailModalProps> = ({
   const handleAddNote = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!noteText.trim()) return;
+    if (replyMode === 'reply') {
+      // Do-not-contact always blocks a customer-visible reply.
+      if (currentTicket.customer?.do_not_contact) {
+        setError('Cannot send reply: customer has Do Not Contact enabled.');
+        return;
+      }
+      if (replyChannel === 'whatsapp') {
+        // Free-form WhatsApp replies are allowed inside the 24-hour window,
+        // whether or not the customer has opted in. Outside it, a template + opt-in is required.
+        const lastInboundWa = [...messages]
+          .reverse()
+          .find((m) => m.direction === 'inbound' && m.channel === 'whatsapp');
+        const lastAt = lastInboundWa
+          ? new Date(lastInboundWa.received_at || lastInboundWa.created_at).getTime()
+          : 0;
+        const windowOpen = !!lastInboundWa && Date.now() - lastAt <= 24 * 3600000;
+        if (!windowOpen) {
+          if (!currentTicket.customer?.whatsapp_opt_in) {
+            setError(
+              'Outside 24-hour window - customer has not opted in; a template message is required.'
+            );
+            return;
+          }
+          setError('WhatsApp 24-hour window expired: an approved template is required.');
+          return;
+        }
+      }
+    }
     setSavingAction(true);
     setError(null);
     try {
-      const channel =
-        currentTicket.source_channel === 'whatsapp' ? 'whatsapp' : 'email';
-      await addInternalNote(organizationId, currentTicket.id, noteText.trim(), channel);
+      if (replyMode === 'reply') {
+        await addTicketReply(organizationId, currentTicket.id, noteText.trim(), replyChannel);
+      } else {
+        await addInternalNote(organizationId, currentTicket.id, noteText.trim(), replyChannel);
+      }
       setNoteText('');
       await loadHistory();
     } catch (err: any) {
@@ -157,9 +221,9 @@ export const P2TicketDetailModal: React.FC<P2TicketDetailModalProps> = ({
     }
   };
 
-  const assignedMember = members.find(
-    (m) => (m.user_id || m.id) === currentTicket.assigned_to
-  );
+  const decision = getTicketDecision(currentTicket);
+  const assignedMember = findAssignedMember(members, currentTicket.assigned_to);
+  const aiEscalationFlag = currentTicket.ai_analysis?.escalation_required ?? false;
 
   return (
     <div className="fixed inset-x-0 bottom-0 top-[130px] z-[60] flex items-stretch justify-end overflow-hidden bg-black/70 backdrop-blur-sm">
@@ -195,22 +259,61 @@ export const P2TicketDetailModal: React.FC<P2TicketDetailModalProps> = ({
             </div>
           )}
 
-          {/* Controls */}
+          {/* Status Badges */}
+          <div className="flex flex-wrap items-center gap-2">
+            {currentTicket.is_escalated && (
+              <span className="px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/30 text-[11px] font-medium">
+                Escalated
+              </span>
+            )}
+            <span className={`px-2 py-0.5 rounded-full border text-[11px] ${decision.tone}`}>
+              {decision.label}
+            </span>
+          </div>
+
+          {!aiDismissed && (currentTicket.ai_summary || currentTicket.ai_category_suggestion) && (
+            <div className="p-4 rounded-2xl bg-purple-500/10 border border-purple-500/30 text-xs space-y-2">
+              <div className="flex items-center justify-between">
+                <div className="font-semibold text-purple-200">
+                  AI Proposal: {currentTicket.ai_category_suggestion || 'General'} · Confidence:{' '}
+                  {Math.round((currentTicket.ai_confidence || 0) * 100)}%
+                  {aiEscalationFlag && (
+                    <span className="ml-2 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 text-[10px] font-medium">
+                      Flagged for escalation
+                    </span>
+                  )}
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const draft = currentTicket.ai_summary || '';
+                      setReplyMode('reply');
+                      setNoteText(draft);
+                    }}
+                    className="px-2 py-1 rounded bg-purple-500/20 text-purple-200 hover:bg-purple-500/30"
+                  >
+                    Use as reply draft
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAiDismissed(true)}
+                    className="px-2 py-1 rounded bg-white/5 text-slate-300 hover:bg-white/10"
+                  >
+                    Ignore
+                  </button>
+                </div>
+              </div>
+              <p className="text-slate-300">{currentTicket.ai_summary}</p>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 p-4 rounded-2xl bg-white/[0.03] border border-white/10">
             <div>
               <label className="block text-xs text-slate-400 mb-1">Status</label>
-              <select
-                value={currentTicket.status}
-                disabled={savingAction}
-                onChange={(e) => handleStatusChange(e.target.value as TicketStatus)}
-                className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm"
-              >
-                <option value="open">Open</option>
-                <option value="in_progress">In Progress</option>
-                <option value="pending">Pending</option>
-                <option value="resolved">Resolved</option>
-                <option value="closed">Closed</option>
-              </select>
+              <div className="w-full px-3 py-2 rounded-xl bg-slate-900/50 border border-white/10 text-white text-sm capitalize">
+                {currentTicket.status.replace(/_/g, ' ')}
+              </div>
             </div>
 
             <div>
@@ -229,9 +332,9 @@ export const P2TicketDetailModal: React.FC<P2TicketDetailModalProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Assigned Agent</label>
+              <label className="block text-xs text-slate-400 mb-1">Assigned Agent (reassign)</label>
               <select
-                value={currentTicket.assigned_to || ''}
+                value={assignedMember ? assignedMember.user_id || assignedMember.id : ''}
                 disabled={savingAction}
                 onChange={(e) => handleAssignChange(e.target.value)}
                 className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm"
@@ -239,7 +342,7 @@ export const P2TicketDetailModal: React.FC<P2TicketDetailModalProps> = ({
                 <option value="">Unassigned</option>
                 {members.map((m) => (
                   <option key={m.id} value={m.user_id || m.id}>
-                    {m.full_name || m.email || m.id}
+                    {formatAssignedAgentLabel(m)}
                   </option>
                 ))}
               </select>
@@ -281,9 +384,7 @@ export const P2TicketDetailModal: React.FC<P2TicketDetailModalProps> = ({
               <div className="flex justify-between">
                 <span className="text-slate-400">Assigned To:</span>
                 <span>
-                  {assignedMember
-                    ? assignedMember.full_name || assignedMember.email
-                    : 'Unassigned'}
+                  {assignedMember ? formatAssignedAgentLabel(assignedMember) : 'Unassigned'}
                 </span>
               </div>
               <div className="flex justify-between">
@@ -293,9 +394,11 @@ export const P2TicketDetailModal: React.FC<P2TicketDetailModalProps> = ({
                 <span>{new Date(currentTicket.created_at).toLocaleString()}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-400">Due Date:</span>
+                <span className="text-slate-400">SLA Resolution Due:</span>
                 <span>
-                  {currentTicket.due_at
+                  {(currentTicket as any).sla_resolution_due_at
+                    ? new Date((currentTicket as any).sla_resolution_due_at).toLocaleString()
+                    : currentTicket.due_at
                     ? new Date(currentTicket.due_at).toLocaleDateString()
                     : '—'}
                 </span>
@@ -324,17 +427,78 @@ export const P2TicketDetailModal: React.FC<P2TicketDetailModalProps> = ({
             </p>
           </div>
 
-          {/* Add Internal Note */}
+          {/* Attachments */}
+          {attachments.length > 0 && (
+            <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10 space-y-2">
+              <div className="text-xs font-semibold uppercase text-slate-400 flex items-center gap-1.5">
+                <Paperclip className="w-3.5 h-3.5 text-cyan-400" />
+                Attachments ({attachments.length})
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {attachments.map((att) => (
+                  <span
+                    key={att.id}
+                    className="px-2.5 py-1 rounded-lg bg-white/5 border border-white/10 text-xs text-slate-200 inline-flex items-center gap-1.5"
+                  >
+                    <Paperclip className="w-3 h-3 text-cyan-400" />
+                    {att.file_name}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Add Internal Note or Customer Reply */}
           <form onSubmit={handleAddNote} className="space-y-2">
-            <label className="block text-xs font-semibold uppercase text-slate-400">
-              Add Internal Note
-            </label>
+            <div className="flex items-center justify-between">
+              <label className="block text-xs font-semibold uppercase text-slate-400">
+                {replyMode === 'reply' ? 'Customer-Visible Reply' : 'Internal Note (Private)'}
+              </label>
+              <div className="flex gap-1.5 items-center">
+                {replyMode === 'reply' && (
+                  <select
+                    value={replyChannel}
+                    onChange={(e) => setReplyChannel(e.target.value as 'email' | 'whatsapp')}
+                    className="px-2 py-1 rounded-lg bg-slate-900/80 border border-white/15 text-xs text-white"
+                  >
+                    <option value="email">Email</option>
+                    <option value="whatsapp">WhatsApp</option>
+                  </select>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setReplyMode('internal_note')}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-medium ${
+                    replyMode === 'internal_note'
+                      ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                      : 'bg-white/5 text-slate-400'
+                  }`}
+                >
+                  Internal Note
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReplyMode('reply')}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-medium ${
+                    replyMode === 'reply'
+                      ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30'
+                      : 'bg-white/5 text-slate-400'
+                  }`}
+                >
+                  Customer Reply
+                </button>
+              </div>
+            </div>
             <div className="flex gap-2">
               <input
                 type="text"
                 value={noteText}
                 onChange={(e) => setNoteText(e.target.value)}
-                placeholder="Write an internal note for your team..."
+                placeholder={
+                  replyMode === 'reply'
+                    ? 'Write a customer-visible reply...'
+                    : 'Write an internal note for your team...'
+                }
                 className="flex-1 px-3.5 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm focus:outline-none focus:border-cyan-400"
               />
               <button
@@ -343,7 +507,7 @@ export const P2TicketDetailModal: React.FC<P2TicketDetailModalProps> = ({
                 className="px-4 py-2 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-200 text-sm font-medium flex items-center gap-1.5 disabled:opacity-50"
               >
                 <Send className="w-4 h-4" />
-                Save Note
+                {replyMode === 'reply' ? 'Send Reply' : 'Save Note'}
               </button>
             </div>
           </form>
@@ -367,20 +531,33 @@ export const P2TicketDetailModal: React.FC<P2TicketDetailModalProps> = ({
                 ) : (
                   <div className="space-y-2.5">
                     {messages.map((m) => {
-                      const isInternal = m.message_type === 'internal_note';
+                      const isInternal = m.message_type === 'internal_note' || m.direction === 'internal';
+                      const isOutbound = m.direction === 'outbound';
                       return (
                         <div
                           key={m.id}
                           className={`p-3 rounded-xl border text-xs space-y-1 ${
                             isInternal
                               ? 'bg-amber-500/10 border-amber-500/30 text-amber-100'
-                              : 'bg-white/[0.04] border-white/10 text-slate-200'
+                              : isOutbound
+                              ? 'bg-cyan-500/10 border-cyan-500/25 text-slate-100 ml-4'
+                              : 'bg-white/[0.04] border-white/10 text-slate-200 mr-4'
                           }`}
                         >
-                          <div className="flex items-center justify-between text-slate-400">
-                            <span className="font-semibold text-slate-200 capitalize">
+                          <div className="flex items-center justify-between gap-2 text-slate-400">
+                            <span className="font-semibold text-slate-200 capitalize inline-flex items-center gap-1.5">
+                              {m.channel === 'whatsapp' ? (
+                                <MessageCircle className="w-3 h-3 text-emerald-400" />
+                              ) : (
+                                <Mail className="w-3 h-3 text-cyan-400" />
+                              )}
                               {m.sender_type}
                               {isInternal ? ' (Internal Note)' : ''}
+                              {m.delivery_status && !isInternal && (
+                                <span className="px-1.5 py-0.5 rounded bg-white/10 text-[10px] text-slate-300">
+                                  {m.delivery_status}
+                                </span>
+                              )}
                             </span>
                             <span>{new Date(m.created_at).toLocaleString()}</span>
                           </div>
@@ -412,6 +589,8 @@ export const P2TicketDetailModal: React.FC<P2TicketDetailModalProps> = ({
                           ? 'bg-cyan-400'
                           : ev.event_type === 'priority_changed'
                           ? 'bg-amber-400'
+                          : ev.event_type === 'ai_failed' || ev.event_type === 'auto_assign_failed' || ev.event_type === 'unassigned'
+                          ? 'bg-rose-400'
                           : 'bg-purple-400';
                       return (
                         <div

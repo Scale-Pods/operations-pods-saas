@@ -1,68 +1,122 @@
+
 import {
+  AiTicketAnalysis,
   CcCampaign,
   CcCampaignFilters,
+  CcCampaignRecipient,
+  CcCampaignStats,
   CcChannelAccount,
   CcContractFilters,
   CcCustomer,
   CcCustomerFilters,
   CcDashboardStats,
   CcKbArticle,
+  CcKbCategory,
+  CcKbDraftReply,
   CcKbFilters,
+  CcKbGap,
+  CcNotification,
+  CcOrganisation,
   CcOrgMember,
   CcReminderFilters,
   CcRenewalReminder,
   CcServiceContract,
   CcServiceType,
+  // CcSlaPolicy,
+  CcTeamMember,
+  CcCustomRole,
   CcTicket,
+  CcTicketAttachment,
   CcTicketEvent,
   CcTicketFilters,
   CcTicketMessage,
   CreateReminderInput,
   CreateTicketInput,
   KbArticleStatus,
+  KbDraftReplyStatus,
+  KbGapStatus,
+  MemberStatus,
   SaveCampaignInput,
+  SaveCcOrganisationInput,
   SaveChannelAccountInput,
   SaveContractInput,
   SaveCustomerInput,
   SaveKbArticleInput,
+  SaveKbCategoryInput,
   SaveServiceTypeInput,
+  // SaveSlaPolicyInput,
+  SaveTeamMemberInput,
   SegmentCriteria,
   TicketPriority,
   TicketSourceChannel,
   TicketStatus,
 } from '../types/customerCare';
 
-const CC_API_TIMEOUT_MS = 15000;
+// Increased from 15s to 30s to allow slower backend queries.
+const CC_API_TIMEOUT_MS = 30000;
 
-async function postCcApi<T>(action: string, payload: Record<string, any>): Promise<T> {
+async function postCcApi<T>(
+  action: string,
+  payload: Record<string, any>
+): Promise<T> {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), CC_API_TIMEOUT_MS);
+
+  const timeoutId = setTimeout(() => {
+    controller.abort();
+  }, CC_API_TIMEOUT_MS);
 
   try {
     const res = await fetch('/api/cc', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action, ...payload }),
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        action,
+        ...payload,
+      }),
       signal: controller.signal,
     });
 
     const text = await res.text();
+
+    if (!text) {
+      throw new Error(
+        `Server returned an empty response (${res.status}) for ${action}.`
+      );
+    }
+
     let json: any;
+
     try {
       json = JSON.parse(text);
     } catch {
-      throw new Error(`Server returned an invalid response (${res.status}).`);
+      throw new Error(
+        `Server returned an invalid response (${res.status}) for ${action}.`
+      );
     }
 
     if (!res.ok || !json?.success) {
-      throw new Error(json?.error || `Request failed (${res.status}).`);
+      throw new Error(
+        json?.error ||
+          `Request failed (${res.status}) for ${action}.`
+      );
     }
 
     return json.data as T;
-  } catch (err: any) {
-    if (err?.name === 'AbortError') {
-      throw new Error(`Request timed out after ${CC_API_TIMEOUT_MS / 1000}s (${action}).`);
+  } catch (err: unknown) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error(
+        `Request timed out after ${CC_API_TIMEOUT_MS / 1000}s (${action}). Check backend processing and database queries.`
+      );
     }
+
+    if (err instanceof TypeError) {
+      throw new Error(
+        `Network error while executing ${action}. Check your connection and API server.`
+      );
+    }
+
     throw err;
   } finally {
     clearTimeout(timeoutId);
@@ -112,6 +166,27 @@ export function fetchTicketMessages(
   ticketId: string
 ): Promise<CcTicketMessage[]> {
   return postCcApi<CcTicketMessage[]>('ticketMessages', { organisationId, ticketId });
+}
+
+export function fetchTicketAttachments(
+  organisationId: string,
+  ticketId: string
+): Promise<CcTicketAttachment[]> {
+  return postCcApi<CcTicketAttachment[]>('ticketAttachments', { organisationId, ticketId });
+}
+
+export function addTicketReply(
+  organisationId: string,
+  ticketId: string,
+  messageBody: string,
+  channel: TicketSourceChannel = 'email'
+): Promise<CcTicketMessage> {
+  return postCcApi<CcTicketMessage>('addTicketReply', {
+    organisationId,
+    ticketId,
+    messageBody,
+    channel,
+  });
 }
 
 export function fetchTicketEvents(
@@ -185,6 +260,7 @@ export function createTicket(input: CreateTicketInput): Promise<CcTicket> {
       new Error('Invalid urgency value. Allowed values: low, medium, high, urgent.')
     );
   }
+
   return postCcApi<CcTicket>('createTicket', {
     organisationId: input.organisationId,
     input,
@@ -288,8 +364,14 @@ export function fetchPublishedKbArticles(organisationId: string): Promise<CcKbAr
 }
 
 export function createKbArticle(input: SaveKbArticleInput): Promise<CcKbArticle> {
-  if (!input.title.trim()) return Promise.reject(new Error('Article title is required.'));
-  if (!input.content.trim()) return Promise.reject(new Error('Article content is required.'));
+  if (!input.title.trim()) {
+    return Promise.reject(new Error('Article title is required.'));
+  }
+
+  if (!input.content.trim()) {
+    return Promise.reject(new Error('Article content is required.'));
+  }
+
   return postCcApi<CcKbArticle>('createKbArticle', {
     organisationId: input.organisationId,
     input,
@@ -302,8 +384,14 @@ export function updateKbArticle(
   input: SaveKbArticleInput,
   currentVersion = 1
 ): Promise<CcKbArticle> {
-  if (!input.title.trim()) return Promise.reject(new Error('Article title is required.'));
-  if (!input.content.trim()) return Promise.reject(new Error('Article content is required.'));
+  if (!input.title.trim()) {
+    return Promise.reject(new Error('Article title is required.'));
+  }
+
+  if (!input.content.trim()) {
+    return Promise.reject(new Error('Article content is required.'));
+  }
+
   return postCcApi<CcKbArticle>('updateKbArticle', {
     organisationId,
     articleId,
@@ -324,6 +412,78 @@ export function updateKbArticleStatus(
   });
 }
 
+export function fetchKbCategories(organisationId: string): Promise<CcKbCategory[]> {
+  return postCcApi<CcKbCategory[]>('listKbCategories', { organisationId });
+}
+
+export function saveKbCategory(input: SaveKbCategoryInput): Promise<CcKbCategory> {
+  if (!input.name.trim()) {
+    return Promise.reject(new Error('Category name is required.'));
+  }
+  return postCcApi<CcKbCategory>('saveKbCategory', {
+    organisationId: input.organisationId,
+    input,
+  });
+}
+
+export function deleteKbCategory(
+  organisationId: string,
+  categoryId: string
+): Promise<{ id: string }> {
+  return postCcApi<{ id: string }>('deleteKbCategory', {
+    organisationId,
+    categoryId,
+  });
+}
+
+export function fetchKbDraftReplies(
+  organisationId: string,
+  status?: string
+): Promise<CcKbDraftReply[]> {
+  return postCcApi<CcKbDraftReply[]>('listKbDraftReplies', {
+    organisationId,
+    status,
+  });
+}
+
+export function updateKbDraftReplyStatus(
+  organisationId: string,
+  draftId: string,
+  status: KbDraftReplyStatus,
+  reviewNote?: string | null,
+  draftAnswer?: string
+): Promise<CcKbDraftReply> {
+  return postCcApi<CcKbDraftReply>('updateKbDraftReplyStatus', {
+    organisationId,
+    draftId,
+    status,
+    reviewNote: reviewNote ?? null,
+    draftAnswer,
+  });
+}
+
+export function fetchKbGaps(
+  organisationId: string,
+  status?: string
+): Promise<CcKbGap[]> {
+  return postCcApi<CcKbGap[]>('listKbGaps', {
+    organisationId,
+    status,
+  });
+}
+
+export function updateKbGapStatus(
+  organisationId: string,
+  gapId: string,
+  status: KbGapStatus
+): Promise<CcKbGap> {
+  return postCcApi<CcKbGap>('updateKbGapStatus', {
+    organisationId,
+    gapId,
+    status,
+  });
+}
+
 export function fetchContractsPaginated(
   organisationId: string,
   filters: CcContractFilters
@@ -335,10 +495,14 @@ export function fetchContractsPaginated(
 }
 
 export function createContract(input: SaveContractInput): Promise<CcServiceContract> {
-  if (!input.customer_id) return Promise.reject(new Error('Customer is required.'));
+  if (!input.customer_id) {
+    return Promise.reject(new Error('Customer is required.'));
+  }
+
   if (input.start_date && input.expiry_date && input.expiry_date < input.start_date) {
     return Promise.reject(new Error('Expiry date cannot be earlier than start date.'));
   }
+
   return postCcApi<CcServiceContract>('createContract', {
     organisationId: input.organisationId,
     input,
@@ -350,15 +514,23 @@ export function updateContract(
   contractId: string,
   input: SaveContractInput
 ): Promise<CcServiceContract> {
-  if (!input.customer_id) return Promise.reject(new Error('Customer is required.'));
+  if (!input.customer_id) {
+    return Promise.reject(new Error('Customer is required.'));
+  }
+
   if (input.start_date && input.expiry_date && input.expiry_date < input.start_date) {
     return Promise.reject(new Error('Expiry date cannot be earlier than start date.'));
   }
+
   return postCcApi<CcServiceContract>('updateContract', {
     organisationId,
     contractId,
     input,
   });
+}
+
+export function fetchExpiringContracts(organisationId: string): Promise<CcServiceContract[]> {
+  return postCcApi<CcServiceContract[]>('listExpiringContracts', { organisationId });
 }
 
 export function fetchRemindersPaginated(
@@ -375,9 +547,11 @@ export function scheduleReminder(input: CreateReminderInput): Promise<CcRenewalR
   if (!input.contract_id || !input.customer_id) {
     return Promise.reject(new Error('Customer and service contract are required.'));
   }
+
   if (!input.scheduled_at) {
     return Promise.reject(new Error('Scheduled date is required.'));
   }
+
   return postCcApi<CcRenewalReminder>('scheduleReminder', {
     organisationId: input.organisationId,
     input,
@@ -402,7 +576,10 @@ export function fetchChannelAccounts(organisationId: string): Promise<CcChannelA
 export function createChannelAccount(
   input: SaveChannelAccountInput
 ): Promise<CcChannelAccount> {
-  if (!input.account_name.trim()) return Promise.reject(new Error('Account name is required.'));
+  if (!input.account_name.trim()) {
+    return Promise.reject(new Error('Account name is required.'));
+  }
+
   return postCcApi<CcChannelAccount>('createChannelAccount', {
     organisationId: input.organisationId,
     input,
@@ -414,7 +591,10 @@ export function updateChannelAccount(
   accountId: string,
   input: SaveChannelAccountInput
 ): Promise<CcChannelAccount> {
-  if (!input.account_name.trim()) return Promise.reject(new Error('Account name is required.'));
+  if (!input.account_name.trim()) {
+    return Promise.reject(new Error('Account name is required.'));
+  }
+
   return postCcApi<CcChannelAccount>('updateChannelAccount', {
     organisationId,
     accountId,
@@ -452,10 +632,14 @@ export function fetchCampaignsPaginated(
 }
 
 export function createCampaign(input: SaveCampaignInput): Promise<CcCampaign> {
-  if (!input.campaign_name.trim()) return Promise.reject(new Error('Campaign name is required.'));
+  if (!input.campaign_name.trim()) {
+    return Promise.reject(new Error('Campaign name is required.'));
+  }
+
   if (!input.message_template.trim()) {
     return Promise.reject(new Error('Message template is required.'));
   }
+
   return postCcApi<CcCampaign>('createCampaign', {
     organisationId: input.organisationId,
     input,
@@ -467,13 +651,234 @@ export function updateCampaign(
   campaignId: string,
   input: SaveCampaignInput
 ): Promise<CcCampaign> {
-  if (!input.campaign_name.trim()) return Promise.reject(new Error('Campaign name is required.'));
+  if (!input.campaign_name.trim()) {
+    return Promise.reject(new Error('Campaign name is required.'));
+  }
+
   if (!input.message_template.trim()) {
     return Promise.reject(new Error('Message template is required.'));
   }
+
   return postCcApi<CcCampaign>('updateCampaign', {
     organisationId,
     campaignId,
     input,
+  });
+}
+
+export function getCampaignStats(
+  organisationId: string,
+  campaignId: string
+): Promise<CcCampaignStats> {
+  return postCcApi<CcCampaignStats>('getCampaignStats', {
+    organisationId,
+    campaignId,
+  });
+}
+
+export function listCampaignRecipients(
+  organisationId: string,
+  campaignId: string
+): Promise<CcCampaignRecipient[]> {
+  return postCcApi<CcCampaignRecipient[]>('listCampaignRecipients', {
+    organisationId,
+    campaignId,
+  });
+}
+
+
+// ==========================================
+// P2 PHASE 1: INDEPENDENT ORGS, TEAM & PORTAL
+// ==========================================
+
+export function fetchMyP2Organisations(): Promise<CcOrganisation[]> {
+  return postCcApi<CcOrganisation[]>('getMyP2Organisations', {});
+}
+
+export function createP2Organisation(input: SaveCcOrganisationInput): Promise<CcOrganisation> {
+  return postCcApi<CcOrganisation>('createP2Organisation', { input });
+}
+
+export function updateP2OrganisationOnboarding(
+  organisationId: string,
+  input: SaveCcOrganisationInput
+): Promise<CcOrganisation> {
+  return postCcApi<CcOrganisation>('updateP2OrganisationOnboarding', {
+    organisationId,
+    input,
+  });
+}
+
+export function fetchTeamMembers(organisationId: string): Promise<CcTeamMember[]> {
+  return postCcApi<CcTeamMember[]>('listTeamMembers', { organisationId });
+}
+
+export function fetchCustomRoles(organisationId: string): Promise<CcCustomRole[]> {
+  return postCcApi<CcCustomRole[]>('listCustomRoles', { organisationId });
+}
+
+export function createCustomRole(
+  organisationId: string,
+  roleLabel: string
+): Promise<CcCustomRole> {
+  return postCcApi<CcCustomRole>('createCustomRole', { organisationId, roleLabel });
+}
+
+export function inviteTeamMember(input: SaveTeamMemberInput): Promise<CcTeamMember> {
+  return postCcApi<CcTeamMember>('inviteTeamMember', {
+    organisationId: input.organisationId,
+    input,
+  });
+}
+
+export function acceptTeamInvitation(
+  organisationId: string,
+  memberId: string
+): Promise<CcTeamMember> {
+  return postCcApi<CcTeamMember>('acceptTeamInvitation', { organisationId, memberId });
+}
+
+export function updateTeamMember(
+  organisationId: string,
+  memberId: string,
+  input: SaveTeamMemberInput
+): Promise<CcTeamMember> {
+  return postCcApi<CcTeamMember>('updateTeamMember', {
+    organisationId,
+    memberId,
+    input,
+  });
+}
+
+export function toggleTeamMemberStatus(
+  organisationId: string,
+  memberId: string,
+  isActive: boolean
+): Promise<CcTeamMember> {
+  return postCcApi<CcTeamMember>('toggleTeamMemberStatus', {
+    organisationId,
+    memberId,
+    isActive,
+  });
+}
+
+export function removeTeamMember(
+  organisationId: string,
+  memberId: string
+): Promise<{ removed: boolean }> {
+  return postCcApi<{ removed: boolean }>('removeTeamMember', { organisationId, memberId });
+}
+
+export function revokeTeamInvitation(
+  organisationId: string,
+  memberId: string
+): Promise<CcTeamMember> {
+  return postCcApi<CcTeamMember>('revokeTeamInvitation', { organisationId, memberId });
+}
+
+export function escalateTicket(
+  organisationId: string,
+  ticketId: string,
+  isEscalated: boolean,
+  reason?: string
+): Promise<CcTicket> {
+  return postCcApi<CcTicket>('escalateTicket', {
+    organisationId,
+    ticketId,
+    isEscalated,
+    reason,
+  });
+}
+
+
+// ==========================================
+// P2 PHASE 2: AI, SLA, ROUTING & NOTIFICATIONS
+// ==========================================
+
+export function analyzeTicketWithAi(
+  organisationId: string,
+  ticketId: string
+): Promise<AiTicketAnalysis> {
+  return postCcApi<AiTicketAnalysis>('analyzeTicketWithAi', { organisationId, ticketId });
+}
+
+export function autoAssignTicket(
+  organisationId: string,
+  ticketId: string
+): Promise<CcTicket> {
+  return postCcApi<CcTicket>('autoAssignTicket', { organisationId, ticketId });
+}
+
+export function respondToAssignment(
+  organisationId: string,
+  ticketId: string,
+  decision: 'accept' | 'reject',
+  reason?: string
+): Promise<CcTicket> {
+  return postCcApi<CcTicket>('respondToAssignment', {
+    organisationId,
+    ticketId,
+    decision,
+    reason,
+  });
+}
+
+// export function fetchSlaPolicies(organisationId: string): Promise<CcSlaPolicy[]> {
+//   return postCcApi<CcSlaPolicy[]>('listSlaPolicies', { organisationId });
+// }
+
+// export function saveSlaPolicy(input: SaveSlaPolicyInput): Promise<CcSlaPolicy> {
+//   return postCcApi<CcSlaPolicy>('saveSlaPolicy', {
+//     organisationId: input.organisationId,
+//     input,
+//   });
+// }
+
+export function fetchNotifications(organisationId: string): Promise<CcNotification[]> {
+  return postCcApi<CcNotification[]>('listNotifications', { organisationId });
+}
+
+export function markNotificationRead(
+  organisationId: string,
+  notificationId: string
+): Promise<CcNotification> {
+  return postCcApi<CcNotification>('markNotificationRead', {
+    organisationId,
+    notificationId,
+  });
+}
+
+
+// ==========================================
+// P2 PHASE 3: SUBSCRIPTIONS & KB PROPOSALS
+// ==========================================
+
+export function fetchSubscriptionUsage(organisationId: string): Promise<{
+  plan: string;
+  limits: { ticketsPerMonth: number; customers: number; whatsapp: boolean; aiKb: boolean; segments: number };
+  usage: {
+    monthlyTickets: number;
+    customers: number;
+    ticketUsagePct: number;
+    customerUsagePct: number;
+    alert80Pct: boolean;
+  };
+}> {
+  return postCcApi('getSubscriptionUsage', { organisationId });
+}
+
+export function proposeKbFromTicket(
+  organisationId: string,
+  ticketId: string,
+  title: string,
+  resolutionContent: string,
+  category?: string
+): Promise<CcKbArticle> {
+  return postCcApi<CcKbArticle>('proposeKbFromTicket', {
+    organisationId,
+    ticketId,
+    title,
+    resolutionContent,
+    category,
   });
 }

@@ -141,7 +141,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {[
                 { id: 'overview' as P2Tab, label: 'Overview', icon: LayoutDashboard },
                 { id: 'tickets' as P2Tab, label: 'Tickets', icon: Ticket },
+                { id: 'workspace' as P2Tab, label: 'Workspace', icon: Workflow },
                 { id: 'customers' as P2Tab, label: 'Customers', icon: Users },
+                { id: 'team' as P2Tab, label: 'Team', icon: Users },
                 { id: 'knowledge_base' as P2Tab, label: 'Knowledge Base', icon: BookOpen },
                 { id: 'renewals' as P2Tab, label: 'Renewals', icon: CalendarClock },
                 { id: 'campaigns' as P2Tab, label: 'Campaigns', icon: Megaphone },

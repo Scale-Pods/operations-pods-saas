@@ -18,6 +18,7 @@ interface HelpModalProps {
   isOpen: boolean;
   onClose: () => void;
   onStartTour: () => void;
+  activeModule?: string;
 }
 
 const FEATURE_CARDS = [
@@ -95,10 +96,59 @@ const FEATURE_CARDS = [
   }
 ];
 
+const P2_FEATURE_CARDS = [
+  {
+    name: 'Overview & Analytics',
+    icon: RefreshCw,
+    iconColor: 'text-cyan-400',
+    iconBg: 'bg-cyan-500/15 border-cyan-500/30',
+    description:
+      'Live support KPIs, status and priority distributions, recent tickets, and activity feed.',
+    useItTo: 'Monitor ticket volume, and jump straight into recent tickets.'
+  },
+  {
+    name: 'Tickets & Conversation',
+    icon: FileText,
+    iconColor: 'text-blue-400',
+    iconBg: 'bg-blue-500/15 border-blue-500/30',
+    description:
+      'Filterable ticket queue with escalation/channel badges, full inbound/outbound thread, AI analysis, and internal notes.',
+    useItTo: 'Create staff tickets (Email/WhatsApp), reply with consent checks, and manage ticket lifecycle.'
+  },
+  {
+    name: 'Developer Workspace',
+    icon: Sparkles,
+    iconColor: 'text-purple-400',
+    iconBg: 'bg-purple-500/15 border-purple-500/30',
+    description:
+      'Focused queue for assigned agents and developers to accept/reject assignments, start work, and resolve tickets.',
+    useItTo: 'Work assigned tickets.'
+  },
+  {
+    name: 'Customers & Team',
+    icon: Users,
+    iconColor: 'text-emerald-400',
+    iconBg: 'bg-emerald-500/15 border-emerald-500/30',
+    description:
+      'Manage customer profiles, WhatsApp opt-in / Do Not Contact flags, and organization team roles & availability.',
+    useItTo: 'Review flagged customers, invite team members, and manage permissions.'
+  },
+  {
+    name: 'Knowledge Base, Renewals & Campaigns',
+    icon: Database,
+    iconColor: 'text-amber-400',
+    iconBg: 'bg-amber-500/15 border-amber-500/30',
+    description:
+      'Draft/publish KB articles, track service contracts & renewal reminders, and build segmented retention campaigns.',
+    useItTo: 'Publish support articles, schedule renewal reminders, and configure channel settings.'
+  }
+];
+
 export const HelpModal: React.FC<HelpModalProps> = ({
   isOpen,
   onClose,
-  onStartTour
+  onStartTour,
+  activeModule = 'm1_p1'
 }) => {
   useEffect(() => {
     if (!isOpen) return;
@@ -185,7 +235,7 @@ export const HelpModal: React.FC<HelpModalProps> = ({
 
           {/* Feature Cards */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {FEATURE_CARDS.map((feature) => {
+            {(activeModule === 'm1_p2' ? P2_FEATURE_CARDS : FEATURE_CARDS).map((feature) => {
               const Icon = feature.icon;
               return (
                 <div

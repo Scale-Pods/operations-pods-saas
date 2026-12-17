@@ -16,6 +16,8 @@ import {
 import {
   CcCampaign,
   CcCampaignFilters,
+  CcCampaignRecipient,
+  CcCampaignStats,
   SegmentCriteria,
   TicketSourceChannel,
 } from '../../types/customerCare';
@@ -23,6 +25,8 @@ import {
   countMatchingSegmentCustomers,
   createCampaign,
   fetchCampaignsPaginated,
+  getCampaignStats,
+  listCampaignRecipients,
   updateCampaign,
 } from '../../lib/customerCareApi';
 
@@ -50,6 +54,14 @@ export const P2CampaignsView: React.FC<P2CampaignsViewProps> = ({
   const [error, setError] = useState<string | null>(null);
 
   const [selectedCampaign, setSelectedCampaign] = useState<CcCampaign | null>(null);
+  const [campaignStats, setCampaignStats] = useState<CcCampaignStats>({
+    sent: 0,
+    failed: 0,
+    replies: 0,
+    renewals: 0,
+  });
+  const [campaignRecipients, setCampaignRecipients] = useState<CcCampaignRecipient[]>([]);
+  const [detailLoading, setDetailLoading] = useState(false);
   const [editingCampaign, setEditingCampaign] = useState<CcCampaign | null>(null);
   const [isFormOpen, setIsFormOpen] = useState(false);
 
@@ -61,6 +73,7 @@ export const P2CampaignsView: React.FC<P2CampaignsViewProps> = ({
   const [segStatus, setSegStatus] = useState('all');
   const [segType, setSegType] = useState('all');
   const [segChannel, setSegChannel] = useState('all');
+  const [segInactiveDays, setSegInactiveDays] = useState('');
   const [matchingCount, setMatchingCount] = useState<number | null>(null);
   const [channel, setChannel] = useState<TicketSourceChannel>('email');
   const [subject, setSubject] = useState('');
@@ -93,6 +106,32 @@ export const P2CampaignsView: React.FC<P2CampaignsViewProps> = ({
   }, [loadCampaigns]);
 
   useEffect(() => {
+    if (!selectedCampaign || !organisationId) return;
+    let active = true;
+    setDetailLoading(true);
+    Promise.all([
+      getCampaignStats(organisationId, selectedCampaign.id).catch(() => ({
+        sent: 0,
+        failed: 0,
+        replies: 0,
+        renewals: 0,
+      })),
+      listCampaignRecipients(organisationId, selectedCampaign.id).catch(() => []),
+    ])
+      .then(([stats, recipients]) => {
+        if (!active) return;
+        setCampaignStats(stats);
+        setCampaignRecipients(recipients);
+      })
+      .finally(() => {
+        if (active) setDetailLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedCampaign, organisationId]);
+
+  useEffect(() => {
     if (!isFormOpen || !organisationId) return;
     const criteria: SegmentCriteria = {
       status: segStatus !== 'all' ? segStatus : undefined,
@@ -113,6 +152,7 @@ export const P2CampaignsView: React.FC<P2CampaignsViewProps> = ({
     setSegStatus('all');
     setSegType('all');
     setSegChannel('all');
+    setSegInactiveDays('');
     setChannel('email');
     setSubject('');
     setMessageTemplate('');
@@ -131,6 +171,9 @@ export const P2CampaignsView: React.FC<P2CampaignsViewProps> = ({
     setSegStatus(c.segment_criteria?.status || 'all');
     setSegType(c.segment_criteria?.customer_type || 'all');
     setSegChannel(c.segment_criteria?.preferred_channel || 'all');
+    setSegInactiveDays(
+      c.segment_criteria?.inactive_days != null ? String(c.segment_criteria.inactive_days) : ''
+    );
     setChannel(c.channel);
     setSubject(c.subject || '');
     setMessageTemplate(c.message_template);
@@ -160,6 +203,10 @@ export const P2CampaignsView: React.FC<P2CampaignsViewProps> = ({
     if (segStatus !== 'all') segmentCriteria.status = segStatus;
     if (segType !== 'all') segmentCriteria.customer_type = segType;
     if (segChannel !== 'all') segmentCriteria.preferred_channel = segChannel;
+    const parsedInactiveDays = Number(segInactiveDays);
+    if (segInactiveDays.trim() !== '' && Number.isFinite(parsedInactiveDays) && parsedInactiveDays > 0) {
+      segmentCriteria.inactive_days = Math.floor(parsedInactiveDays);
+    }
 
     setSaving(true);
     try {
@@ -429,19 +476,79 @@ export const P2CampaignsView: React.FC<P2CampaignsViewProps> = ({
                 </p>
               </div>
 
-              <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10 space-y-2">
+              <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10 space-y-4">
                 <div className="text-xs font-semibold uppercase text-slate-400">
-                  Recipient Results & Performance
+                  Performance & Recipients
                 </div>
-                {Array.isArray(selectedCampaign.recipient_results) &&
-                selectedCampaign.recipient_results.length > 0 ? (
-                  <pre className="text-xs text-cyan-200 font-mono overflow-x-auto max-h-48">
-                    {JSON.stringify(selectedCampaign.recipient_results, null, 2)}
-                  </pre>
+                {detailLoading ? (
+                  <div className="py-4 flex items-center gap-2 text-xs text-slate-400">
+                    <RefreshCw className="w-4 h-4 animate-spin text-cyan-400" />
+                    <span>Loading campaign stats...</span>
+                  </div>
                 ) : (
-                  <p className="text-xs text-slate-400">
-                    No campaign execution data available.
-                  </p>
+                  <>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      {[
+                        { label: 'Sent', value: campaignStats.sent, tone: 'text-cyan-300' },
+                        { label: 'Failed', value: campaignStats.failed, tone: 'text-rose-300' },
+                        { label: 'Replies', value: campaignStats.replies, tone: 'text-emerald-300' },
+                        { label: 'Renewals', value: campaignStats.renewals, tone: 'text-amber-300' },
+                      ].map((stat) => (
+                        <div
+                          key={stat.label}
+                          className="p-3 rounded-xl bg-white/[0.04] border border-white/10"
+                        >
+                          <div className="text-[11px] uppercase text-slate-400">{stat.label}</div>
+                          <div className={`text-lg font-bold mt-0.5 ${stat.tone}`}>{stat.value}</div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {campaignRecipients.length === 0 ? (
+                      <p className="text-xs text-slate-400">No recipients recorded yet.</p>
+                    ) : (
+                      <div className="overflow-x-auto max-h-64 overflow-y-auto border border-white/10 rounded-xl">
+                        <table className="w-full text-left text-xs">
+                          <thead>
+                            <tr className="border-b border-white/10 bg-white/[0.02] text-[11px] uppercase text-slate-400">
+                              <th className="py-2 px-3">Customer Name</th>
+                              <th className="py-2 px-3">Channel</th>
+                              <th className="py-2 px-3">Status</th>
+                              <th className="py-2 px-3">Sent At</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-white/10">
+                            {campaignRecipients.map((r) => (
+                              <tr key={r.id} className="hover:bg-white/[0.03]">
+                                <td className="py-2 px-3 text-white font-medium">
+                                  {r.customer?.customer_name || '—'}
+                                </td>
+                                <td className="py-2 px-3 text-slate-300 capitalize">
+                                  {r.channel || '—'}
+                                </td>
+                                <td className="py-2 px-3 capitalize">
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full border text-[11px] ${
+                                      r.status === 'sent' || r.status === 'delivered' || r.status === 'replied'
+                                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+                                        : r.status === 'failed'
+                                        ? 'bg-rose-500/20 text-rose-300 border-rose-500/30'
+                                        : 'bg-white/10 text-slate-300 border-white/15'
+                                    }`}
+                                  >
+                                    {r.status || '—'}
+                                  </span>
+                                </td>
+                                <td className="py-2 px-3 text-slate-400">
+                                  {r.sent_at ? new Date(r.sent_at).toLocaleString() : '—'}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             </div>
@@ -549,6 +656,19 @@ export const P2CampaignsView: React.FC<P2CampaignsViewProps> = ({
                     <option value="whatsapp">WhatsApp</option>
                   </select>
                 </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">
+                    Inactive for (days)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={segInactiveDays}
+                    onChange={(e) => setSegInactiveDays(e.target.value)}
+                    placeholder="e.g. 30"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-xs"
+                  />
+                </div>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -610,6 +730,9 @@ export const P2CampaignsView: React.FC<P2CampaignsViewProps> = ({
                   required
                   className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm"
                 />
+                {/* <p className="mt-1.5 text-xs text-slate-400">
+                  Use {'{{name}}'} for the customer&apos;s name.
+                </p> */}
               </div>
 
               <div className="pt-2 flex justify-end gap-3">

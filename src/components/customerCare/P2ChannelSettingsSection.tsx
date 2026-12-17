@@ -311,8 +311,8 @@ export const P2ChannelSettingsSection: React.FC<P2ChannelSettingsSectionProps> =
                   </td>
                   <td className="py-3 px-4 text-xs text-slate-300">{acc.provider || '—'}</td>
                   <td className="py-3 px-4 text-xs">
-                    <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                      {acc.last_synced_at ? 'Synced' : 'Not Connected'}
+                    <span className="px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                      Connection managed by n8n
                     </span>
                   </td>
                   <td className="py-3 px-4 text-xs">

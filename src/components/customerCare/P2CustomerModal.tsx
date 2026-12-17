@@ -19,57 +19,47 @@ export const P2CustomerModal: React.FC<P2CustomerModalProps> = ({
   const isEditing = Boolean(customer);
 
   const [customerName, setCustomerName] = useState(customer?.customer_name || '');
-  const [companyName, setCompanyName] = useState(customer?.company_name || '');
-  const [customerType, setCustomerType] = useState(customer?.customer_type || 'business');
+  const [customerType, setCustomerType] = useState<'individual' | 'business'>(
+    customer?.customer_type === 'individual' ? 'individual' : 'business'
+  );
   const [email, setEmail] = useState(customer?.email || '');
   const [phone, setPhone] = useState(customer?.phone || '');
-  const [preferredChannel, setPreferredChannel] = useState(customer?.preferred_channel || 'email');
-  const [status, setStatus] = useState(customer?.status || 'active');
+  const [preferredChannel, setPreferredChannel] = useState<'email' | 'whatsapp'>(
+    customer?.preferred_channel === 'whatsapp' ? 'whatsapp' : 'email'
+  );
+  const [status, setStatus] = useState<'active' | 'inactive'>(
+    customer?.status === 'inactive' ? 'inactive' : 'active'
+  );
   const [notes, setNotes] = useState(customer?.notes || '');
-  const [contactsJson, setContactsJson] = useState(
-    JSON.stringify(Array.isArray(customer?.contacts) ? customer?.contacts : [], null, 2)
-  );
-  const [propertiesJson, setPropertiesJson] = useState(
-    JSON.stringify(Array.isArray(customer?.properties) ? customer?.properties : [], null, 2)
-  );
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setError(null);
 
-    if (!customerName.trim()) {
+    const trimmedName = customerName.trim();
+    const trimmedEmail = email.trim();
+    const trimmedPhone = phone.trim();
+
+    if (!trimmedName) {
       setError('Customer name is required.');
       return;
     }
 
-    let parsedContacts: any[] = [];
-    let parsedProperties: any[] = [];
-
-    try {
-      const c = JSON.parse(contactsJson || '[]');
-      if (!Array.isArray(c)) {
-        setError('Contacts must be a valid JSON array (e.g. []).');
-        return;
-      }
-      parsedContacts = c;
-    } catch {
-      setError('Contacts contains invalid JSON.');
+    if (trimmedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setError('Please enter a valid email address.');
       return;
     }
 
-    try {
-      const p = JSON.parse(propertiesJson || '[]');
-      if (!Array.isArray(p)) {
-        setError('Properties must be a valid JSON array (e.g. []).');
+    if (trimmedPhone) {
+      const digitsOnly = trimmedPhone.replace(/\D/g, '');
+      if (!/^[+\d\s().-]+$/.test(trimmedPhone) || digitsOnly.length < 7 || digitsOnly.length > 15) {
+        setError('Please enter a valid phone number (7 to 15 digits).');
         return;
       }
-      parsedProperties = p;
-    } catch {
-      setError('Properties contains invalid JSON.');
-      return;
     }
 
     setSubmitting(true);
@@ -77,17 +67,19 @@ export const P2CustomerModal: React.FC<P2CustomerModalProps> = ({
       const payload = {
         organisationId,
         customer_reference: customer?.customer_reference ?? null,
-        customer_name: customerName,
-        company_name: companyName,
+        customer_name: trimmedName,
+        company_name: customer?.company_name ?? null,
         customer_type: customerType,
-        email,
-        phone,
+        email: trimmedEmail || null,
+        phone: trimmedPhone || null,
         preferred_channel: preferredChannel,
-        contacts: parsedContacts,
-        properties: parsedProperties,
-        notes,
+        contacts: Array.isArray(customer?.contacts) ? customer.contacts : [],
+        properties: Array.isArray(customer?.properties) ? customer.properties : [],
+        notes: notes.trim() || null,
         status,
         custom_fields: customer?.custom_fields || {},
+        do_not_contact: Boolean(customer?.do_not_contact),
+        whatsapp_opt_in: Boolean(customer?.whatsapp_opt_in),
       };
 
       const saved = isEditing && customer
@@ -127,31 +119,18 @@ export const P2CustomerModal: React.FC<P2CustomerModalProps> = ({
             </div>
           )}
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                Customer Name *
-              </label>
-              <input
-                type="text"
-                value={customerName}
-                onChange={(e) => setCustomerName(e.target.value)}
-                required
-                className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm focus:outline-none focus:border-cyan-400"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                Company Name
-              </label>
-              <input
-                type="text"
-                value={companyName}
-                onChange={(e) => setCompanyName(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm focus:outline-none focus:border-cyan-400"
-              />
-            </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              Customer Name *
+            </label>
+            <input
+              type="text"
+              value={customerName}
+              onChange={(e) => setCustomerName(e.target.value)}
+              required
+              placeholder="Enter customer name"
+              className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm focus:outline-none focus:border-cyan-400"
+            />
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -161,12 +140,11 @@ export const P2CustomerModal: React.FC<P2CustomerModalProps> = ({
               </label>
               <select
                 value={customerType}
-                onChange={(e) => setCustomerType(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm"
+                onChange={(e) => setCustomerType(e.target.value as 'individual' | 'business')}
+                className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm focus:outline-none focus:border-cyan-400"
               >
-                <option value="business">Business</option>
                 <option value="individual">Individual</option>
-                <option value="enterprise">Enterprise</option>
+                <option value="business">Business</option>
               </select>
             </div>
 
@@ -176,8 +154,8 @@ export const P2CustomerModal: React.FC<P2CustomerModalProps> = ({
               </label>
               <select
                 value={preferredChannel}
-                onChange={(e) => setPreferredChannel(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm"
+                onChange={(e) => setPreferredChannel(e.target.value as 'email' | 'whatsapp')}
+                className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm focus:outline-none focus:border-cyan-400"
               >
                 <option value="email">Email</option>
                 <option value="whatsapp">WhatsApp</option>
@@ -190,12 +168,11 @@ export const P2CustomerModal: React.FC<P2CustomerModalProps> = ({
               </label>
               <select
                 value={status}
-                onChange={(e) => setStatus(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm"
+                onChange={(e) => setStatus(e.target.value as 'active' | 'inactive')}
+                className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm focus:outline-none focus:border-cyan-400"
               >
                 <option value="active">Active</option>
                 <option value="inactive">Inactive</option>
-                <option value="prospect">Prospect</option>
               </select>
             </div>
           </div>
@@ -209,6 +186,7 @@ export const P2CustomerModal: React.FC<P2CustomerModalProps> = ({
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
+                placeholder="customer@example.com"
                 className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm focus:outline-none focus:border-cyan-400"
               />
             </div>
@@ -218,9 +196,10 @@ export const P2CustomerModal: React.FC<P2CustomerModalProps> = ({
                 Phone
               </label>
               <input
-                type="text"
+                type="tel"
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
+                placeholder="+1 555 123 4567"
                 className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm focus:outline-none focus:border-cyan-400"
               />
             </div>
@@ -233,35 +212,10 @@ export const P2CustomerModal: React.FC<P2CustomerModalProps> = ({
             <textarea
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              rows={2}
+              rows={3}
+              placeholder="Optional notes about this customer..."
               className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm focus:outline-none focus:border-cyan-400"
             />
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                Contacts (JSON Array)
-              </label>
-              <textarea
-                value={contactsJson}
-                onChange={(e) => setContactsJson(e.target.value)}
-                rows={4}
-                className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-cyan-200 font-mono text-xs focus:outline-none focus:border-cyan-400"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                Properties (JSON Array)
-              </label>
-              <textarea
-                value={propertiesJson}
-                onChange={(e) => setPropertiesJson(e.target.value)}
-                rows={4}
-                className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-cyan-200 font-mono text-xs focus:outline-none focus:border-cyan-400"
-              />
-            </div>
           </div>
 
           <div className="pt-2 flex items-center justify-end gap-3">

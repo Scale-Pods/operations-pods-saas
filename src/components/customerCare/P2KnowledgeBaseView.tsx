@@ -16,15 +16,44 @@ import {
 } from 'lucide-react';
 import {
   CcKbArticle,
+  CcKbCategory,
+  CcKbDraftReply,
   CcKbFilters,
+  CcKbGap,
   KbArticleStatus,
+  KbArticleType,
+  KbDraftReplyStatus,
 } from '../../types/customerCare';
 import {
   createKbArticle,
   fetchKbArticles,
+  fetchKbCategories,
+  fetchKbDraftReplies,
+  fetchKbGaps,
+  saveKbCategory,
   updateKbArticle,
   updateKbArticleStatus,
+  updateKbDraftReplyStatus,
+  updateKbGapStatus,
 } from '../../lib/customerCareApi';
+
+type KbSubTab = 'articles' | 'faqs' | 'drafts' | 'gaps';
+
+const ARTICLE_TYPES: { value: KbArticleType; label: string }[] = [
+  { value: 'article', label: 'Article' },
+  { value: 'faq', label: 'FAQ' },
+  { value: 'policy', label: 'Policy' },
+  { value: 'product', label: 'Product' },
+  { value: 'service', label: 'Service' },
+  { value: 'company_info', label: 'Company Info' },
+  { value: 'troubleshooting', label: 'Troubleshooting' },
+];
+
+function isStale90Days(lastReviewedAt?: string | null): boolean {
+  if (!lastReviewedAt) return false;
+  const diffMs = Date.now() - new Date(lastReviewedAt).getTime();
+  return diffMs > 90 * 24 * 60 * 60 * 1000;
+}
 
 interface P2KnowledgeBaseViewProps {
   organisationId: string;
@@ -33,10 +62,13 @@ interface P2KnowledgeBaseViewProps {
 export const P2KnowledgeBaseView: React.FC<P2KnowledgeBaseViewProps> = ({
   organisationId,
 }) => {
+  const [subTab, setSubTab] = useState<KbSubTab>('articles');
+
   const [filters, setFilters] = useState<CcKbFilters>({
     search: '',
     category: 'all',
     status: 'all',
+    articleType: 'all',
     sortBy: 'updated_at',
     sortDir: 'desc',
     page: 1,
@@ -48,6 +80,22 @@ export const P2KnowledgeBaseView: React.FC<P2KnowledgeBaseViewProps> = ({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const [kbCategories, setKbCategories] = useState<CcKbCategory[]>([]);
+  const [addingCategory, setAddingCategory] = useState(false);
+  const [newCategoryName, setNewCategoryName] = useState('');
+
+  // Draft Replies state
+  const [drafts, setDrafts] = useState<CcKbDraftReply[]>([]);
+  const [draftsStatusFilter, setDraftsStatusFilter] = useState<string>('pending_review');
+  const [draftsLoading, setDraftsLoading] = useState(false);
+  const [draftAnswers, setDraftAnswers] = useState<Record<string, string>>({});
+  const [draftNotes, setDraftNotes] = useState<Record<string, string>>({});
+
+  // Gaps state
+  const [gaps, setGaps] = useState<CcKbGap[]>([]);
+  const [gapsLoading, setGapsLoading] = useState(false);
+  const [creatingFromGapId, setCreatingFromGapId] = useState<string | null>(null);
+
   const [selectedArticle, setSelectedArticle] = useState<CcKbArticle | null>(null);
   const [editingArticle, setEditingArticle] = useState<CcKbArticle | null>(null);
   const [isFormOpen, setIsFormOpen] = useState(false);
@@ -57,6 +105,11 @@ export const P2KnowledgeBaseView: React.FC<P2KnowledgeBaseViewProps> = ({
   const [content, setContent] = useState('');
   const [category, setCategory] = useState('');
   const [tagsInput, setTagsInput] = useState('');
+  const [keywordsInput, setKeywordsInput] = useState('');
+  const [articleType, setArticleType] = useState<KbArticleType>('article');
+  const [question, setQuestion] = useState('');
+  const [shortAnswer, setShortAnswer] = useState('');
+  const [lastReviewedAt, setLastReviewedAt] = useState<string | null>(null);
   const [status, setStatus] = useState<KbArticleStatus>('draft');
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -69,7 +122,11 @@ export const P2KnowledgeBaseView: React.FC<P2KnowledgeBaseViewProps> = ({
     setLoading(true);
     setError(null);
     try {
-      const res = await fetchKbArticles(organisationId, filters);
+      const effectiveFilters: CcKbFilters = {
+        ...filters,
+        articleType: subTab === 'faqs' ? 'faq' : filters.articleType || 'all',
+      };
+      const res = await fetchKbArticles(organisationId, effectiveFilters);
       setArticles(res.articles);
       setTotalCount(res.totalCount);
     } catch (err: any) {
@@ -77,36 +134,124 @@ export const P2KnowledgeBaseView: React.FC<P2KnowledgeBaseViewProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [organisationId, filters]);
+  }, [organisationId, filters, subTab]);
+
+  const loadCategories = useCallback(async () => {
+    if (!organisationId) return;
+    try {
+      const list = await fetchKbCategories(organisationId);
+      setKbCategories(list);
+    } catch {
+      // non-fatal
+    }
+  }, [organisationId]);
+
+  const loadDrafts = useCallback(async () => {
+    if (!organisationId) return;
+    setDraftsLoading(true);
+    setError(null);
+    try {
+      const list = await fetchKbDraftReplies(organisationId, draftsStatusFilter);
+      setDrafts(list);
+      const ansMap: Record<string, string> = {};
+      list.forEach((d) => {
+        ansMap[d.id] = d.draft_answer;
+      });
+      setDraftAnswers(ansMap);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to load draft replies.');
+    } finally {
+      setDraftsLoading(false);
+    }
+  }, [organisationId, draftsStatusFilter]);
+
+  const loadGaps = useCallback(async () => {
+    if (!organisationId) return;
+    setGapsLoading(true);
+    setError(null);
+    try {
+      const list = await fetchKbGaps(organisationId, 'open');
+      setGaps(list);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to load knowledge base gaps.');
+    } finally {
+      setGapsLoading(false);
+    }
+  }, [organisationId]);
 
   useEffect(() => {
-    loadArticles();
-  }, [loadArticles]);
+    loadCategories();
+  }, [loadCategories]);
+
+  useEffect(() => {
+    if (subTab === 'articles' || subTab === 'faqs') {
+      loadArticles();
+    } else if (subTab === 'drafts') {
+      loadDrafts();
+    } else if (subTab === 'gaps') {
+      loadGaps();
+    }
+  }, [subTab, loadArticles, loadDrafts, loadGaps]);
 
   const categories = Array.from(
-    new Set(articles.map((a) => a.category).filter(Boolean) as string[])
+    new Set([
+      ...kbCategories.map((c) => c.name),
+      ...articles.map((a) => a.category).filter(Boolean) as string[],
+    ])
   );
 
-  const openCreate = () => {
+  const openCreate = (prefillQuestion?: string, gapId?: string) => {
     setEditingArticle(null);
-    setTitle('');
+    setCreatingFromGapId(gapId || null);
+    setTitle(prefillQuestion || '');
     setContent('');
     setCategory('');
     setTagsInput('');
+    setKeywordsInput('');
+    setArticleType(subTab === 'faqs' ? 'faq' : 'article');
+    setQuestion(prefillQuestion || '');
+    setShortAnswer('');
+    setLastReviewedAt(null);
     setStatus('draft');
+    setAddingCategory(false);
+    setNewCategoryName('');
     setFormError(null);
     setIsFormOpen(true);
   };
 
   const openEdit = (article: CcKbArticle) => {
     setEditingArticle(article);
+    setCreatingFromGapId(null);
     setTitle(article.title);
     setContent(article.content);
     setCategory(article.category || '');
     setTagsInput(Array.isArray(article.tags) ? article.tags.join(', ') : '');
+    setKeywordsInput(Array.isArray(article.keywords) ? article.keywords.join(', ') : '');
+    setArticleType((article.article_type as KbArticleType) || 'article');
+    setQuestion(article.question || '');
+    setShortAnswer(article.short_answer || '');
+    setLastReviewedAt(article.last_reviewed_at || null);
     setStatus(article.status);
+    setAddingCategory(false);
+    setNewCategoryName('');
     setFormError(null);
     setIsFormOpen(true);
+  };
+
+  const handleAddCategory = async () => {
+    if (!newCategoryName.trim()) return;
+    try {
+      const created = await saveKbCategory({
+        organisationId,
+        name: newCategoryName.trim(),
+      });
+      await loadCategories();
+      setCategory(created.name);
+      setNewCategoryName('');
+      setAddingCategory(false);
+    } catch (err: any) {
+      setFormError(err?.message || 'Failed to add category.');
+    }
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -126,6 +271,11 @@ export const P2KnowledgeBaseView: React.FC<P2KnowledgeBaseViewProps> = ({
       .map((t) => t.trim())
       .filter(Boolean);
 
+    const keywords = keywordsInput
+      .split(',')
+      .map((k) => k.trim())
+      .filter(Boolean);
+
     setSaving(true);
     try {
       if (editingArticle) {
@@ -139,6 +289,11 @@ export const P2KnowledgeBaseView: React.FC<P2KnowledgeBaseViewProps> = ({
             category: category || null,
             tags,
             status,
+            article_type: articleType,
+            question: articleType === 'faq' ? question || null : null,
+            short_answer: articleType === 'faq' ? shortAnswer || null : null,
+            keywords,
+            last_reviewed_at: lastReviewedAt,
           },
           editingArticle.version
         );
@@ -151,7 +306,17 @@ export const P2KnowledgeBaseView: React.FC<P2KnowledgeBaseViewProps> = ({
           category: category || null,
           tags,
           status,
+          article_type: articleType,
+          question: articleType === 'faq' ? question || null : null,
+          short_answer: articleType === 'faq' ? shortAnswer || null : null,
+          keywords,
+          last_reviewed_at: lastReviewedAt,
         });
+        if (creatingFromGapId) {
+          await updateKbGapStatus(organisationId, creatingFromGapId, 'article_created');
+          setCreatingFromGapId(null);
+          if (subTab === 'gaps') loadGaps();
+        }
       }
       setIsFormOpen(false);
       loadArticles();
@@ -159,6 +324,35 @@ export const P2KnowledgeBaseView: React.FC<P2KnowledgeBaseViewProps> = ({
       setFormError(err?.message || 'Failed to save article.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleDraftAction = async (
+    draft: CcKbDraftReply,
+    nextStatus: KbDraftReplyStatus
+  ) => {
+    setError(null);
+    try {
+      await updateKbDraftReplyStatus(
+        organisationId,
+        draft.id,
+        nextStatus,
+        draftNotes[draft.id] || null,
+        draftAnswers[draft.id]
+      );
+      loadDrafts();
+    } catch (err: any) {
+      setError(err?.message || 'Failed to update draft reply.');
+    }
+  };
+
+  const handleIgnoreGap = async (gapId: string) => {
+    setError(null);
+    try {
+      await updateKbGapStatus(organisationId, gapId, 'ignored');
+      loadGaps();
+    } catch (err: any) {
+      setError(err?.message || 'Failed to ignore gap.');
     }
   };
 
@@ -199,26 +393,243 @@ export const P2KnowledgeBaseView: React.FC<P2KnowledgeBaseViewProps> = ({
         <div>
           <h1 className="text-2xl font-bold text-white tracking-tight">Knowledge Base</h1>
           <p className="text-sm text-slate-400 mt-1">
-            {totalCount} article{totalCount === 1 ? '' : 's'} · Only published articles are exposed to backend integrations
+            {subTab === 'drafts'
+              ? `${drafts.length} draft repl${drafts.length === 1 ? 'y' : 'ies'}`
+              : subTab === 'gaps'
+              ? `${gaps.length} gap${gaps.length === 1 ? '' : 's'}`
+              : subTab === 'faqs'
+              ? `${totalCount} FAQ${totalCount === 1 ? '' : 's'}`
+              : `${totalCount} article${totalCount === 1 ? '' : 's'}`}
+            {' · Only published articles are exposed to backend integrations'}
           </p>
         </div>
         <div className="flex items-center gap-3">
           <button
-            onClick={loadArticles}
+            onClick={() => {
+              if (subTab === 'drafts') loadDrafts();
+              else if (subTab === 'gaps') loadGaps();
+              else loadArticles();
+            }}
             className="px-3.5 py-2 rounded-xl liquid-glass border border-white/15 text-slate-200 hover:text-white hover:bg-white/10 text-sm font-medium flex items-center gap-2"
           >
             <RefreshCw className="w-4 h-4" />
             Refresh
           </button>
           <button
-            onClick={openCreate}
+            onClick={() => openCreate()}
             className="px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white text-sm font-semibold flex items-center gap-2 shadow-glass-glow"
           >
             <Plus className="w-4 h-4" />
-            New Article
+            {subTab === 'faqs' ? 'New FAQ' : 'New Article'}
           </button>
         </div>
       </div>
+
+      {/* Sub-tabs */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-white/10 pb-3">
+        {(
+          [
+            { id: 'articles', label: 'Articles' },
+            { id: 'faqs', label: 'FAQs' },
+            { id: 'drafts', label: 'Draft Replies' },
+            { id: 'gaps', label: 'Gaps' },
+          ] as { id: KbSubTab; label: string }[]
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            onClick={() => {
+              setSubTab(tab.id);
+              setFilters((prev) => ({ ...prev, page: 1 }));
+            }}
+            className={`px-4 py-2 rounded-xl text-sm font-medium transition-colors ${
+              subTab === tab.id
+                ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+                : 'bg-white/5 text-slate-300 hover:bg-white/10 border border-transparent'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {subTab === 'drafts' && (
+        <div className="space-y-4">
+          <div className="liquid-glass-card rounded-2xl p-4 border border-white/15 flex items-center justify-between gap-3">
+            <span className="text-sm text-slate-300 font-medium">Filter by status</span>
+            <select
+              value={draftsStatusFilter}
+              onChange={(e) => setDraftsStatusFilter(e.target.value)}
+              className="px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm"
+            >
+              <option value="pending_review">Pending Review</option>
+              <option value="approved">Approved</option>
+              <option value="rejected">Rejected</option>
+              <option value="sent">Sent</option>
+              <option value="failed">Failed</option>
+              <option value="all">All</option>
+            </select>
+          </div>
+
+          {draftsLoading ? (
+            <div className="liquid-glass-card rounded-2xl p-10 border border-white/15 flex items-center justify-center gap-3 text-slate-300">
+              <RefreshCw className="w-5 h-5 animate-spin text-cyan-400" />
+              <span>Loading draft replies...</span>
+            </div>
+          ) : drafts.length === 0 ? (
+            <div className="liquid-glass-card rounded-2xl p-10 border border-white/15 text-center text-slate-400 text-sm">
+              No draft replies found.
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {drafts.map((draft) => {
+                const linkedTitles = (draft.article_ids || [])
+                  .map((id) => articles.find((a) => a.id === id)?.title || id)
+                  .filter(Boolean);
+                return (
+                  <div
+                    key={draft.id}
+                    className="liquid-glass-card rounded-2xl p-5 border border-white/15 space-y-3"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        {draft.channel && (
+                          <span className="px-2.5 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 text-xs uppercase">
+                            {draft.channel}
+                          </span>
+                        )}
+                        <span className="px-2.5 py-0.5 rounded-full bg-white/10 text-slate-300 text-xs capitalize">
+                          {draft.status.replace('_', ' ')}
+                        </span>
+                      </div>
+                      <span className="text-xs text-slate-400">
+                        {new Date(draft.created_at).toLocaleString()}
+                      </span>
+                    </div>
+
+                    <div>
+                      <p className="text-xs uppercase text-slate-400 font-semibold mb-1">
+                        Customer Question
+                      </p>
+                      <p className="text-sm text-white">{draft.customer_question}</p>
+                    </div>
+
+                    {linkedTitles.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs text-slate-400">Linked articles:</span>
+                        {linkedTitles.map((t, idx) => (
+                          <span
+                            key={idx}
+                            className="px-2 py-0.5 rounded-md bg-white/10 text-slate-300 text-xs"
+                          >
+                            {t}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    <div>
+                      <label className="block text-xs uppercase text-slate-400 font-semibold mb-1">
+                        Draft Answer
+                      </label>
+                      <textarea
+                        rows={4}
+                        value={draftAnswers[draft.id] ?? draft.draft_answer}
+                        onChange={(e) =>
+                          setDraftAnswers((prev) => ({ ...prev, [draft.id]: e.target.value }))
+                        }
+                        className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm"
+                      />
+                    </div>
+
+                    {draft.status === 'pending_review' && (
+                      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                        <input
+                          type="text"
+                          value={draftNotes[draft.id] || ''}
+                          onChange={(e) =>
+                            setDraftNotes((prev) => ({ ...prev, [draft.id]: e.target.value }))
+                          }
+                          placeholder="Optional review note..."
+                          className="flex-1 min-w-[200px] px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm"
+                        />
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={() => handleDraftAction(draft, 'rejected')}
+                            className="px-3.5 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/30 text-rose-200 text-xs font-semibold"
+                          >
+                            Reject
+                          </button>
+                          <button
+                            onClick={() => handleDraftAction(draft, 'approved')}
+                            className="px-3.5 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/30 text-emerald-200 text-xs font-semibold"
+                          >
+                            Approve & Send
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {subTab === 'gaps' && (
+        <div className="space-y-4">
+          {gapsLoading ? (
+            <div className="liquid-glass-card rounded-2xl p-10 border border-white/15 flex items-center justify-center gap-3 text-slate-300">
+              <RefreshCw className="w-5 h-5 animate-spin text-cyan-400" />
+              <span>Loading knowledge gaps...</span>
+            </div>
+          ) : gaps.length === 0 ? (
+            <div className="liquid-glass-card rounded-2xl p-10 border border-white/15 text-center text-slate-400 text-sm">
+              No open knowledge base gaps.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {gaps.map((gap) => (
+                <div
+                  key={gap.id}
+                  className="liquid-glass-card rounded-2xl p-4 border border-white/15 flex flex-wrap items-center justify-between gap-4"
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      {gap.channel && (
+                        <span className="px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 text-xs uppercase">
+                          {gap.channel}
+                        </span>
+                      )}
+                      <span className="text-xs text-slate-400">
+                        {new Date(gap.created_at).toLocaleDateString()}
+                      </span>
+                    </div>
+                    <p className="text-sm text-white font-medium">{gap.question}</p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => handleIgnoreGap(gap.id)}
+                      className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-slate-300 text-xs font-medium"
+                    >
+                      Ignore
+                    </button>
+                    <button
+                      onClick={() => openCreate(gap.question, gap.id)}
+                      className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 text-white text-xs font-semibold"
+                    >
+                      Create article
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {(subTab === 'articles' || subTab === 'faqs') && (
+        <>
 
       {/* Filters */}
       <div className="liquid-glass-card rounded-2xl p-4 border border-white/15 grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -329,8 +740,15 @@ export const P2KnowledgeBaseView: React.FC<P2KnowledgeBaseViewProps> = ({
                     onClick={() => setSelectedArticle(a)}
                     className="hover:bg-white/[0.04] cursor-pointer transition-colors"
                   >
-                    <td className="py-3 px-4 text-white font-medium max-w-[260px] truncate">
-                      {a.title}
+                    <td className="py-3 px-4 text-white font-medium max-w-[260px]">
+                      <div className="flex items-center gap-2">
+                        <span className="truncate">{a.title}</span>
+                        {isStale90Days(a.last_reviewed_at) && (
+                          <span className="shrink-0 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 text-[10px] font-semibold">
+                            Stale
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="py-3 px-4 text-slate-300 text-xs">
                       {a.category || '—'}
@@ -400,6 +818,8 @@ export const P2KnowledgeBaseView: React.FC<P2KnowledgeBaseViewProps> = ({
           </div>
         </div>
       </div>
+        </>
+      )}
 
       {/* Detail Modal */}
       {selectedArticle && (
@@ -510,18 +930,73 @@ export const P2KnowledgeBaseView: React.FC<P2KnowledgeBaseViewProps> = ({
                 />
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                    Type
+                  </label>
+                  <select
+                    value={articleType}
+                    onChange={(e) => setArticleType(e.target.value as KbArticleType)}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm"
+                  >
+                    {ARTICLE_TYPES.map((t) => (
+                      <option key={t.value} value={t.value}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
                 <div>
                   <label className="block text-xs font-medium text-slate-300 mb-1.5">
                     Category
                   </label>
-                  <input
-                    type="text"
-                    value={category}
-                    onChange={(e) => setCategory(e.target.value)}
-                    placeholder="e.g. Billing, Onboarding"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm"
-                  />
+                  {addingCategory ? (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={newCategoryName}
+                        onChange={(e) => setNewCategoryName(e.target.value)}
+                        placeholder="New category..."
+                        className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleAddCategory}
+                        className="px-2.5 py-2 rounded-xl bg-cyan-500/20 text-cyan-300 text-xs font-medium"
+                      >
+                        Add
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAddingCategory(false)}
+                        className="px-2 py-2 rounded-xl bg-white/10 text-slate-300 text-xs"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ) : (
+                    <select
+                      value={category}
+                      onChange={(e) => {
+                        if (e.target.value === '__add__') {
+                          setAddingCategory(true);
+                        } else {
+                          setCategory(e.target.value);
+                        }
+                      }}
+                      className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm"
+                    >
+                      <option value="">Uncategorized</option>
+                      {categories.map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                      <option value="__add__">+ Add category...</option>
+                    </select>
+                  )}
                 </div>
 
                 <div>
@@ -540,18 +1015,80 @@ export const P2KnowledgeBaseView: React.FC<P2KnowledgeBaseViewProps> = ({
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                  Tags (comma-separated)
-                </label>
-                <input
-                  type="text"
-                  value={tagsInput}
-                  onChange={(e) => setTagsInput(e.target.value)}
-                  placeholder="faq, billing, sla"
-                  className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm"
-                />
+              {articleType === 'faq' && (
+                <div className="grid grid-cols-1 gap-4 p-3 rounded-xl bg-white/[0.03] border border-white/10">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                      FAQ Question
+                    </label>
+                    <input
+                      type="text"
+                      value={question}
+                      onChange={(e) => setQuestion(e.target.value)}
+                      placeholder="What is the customer asking?"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                      Short Answer
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={shortAnswer}
+                      onChange={(e) => setShortAnswer(e.target.value)}
+                      placeholder="Concise direct answer..."
+                      className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                    Tags (comma-separated)
+                  </label>
+                  <input
+                    type="text"
+                    value={tagsInput}
+                    onChange={(e) => setTagsInput(e.target.value)}
+                    placeholder="faq, billing, sla"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                    Keywords (comma-separated)
+                  </label>
+                  <input
+                    type="text"
+                    value={keywordsInput}
+                    onChange={(e) => setKeywordsInput(e.target.value)}
+                    placeholder="refund, invoice, cancellation"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm"
+                  />
+                </div>
               </div>
+
+              {/* <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl bg-white/[0.03] border border-white/10 text-xs text-slate-300">
+                <span>
+                  Last reviewed:{' '}
+                  {lastReviewedAt ? new Date(lastReviewedAt).toLocaleDateString() : 'Never'}
+                  {isStale90Days(lastReviewedAt) && (
+                    <span className="ml-2 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                      Stale (&gt;90d)
+                    </span>
+                  )}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setLastReviewedAt(new Date().toISOString())}
+                  className="px-3 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/30 text-emerald-300 font-medium"
+                >
+                  Mark reviewed
+                </button>
+              </div> */}
 
               <div>
                 <label className="block text-xs font-medium text-slate-300 mb-1.5">

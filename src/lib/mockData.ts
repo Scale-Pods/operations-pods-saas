@@ -334,7 +334,7 @@ export const OPERATIONS_MODULES: OperationsModule[] = [
     id: 'm1_p2',
     code: 'P2',
     name: 'Customer Care & Service Desk',
-    subtitle: 'Ticket routing, SLAs, renewal reminders & dormant re-engagement',
+    subtitle: 'Ticket routing, renewal reminders & dormant re-engagement',
     basedOn: 'Spectra',
     status: 'available',
     minPlan: 'free'

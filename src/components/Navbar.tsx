@@ -12,6 +12,7 @@ interface NavbarProps {
   onRunPrediction: () => void;
   isPredicting: boolean;
   canPredict: boolean;
+  showRunPrediction?: boolean;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -23,7 +24,8 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenHelp,
   onRunPrediction,
   isPredicting,
-  canPredict
+  canPredict,
+  showRunPrediction = true
 }) => (
   <header className="sticky top-0 z-30 h-16 px-4 lg:px-8 flex items-center justify-between gap-3 bg-[var(--surface)] border-b border-[var(--line)]">
     <div className="flex items-center gap-3 min-w-0">
@@ -49,16 +51,18 @@ export const Navbar: React.FC<NavbarProps> = ({
       <button type="button" onClick={onOpenHelp} aria-label="Help" title="Help" className="btn-secondary w-9 h-9">
         <HelpCircle className="w-4 h-4" />
       </button>
-      <button
-        type="button"
-        onClick={onRunPrediction}
-        disabled={isPredicting || !canPredict}
-        title={canPredict ? 'Recalculate reorder predictions from your order history' : 'Sync order data first'}
-        className="glass-btn-primary h-9 px-3.5 rounded-lg text-sm flex items-center gap-2"
-      >
-        <Sparkles className={`w-4 h-4 ${isPredicting ? 'animate-spin' : ''}`} />
-        <span className="hidden sm:inline">{isPredicting ? 'Predicting…' : 'Run prediction'}</span>
-      </button>
+      {showRunPrediction && (
+        <button
+          type="button"
+          onClick={onRunPrediction}
+          disabled={isPredicting || !canPredict}
+          title={canPredict ? 'Recalculate reorder predictions from your order history' : 'Sync order data first'}
+          className="glass-btn-primary h-9 px-3.5 rounded-lg text-sm flex items-center gap-2"
+        >
+          <Sparkles className={`w-4 h-4 ${isPredicting ? 'animate-spin' : ''}`} />
+          <span className="hidden sm:inline">{isPredicting ? 'Predicting…' : 'Run prediction'}</span>
+        </button>
+      )}
     </div>
   </header>
 );
