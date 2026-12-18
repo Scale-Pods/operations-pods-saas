@@ -6,6 +6,7 @@ import {
   runAuditAlertsRead,
   runAuditAnalytics,
   runAuditCorrectDocument,
+  runAuditCreateUploadUrl,
   runAuditDashboard,
   runAuditDecide,
   runAuditDocumentUrl,
@@ -50,6 +51,7 @@ const CRR_ROUTES = {
   '/api/audit/analytics': runAuditAnalytics,
   '/api/audit/webhook/test': runAuditTestWebhook,
   '/api/audit/document/url': runAuditDocumentUrl,
+  '/api/audit/upload-url': runAuditCreateUploadUrl,
   ...P4_ROUTES
 };
 
@@ -68,15 +70,33 @@ function send(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
+const MAX_BODY_BYTES = Number(process.env.API_MAX_BODY_BYTES || 15 * 1024 * 1024);
+
 /** Some hosts parse the body before calling us; others hand over the raw stream. */
 async function readPayload(req) {
   let body = req.body;
   if (body === undefined) {
     const chunks = [];
-    for await (const chunk of req) chunks.push(chunk);
+    let total = 0;
+    for await (const chunk of req) {
+      total += chunk.length;
+      if (total > MAX_BODY_BYTES) {
+        const err = new Error(`Request payload exceeds ${(MAX_BODY_BYTES / (1024 * 1024)).toFixed(0)}MB limit. Use direct storage upload.`);
+        err.statusCode = 413;
+        throw err;
+      }
+      chunks.push(chunk);
+    }
     body = Buffer.concat(chunks);
   }
-  if (Buffer.isBuffer(body)) body = body.toString('utf8');
+  if (Buffer.isBuffer(body)) {
+    if (body.length > MAX_BODY_BYTES) {
+      const err = new Error(`Request payload exceeds ${(MAX_BODY_BYTES / (1024 * 1024)).toFixed(0)}MB limit.`);
+      err.statusCode = 413;
+      throw err;
+    }
+    body = body.toString('utf8');
+  }
   if (typeof body === 'string') return JSON.parse(body || '{}');
   return body || {};
 }
@@ -111,7 +131,7 @@ export async function handleApi(req, res) {
     }
   } catch (err) {
     if (!res.writableEnded && !ac.signal.aborted) {
-      send(res, 500, { success: false, error: err?.message || 'Internal server error' });
+      send(res, err?.statusCode || 500, { success: false, error: err?.message || 'Internal server error' });
     }
   } finally {
     res.off('close', onClose);

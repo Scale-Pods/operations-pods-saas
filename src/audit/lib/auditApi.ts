@@ -165,6 +165,15 @@ export function fetchAuditRunDetail(params: { orgId: string; orgSlug: string; ru
     exceptions: AuditException[];
     approvals: AuditApprovalEvent[];
     gst: AuditGstRecord[];
+    counterpartyContact?: {
+      party_name?: string;
+      party_type?: string;
+      party_tax_id?: string;
+      email?: string;
+      whatsapp_phone?: string;
+      source?: string;
+    };
+    webhookActive?: boolean;
   }>('/api/audit/run', params);
 }
 
@@ -173,12 +182,24 @@ export function correctAuditDocument(params: {
   orgSlug: string;
   runId: string;
   originalDocumentId: string;
-  correctedFields: Record<string, unknown>;
+  correctedFields?: Record<string, unknown>;
   correctedCustomFields?: Record<string, unknown>;
   correctionReason?: string;
+  fileName?: string;
+  mimeType?: string;
+  fileBase64?: string;
+  storage_path?: string;
+  page_count?: number;
+  source_mode?: 'ocr' | 'manual' | 'sheet';
+  rawText?: string;
   actor?: { id?: string; name?: string; role?: string };
 }) {
-  return postAudit<{ success: boolean; error?: string; correctionDocument?: AuditDocumentRecord }>('/api/audit/correct', params);
+  return postAudit<{
+    success: boolean;
+    error?: string;
+    correctionDocument?: AuditDocumentRecord;
+    approval_status?: string;
+  }>('/api/audit/correct', params);
 }
 
 export function decideAuditRun(params: {
@@ -188,25 +209,48 @@ export function decideAuditRun(params: {
   batchRunIds?: string[];
   decision: 'approve' | 'reject';
   reviewerNote?: string;
+  rejectionReason?: string;
   comments?: string;
+  notifyParty?: {
+    email?: string;
+    whatsapp?: string;
+    channels?: Array<'email' | 'whatsapp'>;
+  };
   actor?: { id?: string; name?: string; role?: string };
 }) {
   return postAudit<{
     success: boolean;
     error?: string;
-    results?: Array<{ id: string; approval_status: string; current_approval_level: number; p4_handoff_ready: boolean }>;
+    results?: Array<{
+      id: string;
+      approval_status: string;
+      current_approval_level: number;
+      p4_handoff_ready: boolean;
+      rejection_count?: number;
+      notification?: {
+        sent: boolean;
+        skipped?: boolean;
+        error?: string;
+        channels: string[];
+        recipient?: { party_name?: string; email?: string; whatsapp_phone?: string };
+      };
+    }>;
   }>('/api/audit/decide', params);
 }
 
 export function resolveAuditException(params: {
   orgId: string;
   orgSlug: string;
-  exceptionId: string;
+  exceptionId?: string;
+  exceptionIds?: string[];
   resolutionStatus: 'open' | 'acknowledged' | 'corrected' | 'dismissed';
   resolutionNote?: string;
   actor?: { id?: string; name?: string; role?: string };
 }) {
-  return postAudit<{ success: boolean; error?: string; exception?: AuditException }>('/api/audit/exception/resolve', params);
+  return postAudit<{ success: boolean; error?: string; exception?: AuditException; exceptions?: AuditException[] }>(
+    '/api/audit/exception/resolve',
+    params
+  );
 }
 
 export function reconcileAuditGst(params: {
@@ -253,6 +297,25 @@ export function fetchAuditDocumentUrl(params: { orgId: string; orgSlug: string; 
   return postAudit<{ success: boolean; error?: string; signedUrl?: string; storagePath?: string }>(
     '/api/audit/document/url',
     params
+  );
+}
+
+export function requestAuditUploadUrl(
+  params: {
+    orgId: string;
+    orgSlug: string;
+    auditType: AuditFlowType;
+    docType: string;
+    fileName: string;
+    mimeType?: string;
+    fileSizeBytes?: number;
+  },
+  options?: { signal?: AbortSignal }
+) {
+  return postAudit<{ success: boolean; error?: string; storagePath?: string; signedUrl?: string; token?: string }>(
+    '/api/audit/upload-url',
+    params,
+    options
   );
 }
 

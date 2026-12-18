@@ -123,6 +123,11 @@ export interface AuditMasterParty {
   tax_id: string;
   payment_terms?: string;
   is_approved: boolean;
+  custom_fields?: {
+    contact_email?: string;
+    whatsapp_phone?: string;
+    [key: string]: unknown;
+  };
 }
 
 export interface AuditMasterItem {
@@ -172,6 +177,9 @@ export interface AuditRun {
     extracted_reference_key?: string;
     extracted_doc_numbers?: Array<{ doc_type: string; doc_number: string }>;
     is_duplicate_extracted_key?: boolean;
+    rejection_count?: number;
+    last_rejection_reason?: string;
+    last_rejected_at?: string;
     [key: string]: unknown;
   };
   created_at: string;
@@ -286,7 +294,7 @@ export interface AuditQuotaSummary {
 
 export interface AuditInternalAlert {
   id: string;
-  alert_type: 'quota_80' | 'quota_100' | 'quota_held' | 'exception' | 'approval_pending' | 'topup';
+  alert_type: 'quota_80' | 'quota_100' | 'quota_held' | 'exception' | 'approval_pending' | 'topup' | 'audit_rejected';
   severity: 'info' | 'warning' | 'critical';
   title: string;
   message: string;

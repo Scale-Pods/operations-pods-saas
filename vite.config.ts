@@ -46,6 +46,15 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
   for (const key of [
     'ANTHROPIC_API_KEY',
+    'ANTHROPIC_OCR_MODEL',
+    'ANTHROPIC_OCR_SONNET_MODEL',
+    'ANTHROPIC_OCR_ESCALATION_CONFIDENCE',
+    'ANTHROPIC_OCR_MAX_TOKENS',
+    'ANTHROPIC_OCR_CONCURRENCY',
+    'ANTHROPIC_OCR_TIMEOUT_MS',
+    'ANTHROPIC_OCR_MAX_RETRIES',
+    'AUDIT_DOC_PARALLELISM',
+    'API_MAX_BODY_BYTES',
     'SUPABASE_URL',
     'VITE_SUPABASE_URL',
     'SUPABASE_SERVICE_ROLE_KEY',
@@ -142,6 +151,9 @@ export default defineConfig(({ mode }) => {
           );
           attachJsonHandler(server, '/api/audit/document/url', () =>
             import('./server/auditData.mjs').then((m) => m.runAuditDocumentUrl)
+          );
+          attachJsonHandler(server, '/api/audit/upload-url', () =>
+            import('./server/auditData.mjs').then((m) => m.runAuditCreateUploadUrl)
           );
           // Longest paths first: the dev server matches by prefix
           const { P4_ROUTES } = await import('./server/p4Data.mjs');

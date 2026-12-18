@@ -145,14 +145,16 @@ const COMPANY_REPLACEMENTS = [
 ];
 
 export function normalizeTextForFuzzy(val) {
-  let s = String(val ?? '').trim().toLowerCase();
-  for (const [pattern, replacement] of COMPANY_REPLACEMENTS) {
-    s = s.replace(pattern, replacement);
-  }
-  return s
+  let s = String(val ?? '')
+    .trim()
+    .toLowerCase()
     .replace(/[^a-z0-9\s]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+  for (const [pattern, replacement] of COMPANY_REPLACEMENTS) {
+    s = s.replace(pattern, replacement);
+  }
+  return s.replace(/\s+/g, ' ').trim();
 }
 
 export function tokenSimilarity(a, b) {
@@ -449,27 +451,79 @@ export function evaluateAuditRun({
 
   const checks = [];
   const exceptions = [];
+  const seenExceptions = new Map();
   const missingDocuments = [];
 
-  const pushException = (exc) => exceptions.push(exc);
+  const pushException = (exc, dedupeKey = '') => {
+    const key = String(dedupeKey || '').trim();
+    if (!key) {
+      exceptions.push(exc);
+      return;
+    }
+    const existing = seenExceptions.get(key);
+    if (!existing) {
+      const affected = exc.doc_type ? [exc.doc_type] : [];
+      const entry = {
+        ...exc,
+        ai_suggested_action: {
+          ...(exc.ai_suggested_action || {}),
+          ...(affected.length > 0 ? { affected_doc_types: affected } : {})
+        }
+      };
+      seenExceptions.set(key, entry);
+      exceptions.push(entry);
+      return;
+    }
 
-  // 1. OCR Confidence & Required Reference Checks
-  for (const doc of documents) {
+    // Merge doc_type & severity instead of spawning duplicate exception cards in one audit
+    const sevRank = { warning: 1, mismatch: 2, critical: 3 };
+    if ((sevRank[exc.severity] || 0) > (sevRank[existing.severity] || 0)) {
+      existing.severity = exc.severity;
+    }
+    const prevList = Array.isArray(existing.ai_suggested_action?.affected_doc_types)
+      ? existing.ai_suggested_action.affected_doc_types
+      : existing.doc_type
+        ? [existing.doc_type]
+        : [];
+    if (exc.doc_type && !prevList.includes(exc.doc_type)) {
+      const nextList = [...prevList, exc.doc_type];
+      existing.ai_suggested_action = {
+        ...(existing.ai_suggested_action || {}),
+        affected_doc_types: nextList
+      };
+      const baseDesc = String(existing._baseDescription || existing.description || '');
+      existing._baseDescription = baseDesc;
+      existing.description = `${baseDesc} (Docs: ${nextList.join(', ')})`;
+    }
+    if (exc.description && exc._mergeText && !String(existing.description || '').includes(exc.description)) {
+      existing.description = [existing.description, exc.description].filter(Boolean).join(' · ');
+      existing._baseDescription = existing.description;
+    }
+  };
+
+  // 1. OCR Confidence & Required Reference Checks (merged into at most 1 card per file)
+  for (let docIdx = 0; docIdx < documents.length; docIdx += 1) {
+    const doc = documents[docIdx];
+    const ocrKey = `ocr:${doc.doc_type}:${doc.id || docIdx}`;
     if (
       doc.source_mode === 'ocr' &&
       doc.ocr_confidence !== null &&
       doc.ocr_confidence !== undefined &&
       Number(doc.ocr_confidence) < Number(tolerances.min_ocr_confidence)
     ) {
-      pushException({
-        document_id: doc.id || null,
-        doc_type: doc.doc_type,
-        exception_type: 'low_ocr_confidence',
-        severity: 'warning',
-        title: `Low OCR confidence on ${doc.doc_type}`,
-        description: `Scan confidence ${(Number(doc.ocr_confidence) * 100).toFixed(0)}% is below threshold ${(Number(tolerances.min_ocr_confidence) * 100).toFixed(0)}%.`,
-        ai_suggested_action: { action: 'manual_review_or_rescan', doc_type: doc.doc_type }
-      });
+      pushException(
+        {
+          document_id: doc.id || null,
+          doc_type: doc.doc_type,
+          exception_type: 'low_ocr_confidence',
+          severity: 'warning',
+          title: `Scan / extraction review needed on ${doc.doc_type}`,
+          description: `Scan confidence ${(Number(doc.ocr_confidence) * 100).toFixed(0)}% is below threshold ${(Number(tolerances.min_ocr_confidence) * 100).toFixed(0)}%.`,
+          ai_suggested_action: { action: 'manual_review_or_rescan', doc_type: doc.doc_type },
+          _mergeText: true
+        },
+        ocrKey
+      );
     }
 
     const diag = doc.source_data?.diagnostics;
@@ -484,32 +538,39 @@ export function evaluateAuditRun({
       ]
         .filter(Boolean)
         .join(' · ');
-      pushException({
-        document_id: doc.id || null,
-        doc_type: doc.doc_type,
-        exception_type: 'low_ocr_confidence',
-        severity: 'warning',
-        title: `Extraction uncertainty flagged on ${doc.doc_type}`,
-        description: notes,
-        ai_suggested_action: {
-          action: 'verify_document_evidence',
+      pushException(
+        {
+          document_id: doc.id || null,
           doc_type: doc.doc_type,
-          unreadable_fields: unreadable,
-          ambiguous_fields: ambiguous
-        }
-      });
+          exception_type: 'low_ocr_confidence',
+          severity: 'warning',
+          title: `Scan / extraction review needed on ${doc.doc_type}`,
+          description: notes,
+          ai_suggested_action: {
+            action: 'verify_document_evidence',
+            doc_type: doc.doc_type,
+            unreadable_fields: unreadable,
+            ambiguous_fields: ambiguous
+          },
+          _mergeText: true
+        },
+        ocrKey
+      );
     }
 
     if (doc.source_data?.document_metadata?.multiple_documents_detected) {
-      pushException({
-        document_id: doc.id || null,
-        doc_type: doc.doc_type,
-        exception_type: 'other',
-        severity: 'warning',
-        title: `Multiple documents detected inside ${doc.doc_type} file`,
-        description: 'The uploaded file appears to contain multiple distinct documents. Split into separate uploads if unintended.',
-        ai_suggested_action: { action: 'split_multipage_upload', doc_type: doc.doc_type }
-      });
+      pushException(
+        {
+          document_id: doc.id || null,
+          doc_type: doc.doc_type,
+          exception_type: 'other',
+          severity: 'warning',
+          title: `Multiple documents detected inside ${doc.doc_type} file`,
+          description: 'The uploaded file appears to contain multiple distinct documents. Split into separate uploads if unintended.',
+          ai_suggested_action: { action: 'split_multipage_upload', doc_type: doc.doc_type }
+        },
+        `multidoc:${doc.doc_type}:${doc.id || docIdx}`
+      );
     }
 
     if (doc.doc_type === 'eway_bill' && !readDocField(doc, 'doc_number', 'ewb_number')) {
@@ -553,30 +614,36 @@ export function evaluateAuditRun({
     if (tKey) {
       if (!primaryTraceabilityKey) primaryTraceabilityKey = String(tKey);
       if (existingKeysSet.has(normalizeIdentifier(tKey))) {
-        pushException({
-          document_id: doc.id || null,
-          doc_type: doc.doc_type,
-          exception_type: 'duplicate_traceability_key',
-          severity: 'critical',
-          title: `Duplicate traceability key: ${tKey}`,
-          description: `Batch/lot/plate/heat key "${tKey}" already exists in a prior audit.`,
-          ai_suggested_action: { action: 'verify_duplicate_key', traceability_key: tKey }
-        });
+        pushException(
+          {
+            document_id: doc.id || null,
+            doc_type: doc.doc_type,
+            exception_type: 'duplicate_traceability_key',
+            severity: 'critical',
+            title: `Duplicate traceability key: ${tKey}`,
+            description: `Batch/lot/plate/heat key "${tKey}" already exists in a prior audit.`,
+            ai_suggested_action: { action: 'verify_duplicate_key', traceability_key: tKey }
+          },
+          `dup_trace:${normalizeIdentifier(tKey)}`
+        );
       }
     }
 
     if (doc.doc_type === 'invoice' || doc.doc_type === 'sales_invoice') {
       const invNo = readDocField(doc, 'doc_number', 'invoice_number');
       if (invNo && existingInvSet.has(normalizeIdentifier(invNo))) {
-        pushException({
-          document_id: doc.id || null,
-          doc_type: doc.doc_type,
-          exception_type: 'missing_reference',
-          severity: 'critical',
-          title: `Duplicate invoice number: ${invNo}`,
-          description: `Invoice "${invNo}" has already been audited previously.`,
-          ai_suggested_action: { action: 'block_duplicate_invoice', invoice_number: invNo }
-        });
+        pushException(
+          {
+            document_id: doc.id || null,
+            doc_type: doc.doc_type,
+            exception_type: 'missing_reference',
+            severity: 'critical',
+            title: `Duplicate invoice number: ${invNo}`,
+            description: `Invoice "${invNo}" has already been audited previously.`,
+            ai_suggested_action: { action: 'block_duplicate_invoice', invoice_number: invNo }
+          },
+          `dup_inv:${normalizeIdentifier(invNo)}`
+        );
       }
     }
   }
@@ -591,15 +658,19 @@ export function evaluateAuditRun({
       const matchedParty = resolveMasterParty(partyName, partyTax, masterParties);
       if (!matchedParty || !matchedParty.is_approved) {
         isKnownApprovedVendor = false;
-        pushException({
-          document_id: doc.id || null,
-          doc_type: doc.doc_type,
-          exception_type: 'unknown_vendor',
-          severity: 'mismatch',
-          title: `Unknown or unapproved party: ${partyName}`,
-          description: `Party "${partyName}" is not registered/approved in master parties.`,
-          ai_suggested_action: { action: 'onboard_or_verify_party', party_name: partyName, tax_id: partyTax || '' }
-        });
+        const partyDedupe = `unknown_party:${normalizeIdentifier(partyTax) || normalizeTextForFuzzy(partyName)}`;
+        pushException(
+          {
+            document_id: doc.id || null,
+            doc_type: doc.doc_type,
+            exception_type: 'unknown_vendor',
+            severity: 'mismatch',
+            title: `Unknown or unapproved party: ${partyName}`,
+            description: `Party "${partyName}" is not registered/approved in master parties.`,
+            ai_suggested_action: { action: 'onboard_or_verify_party', party_name: partyName, tax_id: partyTax || '' }
+          },
+          partyDedupe
+        );
       }
     }
   }
@@ -611,30 +682,36 @@ export function evaluateAuditRun({
     if (billTo && approvedBillTo.length > 0) {
       const ok = approvedBillTo.some((loc) => tokenSimilarity(billTo, loc) >= 0.72);
       if (!ok) {
-        pushException({
-          document_id: doc.id || null,
-          doc_type: doc.doc_type,
-          exception_type: 'location_unapproved',
-          severity: 'warning',
-          title: 'Unapproved Bill-To location',
-          description: `Bill-To "${billTo}" did not match approved locations.`,
-          ai_suggested_action: { action: 'verify_bill_to_location', value: billTo }
-        });
+        pushException(
+          {
+            document_id: doc.id || null,
+            doc_type: doc.doc_type,
+            exception_type: 'location_unapproved',
+            severity: 'warning',
+            title: 'Unapproved Bill-To location',
+            description: `Bill-To "${billTo}" did not match approved locations.`,
+            ai_suggested_action: { action: 'verify_bill_to_location', value: billTo }
+          },
+          `loc_bill:${normalizeTextForFuzzy(billTo)}`
+        );
       }
     }
     const shipTo = readDocField(doc, 'ship_to', 'ship_to_address');
     if (shipTo && approvedShipTo.length > 0) {
       const ok = approvedShipTo.some((loc) => tokenSimilarity(shipTo, loc) >= 0.72);
       if (!ok) {
-        pushException({
-          document_id: doc.id || null,
-          doc_type: doc.doc_type,
-          exception_type: 'location_unapproved',
-          severity: 'warning',
-          title: 'Unapproved Ship-To location',
-          description: `Ship-To "${shipTo}" did not match approved delivery sites.`,
-          ai_suggested_action: { action: 'verify_ship_to_location', value: shipTo }
-        });
+        pushException(
+          {
+            document_id: doc.id || null,
+            doc_type: doc.doc_type,
+            exception_type: 'location_unapproved',
+            severity: 'warning',
+            title: 'Unapproved Ship-To location',
+            description: `Ship-To "${shipTo}" did not match approved delivery sites.`,
+            ai_suggested_action: { action: 'verify_ship_to_location', value: shipTo }
+          },
+          `loc_ship:${normalizeTextForFuzzy(shipTo)}`
+        );
       }
     }
   }
@@ -871,15 +948,18 @@ export function evaluateAuditRun({
         const minR = masterItem.min_rate !== null ? Number(masterItem.min_rate) : -Infinity;
         const maxR = masterItem.max_rate !== null ? Number(masterItem.max_rate) : Infinity;
         if (rate < minR || rate > maxR) {
-          pushException({
-            document_id: doc.id || null,
-            doc_type: doc.doc_type,
-            exception_type: 'out_of_range_rate',
-            severity: 'critical',
-            title: `Out-of-range rate on ${doc.doc_type}: ${rate}`,
-            description: `Rate ${rate} is outside approved range [${minR} – ${maxR}] for ${masterItem.canonical_name}.`,
-            ai_suggested_action: { action: 'verify_rate_override', item_code: masterItem.item_code, min_rate: minR, max_rate: maxR }
-          });
+          pushException(
+            {
+              document_id: doc.id || null,
+              doc_type: doc.doc_type,
+              exception_type: 'out_of_range_rate',
+              severity: 'critical',
+              title: `Out-of-range rate (${rate}) for ${masterItem.canonical_name}`,
+              description: `Rate ${rate} is outside approved range [${minR} – ${maxR}] for ${masterItem.canonical_name}.`,
+              ai_suggested_action: { action: 'verify_rate_override', item_code: masterItem.item_code, min_rate: minR, max_rate: maxR }
+            },
+            `rate_bounds:${masterItem.item_code}:${rate}`
+          );
         }
       }
     }
@@ -1060,6 +1140,8 @@ export function evaluateAuditRun({
       ? `All ${checks.length} cross-document checks passed cleanly.`
       : `${checks.filter((c) => c.status !== 'match').length} check variance(s) and ${exceptions.length} exception(s) flagged.`;
 
+  const cleanExceptions = exceptions.map(({ _baseDescription, _mergeText, ...rest }) => rest);
+
   return {
     overall_status: overallStatus,
     risk_tier: riskTier,
@@ -1067,7 +1149,7 @@ export function evaluateAuditRun({
     required_approval_levels: requiredApprovalLevels,
     missing_documents: missingDocuments,
     checks,
-    exceptions,
+    exceptions: cleanExceptions,
     summary,
     p4_traceability_key: primaryTraceabilityKey,
     p4_handoff_candidate: auditType === 'purchase' && !hasCritical && Boolean(primaryTraceabilityKey),

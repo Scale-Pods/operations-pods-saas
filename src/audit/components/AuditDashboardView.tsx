@@ -480,11 +480,19 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
                         <RiskTierBadge tier={run.risk_tier} />
                       </td>
                       <td>
-                        <ApprovalStatusBadge
-                          status={run.approval_status}
-                          currentLevel={run.current_approval_level}
-                          requiredLevels={run.required_approval_levels}
-                        />
+                        <div className="flex flex-col items-start gap-1">
+                          <ApprovalStatusBadge
+                            status={run.approval_status}
+                            currentLevel={run.current_approval_level}
+                            requiredLevels={run.required_approval_levels}
+                            rejectionCount={Number(run.metadata?.rejection_count || 0)}
+                          />
+                          {Number(run.metadata?.rejection_count || 0) > 0 && run.approval_status !== 'rejected' && (
+                            <span className="text-[10px] font-semibold text-rose-300">
+                              Rejected {run.metadata?.rejection_count}× previously
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="max-w-xs">
                         <div className="text-xs text-[#8da5d6] truncate">{run.summary}</div>

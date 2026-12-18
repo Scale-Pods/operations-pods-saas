@@ -460,7 +460,7 @@ BEGIN
             audit_run_id UUID NOT NULL REFERENCES %I(id) ON DELETE CASCADE,
             document_id UUID REFERENCES %I(id) ON DELETE SET NULL,
             exception_type TEXT NOT NULL CHECK (exception_type IN (
-                ''duplicate_traceability_key'', ''unknown_vendor'', ''out_of_range_rate'',
+                ''duplicate_traceability_key'', ''duplicate_extracted_key'', ''unknown_vendor'', ''out_of_range_rate'',
                 ''low_ocr_confidence'', ''over_invoicing'', ''missing_reference'',
                 ''gst_mismatch'', ''location_unapproved'', ''missing_document'', ''other''
             )),
@@ -525,7 +525,9 @@ BEGIN
 
     -- Helpful indexes for fast per-org filtering
     EXECUTE format('CREATE INDEX IF NOT EXISTS %I ON %I (audit_type, overall_status, created_at DESC)', v_slug || '_audit_runs_status_idx', t_runs);
+    EXECUTE format('CREATE INDEX IF NOT EXISTS %I ON %I (reference_key)', v_slug || '_audit_runs_refkey_idx', t_runs);
     EXECUTE format('CREATE INDEX IF NOT EXISTS %I ON %I (audit_run_id, doc_type)', v_slug || '_audit_docs_run_idx', t_docs);
+    EXECUTE format('CREATE INDEX IF NOT EXISTS %I ON %I (doc_number) WHERE doc_number <> ''''', v_slug || '_audit_docs_docnum_idx', t_docs);
     EXECUTE format('CREATE INDEX IF NOT EXISTS %I ON %I (traceability_key) WHERE traceability_key <> ''''', v_slug || '_audit_docs_trace_idx', t_docs);
     EXECUTE format('CREATE INDEX IF NOT EXISTS %I ON %I (audit_run_id, status)', v_slug || '_audit_checks_run_idx', t_checks);
     EXECUTE format('CREATE INDEX IF NOT EXISTS %I ON %I (resolution_status, severity, created_at DESC)', v_slug || '_audit_exc_status_idx', t_exceptions);

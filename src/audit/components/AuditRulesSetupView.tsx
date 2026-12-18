@@ -54,6 +54,8 @@ export const AuditRulesSetupView: React.FC<AuditRulesSetupViewProps> = ({
   const [newSpecType, setNewSpecType] = useState<'text' | 'numeric'>('text');
   const [newPartyName, setNewPartyName] = useState('');
   const [newPartyTax, setNewPartyTax] = useState('');
+  const [newPartyEmail, setNewPartyEmail] = useState('');
+  const [newPartyWhatsapp, setNewPartyWhatsapp] = useState('');
   const [newPartyType, setNewPartyType] = useState<'vendor' | 'customer' | 'broker' | 'transporter'>('vendor');
   const [editingPartyId, setEditingPartyId] = useState<string | null>(null);
   const [newItemCode, setNewItemCode] = useState('');
@@ -134,6 +136,8 @@ export const AuditRulesSetupView: React.FC<AuditRulesSetupViewProps> = ({
         party_type: newPartyType,
         canonical_name: newPartyName.trim(),
         tax_id: newPartyTax.trim(),
+        contact_email: newPartyEmail.trim(),
+        whatsapp_phone: newPartyWhatsapp.trim(),
         aliases: [],
         is_approved: true
       }]
@@ -141,6 +145,8 @@ export const AuditRulesSetupView: React.FC<AuditRulesSetupViewProps> = ({
     setEditingPartyId(null);
     setNewPartyName('');
     setNewPartyTax('');
+    setNewPartyEmail('');
+    setNewPartyWhatsapp('');
   };
 
   const handleSaveItem = async () => {
@@ -378,7 +384,14 @@ export const AuditRulesSetupView: React.FC<AuditRulesSetupViewProps> = ({
           <div className="max-h-44 overflow-y-auto space-y-1">
             {masterParties.map((p, i) => (
               <div key={p.id || i} className="flex items-center justify-between gap-2 py-1 border-b border-[var(--line)]">
-                <span className="text-slate-200 truncate">{p.canonical_name}</span>
+                <div className="min-w-0">
+                  <span className="text-slate-200 truncate block">{p.canonical_name}</span>
+                  {(p.custom_fields?.contact_email || p.custom_fields?.whatsapp_phone) && (
+                    <span className="text-[10px] text-slate-400 truncate block">
+                      {[p.custom_fields?.contact_email, p.custom_fields?.whatsapp_phone].filter(Boolean).join(' · ')}
+                    </span>
+                  )}
+                </div>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <span className="text-[10px] font-mono text-slate-400">{p.tax_id || p.party_type}</span>
                   {p.id && (
@@ -390,6 +403,8 @@ export const AuditRulesSetupView: React.FC<AuditRulesSetupViewProps> = ({
                           setEditingPartyId(p.id || null);
                           setNewPartyName(p.canonical_name);
                           setNewPartyTax(p.tax_id || '');
+                          setNewPartyEmail(String(p.custom_fields?.contact_email || ''));
+                          setNewPartyWhatsapp(String(p.custom_fields?.whatsapp_phone || ''));
                           setNewPartyType(p.party_type);
                         }}
                         className="text-slate-400 hover:text-cyan-300"
@@ -421,6 +436,10 @@ export const AuditRulesSetupView: React.FC<AuditRulesSetupViewProps> = ({
               </select>
             </div>
             <div className="flex gap-1.5">
+              <input value={newPartyEmail} onChange={(e) => setNewPartyEmail(e.target.value)} placeholder="Contact Email (for rejection alerts)" className="liquid-glass-input flex-1 rounded-lg px-2 py-1.5" />
+              <input value={newPartyWhatsapp} onChange={(e) => setNewPartyWhatsapp(e.target.value)} placeholder="WhatsApp (+91...)" className="liquid-glass-input flex-1 rounded-lg px-2 py-1.5 font-mono" />
+            </div>
+            <div className="flex gap-1.5">
               <input value={newPartyTax} onChange={(e) => setNewPartyTax(e.target.value)} placeholder="Tax ID / GSTIN" className="liquid-glass-input flex-1 rounded-lg px-2 py-1.5 font-mono" />
               <button type="button" onClick={handleSaveParty} className="btn-secondary px-3 rounded-lg">
                 {editingPartyId ? 'Save' : 'Add'}
@@ -433,6 +452,8 @@ export const AuditRulesSetupView: React.FC<AuditRulesSetupViewProps> = ({
                     setEditingPartyId(null);
                     setNewPartyName('');
                     setNewPartyTax('');
+                    setNewPartyEmail('');
+                    setNewPartyWhatsapp('');
                   }}
                   className="btn-ghost px-2 rounded-lg text-slate-400"
                 >

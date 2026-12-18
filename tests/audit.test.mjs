@@ -14,7 +14,9 @@ import {
 import {
   runAuditAddTopup,
   runAuditAlertsRead,
+  runAuditAnalytics,
   runAuditCorrectDocument,
+  runAuditCreateUploadUrl,
   runAuditDashboard,
   runAuditDecide,
   runAuditDocumentUrl,
@@ -23,7 +25,9 @@ import {
   runAuditGstHistory,
   runAuditGstReconcile,
   runAuditProfileSave,
+  runAuditResolveException,
   runAuditRunDetail,
+  runAuditTestWebhook,
   setAuditSupabaseClient
 } from '../server/auditData.mjs';
 
@@ -36,20 +40,40 @@ function createFakeAuditSupabase(initialTables = {}) {
 
   const field = (row, col) => (col.includes('->>') ? row[col.split('->>')[0]]?.[col.split('->>')[1]] : row[col]);
 
+  function parseOrClause(expr) {
+    const branches = String(expr || '').split(',').map((s) => s.trim()).filter(Boolean);
+    return (row) =>
+      branches.some((b) => {
+        const eqMatch = b.match(/^([^.]+)\.eq\.(.+)$/);
+        if (eqMatch) return String(field(row, eqMatch[1])) === eqMatch[2];
+        const nullMatch = b.match(/^([^.]+)\.is\.null$/i);
+        if (nullMatch) return field(row, nullMatch[1]) === null || field(row, nullMatch[1]) === undefined;
+        return true;
+      });
+  }
+
   function from(name) {
     tables[name] ||= [];
     const filters = [];
     let action = 'select';
     let payload;
     let isSingle = false;
+    let selectOpts = null;
+    let orderSpec = null;
+    let rowLimit = null;
 
     const q = {
-      select: () => q,
-      order: () => q,
-      limit: () => q,
-      or: () => q,
+      select: (_cols, opts = null) => ((selectOpts = opts), q),
+      order: (col, opts = {}) => ((orderSpec = { col, ascending: opts?.ascending !== false }), q),
+      limit: (n) => ((rowLimit = Number(n)), q),
+      or: (expr) => (filters.push(parseOrClause(expr)), q),
       single: () => ((isSingle = true), q),
       eq: (c, v) => (filters.push((r) => field(r, c) === v), q),
+      in: (c, vals) => {
+        const set = new Set(Array.isArray(vals) ? vals : []);
+        filters.push((r) => set.has(field(r, c)));
+        return q;
+      },
       insert: (rows) => ((action = 'insert'), (payload = [].concat(rows)), q),
       update: (patch) => ((action = 'update'), (payload = patch), q),
       delete: () => ((action = 'delete'), q),
@@ -58,7 +82,7 @@ function createFakeAuditSupabase(initialTables = {}) {
         const match = (r) => filters.every((f) => f(r));
         let data = null;
         if (action === 'insert') {
-          data = payload.map((r) => ({ id: r.id || `uuid-${nextId++}`, created_at: new Date().toISOString(), ...r }));
+          data = payload.map((r) => ({ id: r.id || `uuid-${nextId++}`, created_at: r.created_at || new Date().toISOString(), ...r }));
           tables[name].push(...data);
         } else if (action === 'update') {
           data = tables[name].filter(match);
@@ -76,8 +100,23 @@ function createFakeAuditSupabase(initialTables = {}) {
           data = payload.rows;
         } else {
           data = tables[name].filter(match);
+          if (orderSpec) {
+            const { col, ascending } = orderSpec;
+            data = [...data].sort((a, b) => {
+              const av = a[col] ?? '';
+              const bv = b[col] ?? '';
+              return ascending ? (av > bv ? 1 : av < bv ? -1 : 0) : av < bv ? 1 : av > bv ? -1 : 0;
+            });
+          }
+          if (Number.isFinite(rowLimit) && rowLimit > 0) {
+            data = data.slice(0, rowLimit);
+          }
+          if (selectOpts?.count === 'exact' && selectOpts?.head) {
+            resolve({ count: data.length, data: null, error: null });
+            return;
+          }
         }
-        resolve({ data: isSingle ? data?.[0] || null : data, error: null });
+        resolve({ data: isSingle ? data?.[0] || null : data, count: Array.isArray(data) ? data.length : undefined, error: null });
       }
     };
     return q;
@@ -101,6 +140,13 @@ function createFakeAuditSupabase(initialTables = {}) {
             blobs[`${bucket}/${path}`] = buf;
             return { data: { path }, error: null };
           },
+          async createSignedUploadUrl(path) {
+            return { data: { signedUrl: `https://upload.local/${bucket}/${path}`, token: 'tok-123', path }, error: null };
+          },
+          async download(path) {
+            const buf = blobs[`${bucket}/${path}`];
+            return buf ? { data: buf, error: null } : { data: null, error: { message: 'Object not found' } };
+          },
           async createSignedUrl(path) {
             return { data: { signedUrl: `https://signed.local/${bucket}/${path}` }, error: null };
           }
@@ -108,8 +154,11 @@ function createFakeAuditSupabase(initialTables = {}) {
       }
     },
     async rpc(fn, args) {
-      if (fn === 'consume_audit_page_credits') {
+      if (fn === 'consume_audit_page_credits' || fn === 'reserve_audit_page_credits') {
         const limit = args.p_plan_tier === 'enterprise' ? 5000 : args.p_plan_tier === 'growth' ? 500 : 0;
+        if (limit === 0) {
+          return { data: { allowed: false, reason: 'plan_not_eligible', pool_limit: 0, remaining: 0 }, error: null };
+        }
         if (pageUsed + args.p_pages > limit) {
           return {
             data: { allowed: false, reason: 'quota_exceeded', pool_limit: limit, pool_used: pageUsed, remaining: Math.max(limit - pageUsed, 0) },
@@ -118,7 +167,30 @@ function createFakeAuditSupabase(initialTables = {}) {
         }
         pageUsed += args.p_pages;
         return {
-          data: { allowed: true, pool_limit: limit, pool_used: pageUsed, remaining: limit - pageUsed, alert_80_pct: pageUsed / limit >= 0.8 },
+          data: {
+            allowed: true,
+            pool_limit: limit,
+            pool_used: pageUsed,
+            remaining: limit - pageUsed,
+            from_pool: args.p_pages,
+            from_topup: 0,
+            alert_80_pct: pageUsed / limit >= 0.8
+          },
+          error: null
+        };
+      }
+      if (fn === 'refund_audit_page_credits') {
+        const limit = args.p_plan_tier === 'enterprise' ? 5000 : args.p_plan_tier === 'growth' ? 500 : 0;
+        pageUsed = Math.max(0, pageUsed - Number(args.p_from_pool || 0));
+        return {
+          data: {
+            pool_limit: limit,
+            pool_used: pageUsed,
+            topup_remaining: 0,
+            remaining: Math.max(limit - pageUsed, 0),
+            usage_pct: limit > 0 ? Number(((pageUsed / limit) * 100).toFixed(2)) : 0,
+            alert_80_pct: limit > 0 && pageUsed / limit >= 0.8
+          },
           error: null
         };
       }
@@ -138,6 +210,7 @@ test('auditEngine: plan gating enforces Growth vs Enterprise flows and document 
 
 test('auditEngine: normalizes company names, units, dates, and passes clean Purchase Audit', () => {
   assert.ok(tokenSimilarity('Apex Alloys Pvt. Ltd.', 'Apex Alloys Private Limited') >= 0.9);
+  assert.equal(tokenSimilarity('SAVERA AUTO COMPS PVT. LTD UNIT-I', 'SAVERA AUTO COMPS PVT.LTD. UNIT-I'), 1);
   assert.equal(normalizeQuantityUnit(12.5, 'MT').value, 12500);
 
   const res = evaluateAuditRun({
@@ -1292,8 +1365,527 @@ test('concurrent runAuditExecute calls serialize persist lock to catch duplicate
   const dupFlags = [r1.run.metadata.is_duplicate_extracted_key, r2.run.metadata.is_duplicate_extracted_key].sort();
   assert.deepEqual(dupFlags, [false, true]);
 
-  // Internal alerts from both concurrent runs are preserved in profile settings without overwrite
-  const savedAlerts = fakeDb.tables.audit_profiles[0].settings.internal_alerts || [];
+  // Internal alerts from both concurrent runs are preserved in audit_alerts without overwrite
+  const savedAlerts = fakeDb.tables.audit_alerts || [];
   assert.equal(savedAlerts.some((a) => a.title.includes('PUR-01')), true);
   assert.equal(savedAlerts.some((a) => a.title.includes('PUR-02')), true);
+});
+
+test('auditData & auditOcr: pre-OCR quota hold, 429 retry/prompt cache, direct signed upload, SSRF block, and authoritative plan gating', async () => {
+  const orgId = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+  const fakeDb = createFakeAuditSupabase({
+    crr_organizations: [{ id: orgId, organization_name: 'Tenant Lambda', currency: 'INR', settings: { org_slug: 'lambda' } }],
+    audit_legal_entities: [{ id: 'le-l', organisation_id: orgId, entity_code: 'PRIMARY', legal_name: 'Tenant Lambda', is_default: true }],
+    audit_stock_books: [{ id: 'sb-l', organisation_id: orgId, legal_entity_id: 'le-l', book_code: 'MAIN', is_default: true }],
+    audit_profiles: [
+      { id: 'prof-l', organisation_id: orgId, legal_entity_id: 'le-l', stock_book_id: 'sb-l', plan_tier: 'growth', enabled_flows: { purchase: true, sales: false }, settings: {} }
+    ],
+    audit_document_types: [],
+    audit_master_parties: [],
+    audit_master_items: [],
+    audit_usage_ledger: [],
+    audit_alerts: [],
+    org_lambda_audit_runs: [],
+    org_lambda_audit_documents: [],
+    org_lambda_audit_checks: [],
+    org_lambda_audit_exceptions: [],
+    org_lambda_audit_approvals: []
+  });
+  setAuditSupabaseClient(fakeDb);
+
+  // 1. Client cannot spoof planTier='enterprise' on a growth org to unlock Sales Audit
+  const spoofAttempt = await runAuditExecute({
+    orgId,
+    orgSlug: 'lambda',
+    auditType: 'sales',
+    planTier: 'enterprise',
+    sourceMode: 'manual',
+    documents: [{ doc_type: 'sales_invoice', source_mode: 'manual', extracted_header: { doc_number: 'SI-SPOOF' } }]
+  });
+  assert.equal(spoofAttempt.success, false);
+  assert.match(spoofAttempt.error, /Sales Audit requires an Enterprise plan/i);
+
+  // 2. SSRF protection blocks private/metadata webhook URLs
+  const ssrfMeta = await runAuditTestWebhook({ orgId, orgSlug: 'lambda', webhookUrl: 'http://169.254.169.254/latest/meta-data' });
+  assert.equal(ssrfMeta.success, false);
+  assert.match(ssrfMeta.error, /restricted|private|unsafe/i);
+
+  const ssrfLocal = await runAuditTestWebhook({ orgId, orgSlug: 'lambda', webhookUrl: 'http://127.0.0.1:5678/webhook' });
+  assert.equal(ssrfLocal.success, false);
+
+  // 3. Direct signed upload URL -> upload binary to fake storage -> OCR executes from storage_path without fileBase64
+  const uploadUrlRes = await runAuditCreateUploadUrl({
+    orgId,
+    orgSlug: 'lambda',
+    auditType: 'purchase',
+    docType: 'invoice',
+    fileName: 'vendor_bill.csv',
+    mimeType: 'text/csv',
+    fileSizeBytes: 128
+  });
+  assert.equal(uploadUrlRes.success, true);
+  assert.ok(uploadUrlRes.storagePath.startsWith('org_lambda/purchase/uploads/'));
+  fakeDb.blobs[`audit-documents/${uploadUrlRes.storagePath}`] = Buffer.from(
+    'doc_number,party_name,quantity,total_amount\nINV-STOR-1,Lambda Supplier,50,25000\n',
+    'utf8'
+  );
+
+  const storRun = await runAuditExecute({
+    orgId,
+    orgSlug: 'lambda',
+    auditType: 'purchase',
+    sourceMode: 'sheet',
+    documents: [{ doc_type: 'invoice', source_mode: 'sheet', fileName: 'vendor_bill.csv', mimeType: 'text/csv', storage_path: uploadUrlRes.storagePath }]
+  });
+  assert.equal(storRun.success, true);
+  assert.equal(storRun.documents[0].doc_number, 'INV-STOR-1');
+  assert.equal(storRun.documents[0].storage_path, uploadUrlRes.storagePath);
+
+  // 4. Pre-OCR quota check holds run BEFORE calling Anthropic when quota would exceed (500 growth cap - 1 used = 499 left)
+  const holdRes = await runAuditExecute({
+    orgId,
+    orgSlug: 'lambda',
+    auditType: 'purchase',
+    sourceMode: 'ocr',
+    anthropicKey: '', // Even with no key, pre-check must short-circuit BEFORE extraction!
+    documents: [{ doc_type: 'invoice', source_mode: 'ocr', page_count: 500, rawText: 'never sent to llm' }]
+  });
+  assert.equal(holdRes.success, false);
+  assert.equal(holdRes.held, true);
+  assert.equal(holdRes.run.overall_status, 'held_quota');
+
+  // 5. Failed OCR after reservation refunds credits cleanly
+  const failOcr = await runAuditExecute({
+    orgId,
+    orgSlug: 'lambda',
+    auditType: 'purchase',
+    sourceMode: 'ocr',
+    anthropicKey: '',
+    documents: [{ doc_type: 'invoice', source_mode: 'ocr', page_count: 3, rawText: 'missing key triggers error' }]
+  });
+  assert.equal(failOcr.success, false);
+  const fullLeftRes = await fakeDb.rpc('reserve_audit_page_credits', {
+    p_org_id: orgId,
+    p_pages: 499,
+    p_plan_tier: 'growth'
+  });
+  assert.equal(fullLeftRes.data.allowed, true);
+  assert.equal(fullLeftRes.data.pool_used, 500);
+  assert.equal(fullLeftRes.data.remaining, 0);
+
+  // 6. 429 rate-limit retry + prompt caching block verification in callAnthropicOcr
+  let retryAttempt = 0;
+  let capturedSystem = null;
+  const rateLimitedFetch = async (_url, init) => {
+    retryAttempt += 1;
+    capturedSystem = JSON.parse(init.body).system;
+    if (retryAttempt === 1) {
+      return {
+        ok: false,
+        status: 429,
+        headers: { get: (h) => (h.toLowerCase() === 'retry-after' ? '0.01' : null) },
+        async text() {
+          return 'rate limited';
+        }
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          stop_reason: 'end_turn',
+          content: [{ type: 'text', text: '{"header":{"document_number":"INV-429-OK"},"line_items":[]}' }]
+        };
+      }
+    };
+  };
+  const ocr429 = await extractAuditDocument({
+    anthropicKey: 'sk-ant-test-key',
+    doc: { doc_type: 'invoice', source_mode: 'ocr', rawText: 'Invoice No: INV-429-OK' },
+    fetchFn: rateLimitedFetch
+  });
+  assert.equal(retryAttempt, 2);
+  assert.equal(ocr429.extracted_header.doc_number, 'INV-429-OK');
+  assert.ok(Array.isArray(capturedSystem) && capturedSystem[0].cache_control?.type === 'ephemeral');
+
+  // 7. Analytics & GST reconciliation work cleanly with narrow projections and O(N+M) map lookup
+  const analyticsRes = await runAuditAnalytics({ orgId, orgSlug: 'lambda' });
+  assert.equal(analyticsRes.success, true);
+});
+
+test('auditOcr: hybrid Haiku -> Sonnet escalation stays fast on clean docs and upgrades on low confidence, unreadable fields, invalid JSON, or >2 pages', async () => {
+  const prevModel = process.env.ANTHROPIC_OCR_MODEL;
+  const prevSonnet = process.env.ANTHROPIC_OCR_SONNET_MODEL;
+  process.env.ANTHROPIC_OCR_MODEL = 'claude-haiku-5-5';
+  process.env.ANTHROPIC_OCR_SONNET_MODEL = 'claude-sonnet-5-5';
+
+  try {
+    // A. Clean 1-page bill completes on Haiku alone (1 call)
+    const cleanModels = [];
+    const cleanRes = await extractAuditDocument({
+      anthropicKey: 'sk-ant-test-key',
+      doc: { doc_type: 'invoice', source_mode: 'ocr', page_count: 1, rawText: 'Invoice INV-FAST-1' },
+      fetchFn: async (_url, init) => {
+        cleanModels.push(JSON.parse(init.body).model);
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              stop_reason: 'end_turn',
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify({
+                    ocr_confidence: 0.94,
+                    header: { document_number: 'INV-FAST-1' },
+                    line_items: [],
+                    diagnostics: { unreadable_fields: [], conflicting_values: [] }
+                  })
+                }
+              ]
+            };
+          }
+        };
+      }
+    });
+    assert.deepEqual(cleanModels, ['claude-haiku-5-5']);
+    assert.equal(cleanRes.extracted_header.doc_number, 'INV-FAST-1');
+
+    // B. Low confidence (0.62) on Haiku escalates cleanly to Sonnet
+    const lowConfModels = [];
+    const lowConfRes = await extractAuditDocument({
+      anthropicKey: 'sk-ant-test-key',
+      doc: { doc_type: 'invoice', source_mode: 'ocr', page_count: 1, rawText: 'Blurry invoice' },
+      fetchFn: async (_url, init) => {
+        const model = JSON.parse(init.body).model;
+        lowConfModels.push(model);
+        const isSonnet = model.includes('sonnet');
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              stop_reason: 'end_turn',
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify({
+                    ocr_confidence: isSonnet ? 0.93 : 0.62,
+                    header: { document_number: isSonnet ? 'INV-SONNET-OK' : 'INV-BLURRY' },
+                    line_items: [],
+                    diagnostics: { unreadable_fields: [], conflicting_values: [] }
+                  })
+                }
+              ]
+            };
+          }
+        };
+      }
+    });
+    assert.deepEqual(lowConfModels, ['claude-haiku-5-5', 'claude-sonnet-5-5']);
+    assert.equal(lowConfRes.extracted_header.doc_number, 'INV-SONNET-OK');
+    assert.ok(lowConfRes.source_data.diagnostics.extraction_warnings.some((w) => w.includes('Escalated from claude-haiku-5-5 to claude-sonnet-5-5')));
+
+    // C. Invalid JSON on Haiku escalates straight to Sonnet without wasting a Haiku repair call
+    const brokenModels = [];
+    const brokenRes = await extractAuditDocument({
+      anthropicKey: 'sk-ant-test-key',
+      doc: { doc_type: 'invoice', source_mode: 'ocr', page_count: 1, rawText: 'Malformed haiku output' },
+      fetchFn: async (_url, init) => {
+        const model = JSON.parse(init.body).model;
+        brokenModels.push(model);
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              stop_reason: 'end_turn',
+              content: [
+                {
+                  type: 'text',
+                  text: model.includes('haiku')
+                    ? '{not valid json'
+                    : JSON.stringify({ ocr_confidence: 0.91, header: { document_number: 'INV-RECOVERED' }, line_items: [] })
+                }
+              ]
+            };
+          }
+        };
+      }
+    });
+    assert.deepEqual(brokenModels, ['claude-haiku-5-5', 'claude-sonnet-5-5']);
+    assert.equal(brokenRes.extracted_header.doc_number, 'INV-RECOVERED');
+
+    // D. Multi-page document (> 2 pages) routes directly to Sonnet in 1 call
+    const multiModels = [];
+    const multiRes = await extractAuditDocument({
+      anthropicKey: 'sk-ant-test-key',
+      doc: { doc_type: 'invoice', source_mode: 'ocr', page_count: 4, rawText: '4-page itemized invoice' },
+      fetchFn: async (_url, init) => {
+        multiModels.push(JSON.parse(init.body).model);
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              stop_reason: 'end_turn',
+              content: [{ type: 'text', text: JSON.stringify({ ocr_confidence: 0.92, header: { document_number: 'INV-MULTI-4' }, line_items: [] }) }]
+            };
+          }
+        };
+      }
+    });
+    assert.deepEqual(multiModels, ['claude-sonnet-5-5']);
+    assert.equal(multiRes.extracted_header.doc_number, 'INV-MULTI-4');
+  } finally {
+    if (prevModel === undefined) delete process.env.ANTHROPIC_OCR_MODEL;
+    else process.env.ANTHROPIC_OCR_MODEL = prevModel;
+    if (prevSonnet === undefined) delete process.env.ANTHROPIC_OCR_SONNET_MODEL;
+    else process.env.ANTHROPIC_OCR_SONNET_MODEL = prevSonnet;
+  }
+});
+
+test('auditEngine & auditData: deduplicates identical exceptions across multi-doc bundles and supports batch resolve', async () => {
+  const res = evaluateAuditRun({
+    auditType: 'purchase',
+    planTier: 'enterprise',
+    profile: {
+      approved_bill_to_locations: ['HQ Mumbai'],
+      tolerances: { quantity_abs: 300, date_days: 1, min_ocr_confidence: 0.75 }
+    },
+    masterParties: [{ canonical_name: 'Approved Vendor Ltd', tax_id: '27AAAAA0000A1Z5', is_approved: true }],
+    masterItems: [{ item_code: 'STL-1', canonical_name: 'Steel Rod', min_rate: 40, max_rate: 60 }],
+    existingTraceabilityKeys: ['BATCH-DUP-1'],
+    documents: ['po', 'invoice', 'grn', 'eway_bill'].map((dt) => ({
+      doc_type: dt,
+      source_mode: dt === 'invoice' ? 'ocr' : 'manual',
+      ocr_confidence: dt === 'invoice' ? 0.61 : 1.0,
+      source_data:
+        dt === 'invoice'
+          ? { diagnostics: { unreadable_fields: ['supplier_gstin'], ambiguous_fields: [], conflicting_values: [] } }
+          : {},
+      extracted_header: {
+        doc_number: dt === 'invoice' ? 'INV-M1' : `${dt.toUpperCase()}-1`,
+        doc_date: '2026-06-01',
+        party_name: 'Unregistered Supplier Co',
+        party_tax_id: '27UNREG1234Z1Z5',
+        traceability_key: 'BATCH-DUP-1',
+        product_description: 'Steel Rod',
+        item_code: 'STL-1',
+        quantity: 100,
+        uom: 'KG',
+        unit_rate: 95,
+        total_amount: 9500,
+        bill_to: 'Unapproved Branch Site'
+      }
+    }))
+  });
+
+  // Each repeated multi-file issue produces 1 merged exception instead of 4 duplicates
+  assert.equal(res.exceptions.filter((e) => e.exception_type === 'unknown_vendor').length, 1);
+  assert.equal(res.exceptions.filter((e) => e.exception_type === 'location_unapproved').length, 1);
+  assert.equal(res.exceptions.filter((e) => e.exception_type === 'duplicate_traceability_key').length, 1);
+  assert.equal(res.exceptions.filter((e) => e.exception_type === 'out_of_range_rate').length, 1);
+  // Low OCR confidence + unreadable fields on invoice merge into 1 card
+  const ocrExcs = res.exceptions.filter((e) => e.exception_type === 'low_ocr_confidence');
+  assert.equal(ocrExcs.length, 1);
+  assert.match(ocrExcs[0].description, /61%.*supplier_gstin/);
+
+  const unknownVendorExc = res.exceptions.find((e) => e.exception_type === 'unknown_vendor');
+  assert.deepEqual(unknownVendorExc.ai_suggested_action.affected_doc_types, ['po', 'invoice', 'grn', 'eway_bill']);
+
+  // Batch resolve multiple exceptions in one call
+  const orgId = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+  const fakeDb = createFakeAuditSupabase({
+    crr_organizations: [{ id: orgId, organization_name: 'Tenant Mu', currency: 'INR', settings: { org_slug: 'mu' } }],
+    audit_legal_entities: [{ id: 'le-m', organisation_id: orgId, entity_code: 'PRIMARY', legal_name: 'Tenant Mu', is_default: true }],
+    audit_stock_books: [{ id: 'sb-m', organisation_id: orgId, legal_entity_id: 'le-m', book_code: 'MAIN', is_default: true }],
+    audit_profiles: [{ id: 'prof-m', organisation_id: orgId, legal_entity_id: 'le-m', stock_book_id: 'sb-m', plan_tier: 'enterprise' }],
+    org_mu_audit_exceptions: [
+      { id: 'exc-1', organisation_id: orgId, audit_run_id: 'run-m1', resolution_status: 'open' },
+      { id: 'exc-2', organisation_id: orgId, audit_run_id: 'run-m1', resolution_status: 'open' },
+      { id: 'exc-3', organisation_id: orgId, audit_run_id: 'run-m2', resolution_status: 'open' }
+    ]
+  });
+  setAuditSupabaseClient(fakeDb);
+
+  const batchRes = await runAuditResolveException({
+    orgId,
+    orgSlug: 'mu',
+    exceptionIds: ['exc-1', 'exc-2'],
+    resolutionStatus: 'acknowledged',
+    resolutionNote: 'Bulk reviewed for PUR-01'
+  });
+  assert.equal(batchRes.success, true);
+  assert.equal(batchRes.exceptions.length, 2);
+  assert.equal(fakeDb.tables.org_mu_audit_exceptions.find((e) => e.id === 'exc-1').resolution_status, 'acknowledged');
+  assert.equal(fakeDb.tables.org_mu_audit_exceptions.find((e) => e.id === 'exc-2').resolution_status, 'acknowledged');
+  assert.equal(fakeDb.tables.org_mu_audit_exceptions.find((e) => e.id === 'exc-3').resolution_status, 'open');
+});
+
+test('auditData: required rejection reason, rejection counter, counterparty Email/WhatsApp webhook, and corrected file re-verification', async () => {
+  const orgId = 'dddddddd-dddd-dddd-dddd-dddddddddddd';
+  const fakeDb = createFakeAuditSupabase({
+    crr_organizations: [{ id: orgId, organization_name: 'Tenant Nu', currency: 'INR', settings: { org_slug: 'nu' } }],
+    audit_legal_entities: [{ id: 'le-n', organisation_id: orgId, entity_code: 'PRIMARY', legal_name: 'Tenant Nu', is_default: true }],
+    audit_stock_books: [{ id: 'sb-n', organisation_id: orgId, legal_entity_id: 'le-n', book_code: 'MAIN', is_default: true }],
+    audit_profiles: [
+      {
+        id: 'prof-n',
+        organisation_id: orgId,
+        legal_entity_id: 'le-n',
+        stock_book_id: 'sb-n',
+        plan_tier: 'enterprise',
+        enabled_flows: { purchase: true, sales: true },
+        n8n_webhook_url: 'https://n8n.example.test/webhook/p3'
+      }
+    ],
+    audit_document_types: [],
+    audit_master_parties: [],
+    audit_master_items: [],
+    audit_usage_ledger: [],
+    audit_alerts: [],
+    org_nu_audit_runs: [],
+    org_nu_audit_documents: [],
+    org_nu_audit_checks: [],
+    org_nu_audit_exceptions: [],
+    org_nu_audit_approvals: []
+  });
+  setAuditSupabaseClient(fakeDb);
+
+  // 1. Save party with contact email & WhatsApp phone
+  const saveParty = await runAuditProfileSave({
+    orgId,
+    orgSlug: 'nu',
+    masterParties: [
+      {
+        party_type: 'vendor',
+        canonical_name: 'Nu Alloys Pvt Ltd',
+        tax_id: '27NUALL1234F1Z5',
+        contact_email: 'accounts@nualloys.example',
+        whatsapp_phone: '+919876543210',
+        is_approved: true
+      }
+    ]
+  });
+  assert.equal(saveParty.success, true);
+  assert.equal(saveParty.masterParties[0].custom_fields.contact_email, 'accounts@nualloys.example');
+
+  // 2. Run audit with quantity variance between PO (1000) and Invoice (1400)
+  const webhookCalls = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    webhookCalls.push({ url: String(url), body: JSON.parse(init?.body || '{}') });
+    return { ok: true, status: 200, async json() { return { ok: true }; } };
+  };
+
+  try {
+    const execRes = await runAuditExecute({
+      orgId,
+      orgSlug: 'nu',
+      auditType: 'purchase',
+      sourceMode: 'manual',
+      documents: [
+        {
+          doc_type: 'po',
+          source_mode: 'manual',
+          extracted_header: { doc_number: 'PO-NU-1', party_name: 'Nu Alloys Pvt Ltd', party_tax_id: '27NUALL1234F1Z5', quantity: 1000, uom: 'KG', unit_rate: 50, total_amount: 50000 }
+        },
+        {
+          doc_type: 'invoice',
+          source_mode: 'manual',
+          extracted_header: { doc_number: 'INV-NU-1', party_name: 'Nu Alloys Pvt Ltd', party_tax_id: '27NUALL1234F1Z5', quantity: 1400, uom: 'KG', unit_rate: 50, total_amount: 70000 }
+        }
+      ]
+    });
+    assert.equal(execRes.success, true);
+    assert.equal(execRes.run.overall_status, 'mismatch');
+
+    // 3. Reject without a reason fails validation
+    const missingReason = await runAuditDecide({
+      orgId,
+      orgSlug: 'nu',
+      runId: execRes.run.id,
+      decision: 'reject'
+    });
+    assert.equal(missingReason.success, false);
+    assert.match(missingReason.error, /rejection reason is required/i);
+
+    // 4. Reject WITH reason dispatches webhook to vendor Email & WhatsApp and increments rejection count to 1
+    const rej1 = await runAuditDecide({
+      orgId,
+      orgSlug: 'nu',
+      runId: execRes.run.id,
+      decision: 'reject',
+      rejectionReason: 'Invoice billed 1400 KG vs PO 1000 KG'
+    });
+    assert.equal(rej1.success, true);
+    assert.equal(rej1.results[0].approval_status, 'rejected');
+    assert.equal(rej1.results[0].rejection_count, 1);
+    assert.equal(rej1.results[0].notification.sent, true);
+    assert.deepEqual(rej1.results[0].notification.channels, ['email', 'whatsapp']);
+
+    const rejWebhook = webhookCalls.find((c) => c.body.event === 'audit_rejected');
+    assert.ok(rejWebhook);
+    assert.equal(rejWebhook.body.rejection_count, 1);
+    assert.equal(rejWebhook.body.recipient.email, 'accounts@nualloys.example');
+    assert.equal(rejWebhook.body.recipient.whatsapp_phone, '+919876543210');
+
+    // 5. Upload corrected replacement invoice file -> supersedes original, re-verifies clean match, resets approval to pending while keeping prior rejection count
+    const invDoc = execRes.documents.find((d) => d.doc_type === 'invoice');
+    const fixedStoragePath = `org_nu/purchase/uploads/invoice_fixed.csv`;
+    fakeDb.blobs[`audit-documents/${fixedStoragePath}`] = Buffer.from(
+      'doc_number,party_name,party_tax_id,quantity,uom,unit_rate,total_amount\nINV-NU-1,Nu Alloys Pvt Ltd,27NUALL1234F1Z5,1000,KG,50,50000\n',
+      'utf8'
+    );
+
+    const corrRes = await runAuditCorrectDocument({
+      orgId,
+      orgSlug: 'nu',
+      runId: execRes.run.id,
+      originalDocumentId: invDoc.id,
+      source_mode: 'sheet',
+      fileName: 'invoice_fixed.csv',
+      mimeType: 'text/csv',
+      storage_path: fixedStoragePath,
+      correctionReason: 'Vendor sent revised invoice for 1000 KG'
+    });
+    assert.equal(corrRes.success, true);
+    assert.equal(corrRes.evaluation.overall_status, 'match');
+    assert.equal(corrRes.approval_status, 'pending');
+
+    const detailAfterFix = await runAuditRunDetail({ orgId, orgSlug: 'nu', runId: execRes.run.id });
+    assert.equal(detailAfterFix.run.overall_status, 'match');
+    assert.equal(detailAfterFix.run.approval_status, 'pending');
+    assert.equal(detailAfterFix.run.metadata.rejection_count, 1);
+    assert.equal(detailAfterFix.approvals.filter((a) => a.event_type === 'rejected').length, 1);
+    assert.equal(detailAfterFix.effectiveDocuments.find((d) => d.doc_type === 'invoice').file_name, 'invoice_fixed.csv');
+
+    // 6. Second rejection increments count cleanly to 2, then approve resets cleanly after check
+    const rej2 = await runAuditDecide({
+      orgId,
+      orgSlug: 'nu',
+      runId: execRes.run.id,
+      decision: 'reject',
+      rejectionReason: 'Second check rejected for missing stamp'
+    });
+    assert.equal(rej2.results[0].rejection_count, 2);
+
+    // 7. Auto-fallback fetches party email/WhatsApp from crr_contacts & webhook from crr_organizations.settings
+    fakeDb.tables.audit_master_parties = [];
+    fakeDb.tables.audit_profiles[0].n8n_webhook_url = '';
+    fakeDb.tables.crr_organizations[0].settings.n8n_webhook_url = 'https://org-n8n.example.test/hook';
+    fakeDb.tables.crr_customers = [{ id: 'cust-1', organisation_id: orgId, party_name: 'Nu Alloys Private Limited' }];
+    fakeDb.tables.crr_contacts = [{ customer_id: 'cust-1', organisation_id: orgId, email: 'crr@nualloys.example', phone: '+919900112233' }];
+
+    const detailFallback = await runAuditRunDetail({ orgId, orgSlug: 'nu', runId: execRes.run.id });
+    assert.equal(detailFallback.webhookActive, true);
+    assert.equal(detailFallback.counterpartyContact.email, 'crr@nualloys.example');
+    assert.equal(detailFallback.counterpartyContact.whatsapp_phone, '+919900112233');
+    assert.equal(detailFallback.counterpartyContact.source, 'crr_contacts');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

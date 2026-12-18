@@ -37,6 +37,7 @@ import {
   provisionOrgAudit,
   pullAuditGstDirect,
   reconcileAuditGst,
+  requestAuditUploadUrl,
   resolveAuditException,
   saveAuditProfile
 } from './lib/auditApi';
@@ -138,6 +139,15 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
     exceptions: AuditException[];
     approvals: AuditApprovalEvent[];
     gst: AuditGstRecord[];
+    counterpartyContact?: {
+      party_name?: string;
+      party_type?: string;
+      party_tax_id?: string;
+      email?: string;
+      whatsapp_phone?: string;
+      source?: string;
+    };
+    webhookActive?: boolean;
   } | null>(null);
 
   const loadTenants = useCallback(async () => {
@@ -251,7 +261,9 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
         checks: res.checks,
         exceptions: res.exceptions,
         approvals: res.approvals,
-        gst: res.gst
+        gst: res.gst,
+        counterpartyContact: res.counterpartyContact,
+        webhookActive: res.webhookActive
       });
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } else if (res.error) {
@@ -316,7 +328,11 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
   );
 
   const unreadAlertsCount = alerts.filter((a) => !a.read).length;
-  const bellCount = unreadAlertsCount + metrics.open_exceptions;
+  const openGroupedExceptionsCount = useMemo(
+    () => new Set(exceptions.filter((e) => e.resolution_status === 'open').map((e) => e.audit_run_id || e.id)).size,
+    [exceptions]
+  );
+  const bellCount = unreadAlertsCount + openGroupedExceptionsCount;
 
   const purchaseCount = runs.filter((r) => r.audit_type === 'purchase').length;
   const salesCount = runs.filter((r) => r.audit_type === 'sales').length;
@@ -344,7 +360,7 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
     {
       group: 'Control & Compliance',
       items: [
-        { id: 'exceptions', label: 'Exceptions', icon: ShieldAlert, badge: metrics.open_exceptions, badgeTone: 'bg-rose-500/20 text-rose-300' },
+        { id: 'exceptions', label: 'Exceptions', icon: ShieldAlert, badge: openGroupedExceptionsCount, badgeTone: 'bg-rose-500/20 text-rose-300' },
         { id: 'history', label: 'History & Analytics', icon: BarChart3 },
         { id: 'gst', label: 'GST (India)', icon: FileSpreadsheet, pill: !isEnterprise ? 'ENT' : undefined },
         { id: 'rules', label: 'Rules & Doc Schema', icon: Sliders }
@@ -801,28 +817,83 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
             exceptions={selectedRunDetail.exceptions}
             approvals={selectedRunDetail.approvals}
             gst={selectedRunDetail.gst}
+            masterParties={masterParties}
+            counterpartyContact={selectedRunDetail.counterpartyContact}
+            hasWebhook={Boolean(selectedRunDetail.webhookActive ?? profile?.n8n_webhook_url)}
             onBack={() => {
               setBanner(null);
               setSelectedRunDetail(null);
             }}
             onCorrectDocument={async (payload) => {
-              if (!selectedTenant) return;
+              if (!selectedTenant) return { ok: false, error: 'No tenant selected.' };
+              const nextPayload: Record<string, unknown> = { ...payload };
+              const replacementFile = payload.replacementFile;
+              delete nextPayload.replacementFile;
+
+              if (replacementFile instanceof File) {
+                const isSheet = /\.(csv|xlsx|xls)$/i.test(replacementFile.name);
+                nextPayload.fileName = replacementFile.name;
+                nextPayload.mimeType = replacementFile.type || (isSheet ? 'text/csv' : 'application/pdf');
+                nextPayload.source_mode = isSheet ? 'sheet' : 'ocr';
+
+                let staged = false;
+                try {
+                  const urlRes = await requestAuditUploadUrl({
+                    orgId: selectedTenant.id,
+                    orgSlug: selectedTenant.org_slug,
+                    auditType: selectedRunDetail.run.audit_type,
+                    docType: payload.docType || 'doc',
+                    fileName: replacementFile.name,
+                    mimeType: String(nextPayload.mimeType),
+                    fileSizeBytes: replacementFile.size
+                  });
+                  if (urlRes.success && urlRes.signedUrl && urlRes.storagePath) {
+                    const putRes = await fetch(urlRes.signedUrl, {
+                      method: 'PUT',
+                      headers: { 'Content-Type': String(nextPayload.mimeType) },
+                      body: replacementFile
+                    });
+                    if (putRes.ok) {
+                      nextPayload.storage_path = urlRes.storagePath;
+                      staged = true;
+                    }
+                  }
+                } catch {
+                  staged = false;
+                }
+
+                if (!staged) {
+                  nextPayload.fileBase64 = await new Promise<string>((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onload = () => {
+                      const r = String(reader.result || '');
+                      resolve(r.includes(',') ? r.split(',')[1] : r);
+                    };
+                    reader.onerror = reject;
+                    reader.readAsDataURL(replacementFile);
+                  });
+                }
+              }
+
               const res = await correctAuditDocument({
                 orgId: selectedTenant.id,
                 orgSlug: selectedTenant.org_slug,
                 runId: selectedRunDetail.run.id,
-                ...payload
+                originalDocumentId: String(nextPayload.originalDocumentId),
+                ...(nextPayload as Record<string, unknown>)
               });
               if (res.success) {
-                setBanner({ ok: true, text: 'Appended corrected document entry and re-evaluated checks.' });
+                setBanner({ ok: true, text: 'Corrected document applied, re-verified checks, and reopened for approval.' });
                 await openRunDetail(selectedRunDetail.run.id);
                 await loadOrgWorkspace(selectedTenant);
-              } else {
-                setBanner({ ok: false, text: res.error || 'Could not append correction.' });
+                return { ok: true };
               }
+              const errMsg = res.error || 'Could not append correction.';
+              setBanner({ ok: false, text: errMsg });
+              return { ok: false, error: errMsg };
             }}
             onDecide={async (payload) => {
-              if (!selectedTenant) return;
+              if (!selectedTenant) return { ok: false, error: 'No tenant selected.' };
               const res = await decideAuditRun({
                 orgId: selectedTenant.id,
                 orgSlug: selectedTenant.org_slug,
@@ -830,12 +901,27 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
                 ...payload
               });
               if (res.success) {
-                setBanner({ ok: true, text: `Decision recorded (${payload.decision}).` });
+                const firstRes = res.results?.[0];
+                let msg = `Decision recorded (${payload.decision}).`;
+                if (payload.decision === 'reject' && firstRes) {
+                  const rejCount = firstRes.rejection_count || 1;
+                  const notif = firstRes.notification;
+                  if (notif?.sent && notif.channels.length > 0) {
+                    msg = `Audit rejected (#${rejCount}) · Alert dispatched via ${notif.channels.join(' & ')}.`;
+                  } else if (notif?.skipped) {
+                    msg = `Audit rejected (#${rejCount}) · Saved (configure Webhook URL in Rules & Setup to dispatch Email/WhatsApp).`;
+                  } else if (notif?.error) {
+                    msg = `Audit rejected (#${rejCount}) · Alert webhook warning: ${notif.error}`;
+                  }
+                }
+                setBanner({ ok: true, text: msg });
                 await openRunDetail(selectedRunDetail.run.id);
                 await loadOrgWorkspace(selectedTenant);
-              } else {
-                setBanner({ ok: false, text: res.error || 'Decision failed.' });
+                return { ok: true, message: msg };
               }
+              const errMsg = res.error || 'Decision failed.';
+              setBanner({ ok: false, text: errMsg });
+              return { ok: false, error: errMsg };
             }}
             onGetDocumentUrl={async (storagePath) => {
               if (!selectedTenant) return null;
@@ -917,14 +1003,69 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
 
               void (async () => {
                 try {
+                  const preparedDocuments = await Promise.all(
+                    payload.documents.map(async (rawDoc) => {
+                      const doc = { ...rawDoc };
+                      const rawFile = doc.rawFile instanceof File ? doc.rawFile : null;
+                      delete doc.rawFile;
+
+                      if (rawFile && String(doc.source_mode || '').toLowerCase() !== 'manual') {
+                        try {
+                          const urlRes = await requestAuditUploadUrl(
+                            {
+                              orgId: selectedTenant.id,
+                              orgSlug: selectedTenant.org_slug,
+                              auditType: payload.auditType,
+                              docType: String(doc.doc_type || 'doc'),
+                              fileName: rawFile.name,
+                              mimeType: rawFile.type || String(doc.mimeType || 'application/octet-stream'),
+                              fileSizeBytes: rawFile.size
+                            },
+                            { signal: ac.signal }
+                          );
+                          if (urlRes.success && urlRes.signedUrl && urlRes.storagePath) {
+                            const putRes = await fetch(urlRes.signedUrl, {
+                              method: 'PUT',
+                              signal: ac.signal,
+                              headers: { 'Content-Type': rawFile.type || 'application/octet-stream' },
+                              body: rawFile
+                            });
+                            if (putRes.ok) {
+                              doc.storage_path = urlRes.storagePath;
+                              delete doc.fileBase64;
+                              return doc;
+                            }
+                          }
+                        } catch (uploadErr) {
+                          if (uploadErr instanceof Error && uploadErr.name === 'AbortError') throw uploadErr;
+                        }
+
+                        if (!doc.fileBase64 && rawFile.size <= 10 * 1024 * 1024) {
+                          doc.fileBase64 = await new Promise<string>((resolve, reject) => {
+                            const reader = new FileReader();
+                            reader.onload = () => {
+                              const r = String(reader.result || '');
+                              resolve(r.includes(',') ? r.split(',')[1] : r);
+                            };
+                            reader.onerror = reject;
+                            reader.readAsDataURL(rawFile);
+                          });
+                        }
+                      }
+                      return doc;
+                    })
+                  );
+
                   const res = await executeAudit(
                     {
                       orgId: selectedTenant.id,
                       orgSlug: selectedTenant.org_slug,
                       legalEntityId: entities[0]?.id,
                       stockBookId: stockBooks[0]?.id,
-                      planTier: profile.plan_tier,
-                      ...payload
+                      auditType: payload.auditType,
+                      sourceMode: payload.sourceMode,
+                      referenceKey: payload.referenceKey,
+                      documents: preparedDocuments
                     },
                     { signal: ac.signal }
                   );
@@ -1010,6 +1151,7 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
         ) : activeTab === 'exceptions' ? (
           <AuditExceptionsView
             exceptions={exceptions}
+            runs={runs}
             onOpenRun={openRunDetail}
             onResolveException={async (payload) => {
               if (!selectedTenant) return;
@@ -1019,7 +1161,8 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
                 ...payload
               });
               if (res.success) {
-                setBanner({ ok: true, text: 'Exception updated.' });
+                const count = payload.exceptionIds?.length || 1;
+                setBanner({ ok: true, text: count > 1 ? `Updated ${count} exceptions.` : 'Exception updated.' });
                 await loadOrgWorkspace(selectedTenant);
               } else {
                 setBanner({ ok: false, text: res.error || 'Failed to update exception.' });

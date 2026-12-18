@@ -35,7 +35,8 @@ export const ApprovalStatusBadge: React.FC<{
   status: AuditApprovalStatus | string;
   currentLevel?: number;
   requiredLevels?: number;
-}> = ({ status, currentLevel = 0, requiredLevels = 1 }) => {
+  rejectionCount?: number;
+}> = ({ status, currentLevel = 0, requiredLevels = 1, rejectionCount = 0 }) => {
   const tone =
     status === 'approved'
       ? 'ok'
@@ -49,7 +50,9 @@ export const ApprovalStatusBadge: React.FC<{
     status === 'approved'
       ? 'Approved'
       : status === 'rejected'
-        ? 'Rejected'
+        ? rejectionCount > 0
+          ? `Rejected (${rejectionCount}×)`
+          : 'Rejected'
         : status === 'correction_requested'
           ? 'Correction Req'
           : requiredLevels > 1

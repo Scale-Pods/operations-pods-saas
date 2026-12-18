@@ -25,6 +25,8 @@ interface DraftDocument {
   fileName?: string;
   mimeType?: string;
   fileBase64?: string;
+  rawFile?: File;
+  pageCountHint?: number;
   previewUrl?: string;
   previewRows?: Array<Record<string, unknown>>;
   rawText?: string;
@@ -93,6 +95,18 @@ function fileToBase64(file: File): Promise<string> {
     reader.onerror = reject;
     reader.readAsDataURL(file);
   });
+}
+
+async function estimatePdfPagesQuick(file: File): Promise<number> {
+  if (!file.type.includes('pdf') && !file.name.toLowerCase().endsWith('.pdf')) return 1;
+  try {
+    const buf = await file.arrayBuffer();
+    const latin = new TextDecoder('latin1').decode(buf);
+    const matches = latin.match(/\/Type\s*\/Page\b/g);
+    return matches && matches.length > 0 ? matches.length : 1;
+  } catch {
+    return 1;
+  }
 }
 
 export const NewAuditView: React.FC<NewAuditViewProps> = ({
@@ -245,8 +259,9 @@ export const NewAuditView: React.FC<NewAuditViewProps> = ({
       if (prevDoc?.previewUrl) URL.revokeObjectURL(prevDoc.previewUrl);
 
       const previewUrl = URL.createObjectURL(file);
-      const base64 = await fileToBase64(file);
       const isSheet = /\.(csv|xlsx|xls)$/i.test(file.name);
+      const pageCountHint = isSheet ? 1 : await estimatePdfPagesQuick(file);
+      const base64 = file.size <= 3 * 1024 * 1024 ? await fileToBase64(file) : undefined;
       let previewRows: Array<Record<string, unknown>> | undefined;
       if (isSheet) {
         try {
@@ -265,6 +280,8 @@ export const NewAuditView: React.FC<NewAuditViewProps> = ({
         fileName: file.name,
         mimeType: file.type || (isSheet ? 'text/csv' : 'application/pdf'),
         fileBase64: base64,
+        rawFile: file,
+        pageCountHint,
         previewUrl,
         previewRows
       });
@@ -289,6 +306,8 @@ export const NewAuditView: React.FC<NewAuditViewProps> = ({
         fileName: d.fileName,
         mimeType: d.mimeType,
         fileBase64: d.fileBase64,
+        rawFile: d.rawFile,
+        page_count: d.pageCountHint,
         rawText: d.rawText,
         extracted_header: d.source_mode === 'manual' ? d.fields : undefined,
         custom_fields: d.customFields
