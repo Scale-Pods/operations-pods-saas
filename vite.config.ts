@@ -137,9 +137,6 @@ export default defineConfig(({ mode }) => {
           attachJsonHandler(server, '/api/audit/gst/history', () =>
             import('./server/auditData.mjs').then((m) => m.runAuditGstHistory)
           );
-          attachJsonHandler(server, '/api/audit/gst/pull', () =>
-            import('./server/auditData.mjs').then((m) => m.runAuditGstDirectPull)
-          );
           attachJsonHandler(server, '/api/audit/quota/topup', () =>
             import('./server/auditData.mjs').then((m) => m.runAuditAddTopup)
           );

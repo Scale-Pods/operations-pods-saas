@@ -86,7 +86,6 @@ export interface AuditProfile {
   gst_config: {
     enabled: boolean;
     gstin: string;
-    direct_pull_permitted: boolean;
     monthly_upload_fallback: boolean;
   };
   n8n_webhook_url: string;

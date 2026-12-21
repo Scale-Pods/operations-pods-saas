@@ -1,5 +1,14 @@
-import React, { useState } from 'react';
-import { Building2, Pencil, Plus, Save, Sliders, Trash2, X } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import { Building2, Download, Loader2, Pencil, Plus, Save, Sliders, Trash2, Upload, X } from 'lucide-react';
+import {
+  buildItemsFromRows,
+  buildPartiesFromRows,
+  downloadItemsTemplateCsv,
+  downloadPartiesTemplateCsv,
+  inspectMasterSheet,
+  type MasterSheetPreview
+} from '../lib/auditMasterImport';
+import { AuditMasterImportModal } from './AuditMasterImportModal';
 import type {
   AuditDocumentType,
   AuditItemSpecField,
@@ -22,7 +31,7 @@ interface AuditRulesSetupViewProps {
   masterParties: AuditMasterParty[];
   masterItems: AuditMasterItem[];
   onProvisionP3: () => Promise<void>;
-  onSaveProfile: (payload: Record<string, unknown>) => Promise<void>;
+  onSaveProfile: (payload: Record<string, unknown>) => Promise<{ ok: boolean; error?: string } | void>;
 }
 
 export const AuditRulesSetupView: React.FC<AuditRulesSetupViewProps> = ({
@@ -69,8 +78,81 @@ export const AuditRulesSetupView: React.FC<AuditRulesSetupViewProps> = ({
     profile.settings?.topup_ceiling_pages !== undefined ? String(profile.settings.topup_ceiling_pages) : '10000'
   );
   const [alertEmail, setAlertEmail] = useState(profile.settings?.internal_alert_email || '');
-  const [gstin, setGstin] = useState(profile.gst_config?.gstin || '');
-  const [directPullPermitted, setDirectPullPermitted] = useState(Boolean(profile.gst_config?.direct_pull_permitted));
+  const [importingParties, setImportingParties] = useState(false);
+  const [partyImportMsg, setPartyImportMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [importingItems, setImportingItems] = useState(false);
+  const [itemImportMsg, setItemImportMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [importPreview, setImportPreview] = useState<MasterSheetPreview | null>(null);
+  const partyFileRef = useRef<HTMLInputElement>(null);
+  const itemFileRef = useRef<HTMLInputElement>(null);
+
+  const handleImportPartiesFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setPartyImportMsg(null);
+    const { preview, error } = await inspectMasterSheet(file, 'parties');
+    if (!preview || error) {
+      setPartyImportMsg({ ok: false, text: error || 'Could not read uploaded file.' });
+      return;
+    }
+    setImportPreview(preview);
+  };
+
+  const handleImportItemsFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setItemImportMsg(null);
+    const { preview, error } = await inspectMasterSheet(file, 'items');
+    if (!preview || error) {
+      setItemImportMsg({ ok: false, text: error || 'Could not read uploaded file.' });
+      return;
+    }
+    setImportPreview(preview);
+  };
+
+  const handleConfirmMasterImport = async ({
+    dataRows,
+    mapping
+  }: {
+    dataRows: Array<Record<string, string>>;
+    mapping: Record<string, string>;
+  }) => {
+    if (!importPreview) return;
+    const isParties = importPreview.kind === 'parties';
+    const setBusy = isParties ? setImportingParties : setImportingItems;
+    const setMsg = isParties ? setPartyImportMsg : setItemImportMsg;
+
+    setBusy(true);
+    setMsg(null);
+    try {
+      const parsed = isParties
+        ? buildPartiesFromRows(dataRows, mapping, masterParties)
+        : buildItemsFromRows(dataRows, mapping, masterItems);
+      if (parsed.error || parsed.rows.length === 0) {
+        setMsg({ ok: false, text: parsed.error || 'No valid rows found.' });
+        return;
+      }
+      const payloadKey = isParties ? 'masterParties' : 'masterItems';
+      for (let i = 0; i < parsed.rows.length; i += 100) {
+        const res = await onSaveProfile({ [payloadKey]: parsed.rows.slice(i, i + 100) });
+        if (res && !res.ok) {
+          setMsg({ ok: false, text: res.error || 'Import failed.' });
+          return;
+        }
+      }
+      setMsg({
+        ok: true,
+        text: `Imported ${parsed.created} new, ${parsed.updated} updated${parsed.skipped ? ` (${parsed.skipped} skipped)` : ''}.`
+      });
+      setImportPreview(null);
+    } catch (err) {
+      setMsg({ ok: false, text: err instanceof Error ? err.message : 'Import failed.' });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const addSpecField = () => {
     if (!newSpecLabel.trim()) return;
@@ -108,13 +190,6 @@ export const AuditRulesSetupView: React.FC<AuditRulesSetupViewProps> = ({
             rate_variance_pct: Number(rateVarPct) || 0,
             hsn_prefix_digits: Number(hsnDigits) || 4,
             min_ocr_confidence: Number(minConf) || 0.75
-          },
-          gst_config: {
-            ...profile.gst_config,
-            enabled: profile.plan_tier === 'enterprise',
-            gstin: gstin.trim().toUpperCase(),
-            direct_pull_permitted: directPullPermitted,
-            monthly_upload_fallback: true
           },
           settings: {
             ...(profile.settings || {}),
@@ -305,12 +380,12 @@ export const AuditRulesSetupView: React.FC<AuditRulesSetupViewProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-slate-400 mb-1">Internal Alert Email</label>
+                <label className="block text-slate-400 mb-1">Quota Alert Email (Client / Owner)</label>
                 <input
                   type="email"
                   value={alertEmail}
                   onChange={(e) => setAlertEmail(e.target.value)}
-                  placeholder="ops-alerts@company.com"
+                  placeholder="Defaults to org owner email"
                   className="liquid-glass-input w-full rounded-lg px-2.5 py-1.5"
                 />
               </div>
@@ -320,28 +395,6 @@ export const AuditRulesSetupView: React.FC<AuditRulesSetupViewProps> = ({
               <strong className="text-slate-200">{(quota?.topup_remaining || 0).toLocaleString()} pgs</strong>
               {quota?.next_topup_expiry ? ` (expires ${quota.next_topup_expiry.slice(0, 10)})` : ''}. Top-up packs carry 12-month validity and are credited automatically after verified billing checkout.
             </p>
-          </div>
-
-          <div className="space-y-2">
-            <p className="font-semibold text-white">GST (India) Guided Setup</p>
-            <div>
-              <label className="block text-slate-400 mb-1">Company GSTIN</label>
-              <input
-                value={gstin}
-                onChange={(e) => setGstin(e.target.value)}
-                placeholder="27AABCA1234F1Z5"
-                className="liquid-glass-input w-full rounded-lg px-2.5 py-1.5 font-mono uppercase"
-              />
-            </div>
-            <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer pt-0.5">
-              <input
-                type="checkbox"
-                checked={directPullPermitted}
-                onChange={(e) => setDirectPullPermitted(e.target.checked)}
-                className="rounded border-slate-600"
-              />
-              Permit Direct GST Pull via platform GSP gateway (Enterprise; falls back to Monthly Upload)
-            </label>
           </div>
         </div>
       </div>
@@ -380,7 +433,40 @@ export const AuditRulesSetupView: React.FC<AuditRulesSetupViewProps> = ({
         </div>
 
         <div className="liquid-glass rounded-xl p-4 space-y-3">
-          <h3 className="text-sm font-semibold text-white">Approved Parties ({masterParties.length})</h3>
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <h3 className="text-sm font-semibold text-white">Approved Parties ({masterParties.length})</h3>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={downloadPartiesTemplateCsv}
+                title="Download CSV template"
+                className="btn-ghost px-2 py-1 rounded text-[10px] text-slate-300 inline-flex items-center gap-1"
+              >
+                <Download className="w-3 h-3" /> Template
+              </button>
+              <button
+                type="button"
+                disabled={importingParties}
+                onClick={() => partyFileRef.current?.click()}
+                className="btn-secondary px-2 py-1 rounded text-[10px] inline-flex items-center gap-1"
+              >
+                {importingParties ? <Loader2 className="w-3 h-3 animate-spin" /> : <Upload className="w-3 h-3" />}
+                {importingParties ? 'Importing…' : 'Upload CSV/XLSX'}
+              </button>
+              <input
+                ref={partyFileRef}
+                type="file"
+                accept=".csv,.xlsx,.xls"
+                className="hidden"
+                onChange={handleImportPartiesFile}
+              />
+            </div>
+          </div>
+          {partyImportMsg && (
+            <p className={`text-[11px] rounded px-2 py-1 border ${partyImportMsg.ok ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200' : 'bg-rose-500/10 border-rose-500/30 text-rose-200'}`}>
+              {partyImportMsg.text}
+            </p>
+          )}
           <div className="max-h-44 overflow-y-auto space-y-1">
             {masterParties.map((p, i) => (
               <div key={p.id || i} className="flex items-center justify-between gap-2 py-1 border-b border-[var(--line)]">
@@ -465,7 +551,40 @@ export const AuditRulesSetupView: React.FC<AuditRulesSetupViewProps> = ({
         </div>
 
         <div className="liquid-glass rounded-xl p-4 space-y-3">
-          <h3 className="text-sm font-semibold text-white">Items & Rate Bounds ({masterItems.length})</h3>
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <h3 className="text-sm font-semibold text-white">Items & Rate Bounds ({masterItems.length})</h3>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={downloadItemsTemplateCsv}
+                title="Download CSV template"
+                className="btn-ghost px-2 py-1 rounded text-[10px] text-slate-300 inline-flex items-center gap-1"
+              >
+                <Download className="w-3 h-3" /> Template
+              </button>
+              <button
+                type="button"
+                disabled={importingItems}
+                onClick={() => itemFileRef.current?.click()}
+                className="btn-secondary px-2 py-1 rounded text-[10px] inline-flex items-center gap-1"
+              >
+                {importingItems ? <Loader2 className="w-3 h-3 animate-spin" /> : <Upload className="w-3 h-3" />}
+                {importingItems ? 'Importing…' : 'Upload CSV/XLSX'}
+              </button>
+              <input
+                ref={itemFileRef}
+                type="file"
+                accept=".csv,.xlsx,.xls"
+                className="hidden"
+                onChange={handleImportItemsFile}
+              />
+            </div>
+          </div>
+          {itemImportMsg && (
+            <p className={`text-[11px] rounded px-2 py-1 border ${itemImportMsg.ok ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200' : 'bg-rose-500/10 border-rose-500/30 text-rose-200'}`}>
+              {itemImportMsg.text}
+            </p>
+          )}
           <div className="max-h-44 overflow-y-auto space-y-1">
             {masterItems.map((it, i) => (
               <div key={it.id || i} className="flex items-center justify-between gap-2 py-1 border-b border-[var(--line)]">
@@ -533,6 +652,24 @@ export const AuditRulesSetupView: React.FC<AuditRulesSetupViewProps> = ({
           </div>
         </div>
       </div>
+
+      {importPreview && (
+        <AuditMasterImportModal
+          preview={importPreview}
+          busy={importPreview.kind === 'parties' ? importingParties : importingItems}
+          error={
+            importPreview.kind === 'parties'
+              ? partyImportMsg && !partyImportMsg.ok
+                ? partyImportMsg.text
+                : ''
+              : itemImportMsg && !itemImportMsg.ok
+                ? itemImportMsg.text
+                : ''
+          }
+          onCancel={() => setImportPreview(null)}
+          onConfirm={handleConfirmMasterImport}
+        />
+      )}
     </div>
   );
 };

@@ -21,7 +21,6 @@ import {
   runAuditDecide,
   runAuditDocumentUrl,
   runAuditExecute,
-  runAuditGstDirectPull,
   runAuditGstHistory,
   runAuditGstReconcile,
   runAuditProfileSave,
@@ -1168,88 +1167,6 @@ test('auditData: 80% quota alert, top-up pack ceiling, internal alerts read, and
   assert.match(decFail.error, /approve or reject/i);
 });
 
-test('runAuditGstDirectPull validates permissions/GSP config and reconciles live GSP payload', async () => {
-  const orgId = '77777777-7777-7777-7777-777777777777';
-  const fakeDb = createFakeAuditSupabase({
-    crr_organizations: [{ id: orgId, organization_name: 'Tenant Eta', currency: 'INR', settings: { org_slug: 'eta' } }],
-    audit_legal_entities: [{ id: 'le-eta', organisation_id: orgId, entity_code: 'PRIMARY', legal_name: 'Tenant Eta', is_default: true }],
-    audit_stock_books: [{ id: 'sb-eta', organisation_id: orgId, legal_entity_id: 'le-eta', book_code: 'MAIN', is_default: true }],
-    audit_profiles: [
-      {
-        id: 'prof-eta',
-        organisation_id: orgId,
-        legal_entity_id: 'le-eta',
-        stock_book_id: 'sb-eta',
-        plan_tier: 'enterprise',
-        enabled_flows: { purchase: true, sales: true },
-        gst_config: { enabled: true, gstin: '27ABCDE1234F1Z5', direct_pull_permitted: false, gsp_endpoint_url: '' }
-      }
-    ],
-    org_eta_audit_documents: [
-      {
-        id: 'doc-eta-1',
-        organisation_id: orgId,
-        audit_run_id: 'run-eta-1',
-        doc_type: 'invoice',
-        doc_number: 'GSP-INV-77',
-        party_tax_id: '27AAA0000A1Z9',
-        total_amount: 11800,
-        version: 1
-      }
-    ],
-    org_eta_audit_gst: []
-  });
-  setAuditSupabaseClient(fakeDb);
-
-  // Disabled direct_pull_permitted fails cleanly
-  const blocked = await runAuditGstDirectPull({ orgId, orgSlug: 'eta', returnType: 'GSTR-2B', filingPeriod: '2026-11' });
-  assert.equal(blocked.success, false);
-  assert.match(blocked.error, /not enabled/i);
-
-  // Enable direct pull without platform server env URL -> honest config error
-  fakeDb.tables.audit_profiles[0].gst_config.direct_pull_permitted = true;
-  const prevGspUrl = process.env.GST_GSP_API_URL;
-  delete process.env.GST_GSP_API_URL;
-  try {
-    const noUrl = await runAuditGstDirectPull({ orgId, orgSlug: 'eta', returnType: 'GSTR-2B', filingPeriod: '2026-11' });
-    assert.equal(noUrl.success, false);
-    assert.match(noUrl.error, /GST_GSP_API_URL not configured/i);
-
-    // Server-side GSP endpoint + mocked GSP response succeeds & matches run-eta-1
-    process.env.GST_GSP_API_URL = 'https://gsp.example.test/pull';
-    const pulled = await runAuditGstDirectPull({
-      orgId,
-      orgSlug: 'eta',
-      returnType: 'GSTR-2B',
-      filingPeriod: '2026-11',
-      fetchFn: async () => ({
-        ok: true,
-        json: async () => ({
-          data: {
-            rtnprd: '112026',
-            gstin: '27ABCDE1234F1Z5',
-            docdata: {
-              b2b: [
-                {
-                  ctin: '27AAA0000A1Z9',
-                  inv: [{ inum: 'GSP-INV-77', dt: '15-11-2026', val: 11800, itms: [{ txval: 10000, igst: 1800 }] }]
-                }
-              ]
-            }
-          }
-        })
-      })
-    });
-    assert.equal(pulled.success, true);
-    assert.equal(pulled.summary.total, 1);
-    assert.equal(pulled.summary.matched, 1);
-    assert.equal(pulled.records[0].source_method, 'direct_pull');
-  } finally {
-    if (prevGspUrl === undefined) delete process.env.GST_GSP_API_URL;
-    else process.env.GST_GSP_API_URL = prevGspUrl;
-  }
-});
-
 test('runAuditExecute returns structured failure message when document extraction fails', async () => {
   const orgId = '88888888-8888-8888-8888-888888888888';
   const fakeDb = createFakeAuditSupabase({
@@ -1745,6 +1662,28 @@ test('auditData: required rejection reason, rejection counter, counterparty Emai
     audit_document_types: [],
     audit_master_parties: [],
     audit_master_items: [],
+    cc_channel_accounts: [
+      {
+        id: 'ch-email-1',
+        organisation_id: orgId,
+        channel: 'email',
+        account_name: 'Tenant Nu Purchase Gmail',
+        email_address: 'purchases@tenantnu.example',
+        provider: 'gmail',
+        provider_account_id: null,
+        is_active: true
+      },
+      {
+        id: 'ch-wa-1',
+        organisation_id: orgId,
+        channel: 'whatsapp',
+        account_name: 'Tenant Nu WhatsApp',
+        email_address: '+919800001111',
+        provider: 'meta_whatsapp',
+        provider_account_id: '109988776655443',
+        is_active: true
+      }
+    ],
     audit_usage_ledger: [],
     audit_alerts: [],
     org_nu_audit_runs: [],
@@ -1813,13 +1752,14 @@ test('auditData: required rejection reason, rejection counter, counterparty Emai
     assert.equal(missingReason.success, false);
     assert.match(missingReason.error, /rejection reason is required/i);
 
-    // 4. Reject WITH reason dispatches webhook to vendor Email & WhatsApp and increments rejection count to 1
+    // 4. Reject WITH reason dispatches webhook to vendor Email & WhatsApp, updates audit_master_parties, and increments rejection count to 1
     const rej1 = await runAuditDecide({
       orgId,
       orgSlug: 'nu',
       runId: execRes.run.id,
       decision: 'reject',
-      rejectionReason: 'Invoice billed 1400 KG vs PO 1000 KG'
+      rejectionReason: 'Invoice billed 1400 KG vs PO 1000 KG',
+      notifyParty: { email: 'updated-ap@nualloys.example', whatsapp: '+919876543210' }
     });
     assert.equal(rej1.success, true);
     assert.equal(rej1.results[0].approval_status, 'rejected');
@@ -1827,11 +1767,23 @@ test('auditData: required rejection reason, rejection counter, counterparty Emai
     assert.equal(rej1.results[0].notification.sent, true);
     assert.deepEqual(rej1.results[0].notification.channels, ['email', 'whatsapp']);
 
+    const persistedParty = fakeDb.tables.audit_master_parties.find((p) => p.tax_id === '27NUALL1234F1Z5');
+    assert.equal(persistedParty.custom_fields.contact_email, 'updated-ap@nualloys.example');
+    assert.equal(persistedParty.custom_fields.whatsapp_phone, '+919876543210');
+
     const rejWebhook = webhookCalls.find((c) => c.body.event === 'audit_rejected');
     assert.ok(rejWebhook);
     assert.equal(rejWebhook.body.rejection_count, 1);
-    assert.equal(rejWebhook.body.recipient.email, 'accounts@nualloys.example');
+    assert.equal(rejWebhook.body.sender_mode, 'client');
+    assert.equal(rejWebhook.body.sender.source, 'cc_channel_accounts');
+    assert.equal(rejWebhook.body.sender.email.address, 'purchases@tenantnu.example');
+    assert.equal(rejWebhook.body.sender.whatsapp.phone_number_id, '109988776655443');
+    assert.equal(rejWebhook.body.recipient.email, 'updated-ap@nualloys.example');
     assert.equal(rejWebhook.body.recipient.whatsapp_phone, '+919876543210');
+
+    const completedWebhook = webhookCalls.find((c) => c.body.event === 'audit_completed');
+    assert.ok(completedWebhook);
+    assert.equal(completedWebhook.body.sender_mode, 'platform');
 
     // 5. Upload corrected replacement invoice file -> supersedes original, re-verifies clean match, resets approval to pending while keeping prior rejection count
     const invDoc = execRes.documents.find((d) => d.doc_type === 'invoice');
@@ -1873,18 +1825,35 @@ test('auditData: required rejection reason, rejection counter, counterparty Emai
     });
     assert.equal(rej2.results[0].rejection_count, 2);
 
-    // 7. Auto-fallback fetches party email/WhatsApp from crr_contacts & webhook from crr_organizations.settings
+    // 7. P3 stays self-contained on audit_master_parties (does NOT read crr_contacts / cc_customers)
+    //    and auto-saves manually entered rejection email/WhatsApp into audit_master_parties (is_approved: false)
     fakeDb.tables.audit_master_parties = [];
     fakeDb.tables.audit_profiles[0].n8n_webhook_url = '';
     fakeDb.tables.crr_organizations[0].settings.n8n_webhook_url = 'https://org-n8n.example.test/hook';
     fakeDb.tables.crr_customers = [{ id: 'cust-1', organisation_id: orgId, party_name: 'Nu Alloys Private Limited' }];
     fakeDb.tables.crr_contacts = [{ customer_id: 'cust-1', organisation_id: orgId, email: 'crr@nualloys.example', phone: '+919900112233' }];
 
-    const detailFallback = await runAuditRunDetail({ orgId, orgSlug: 'nu', runId: execRes.run.id });
-    assert.equal(detailFallback.webhookActive, true);
-    assert.equal(detailFallback.counterpartyContact.email, 'crr@nualloys.example');
-    assert.equal(detailFallback.counterpartyContact.whatsapp_phone, '+919900112233');
-    assert.equal(detailFallback.counterpartyContact.source, 'crr_contacts');
+    const detailNoFallback = await runAuditRunDetail({ orgId, orgSlug: 'nu', runId: execRes.run.id });
+    assert.equal(detailNoFallback.webhookActive, true);
+    assert.equal(detailNoFallback.counterpartyContact.email, '');
+    assert.equal(detailNoFallback.counterpartyContact.source, '');
+
+    await runAuditDecide({
+      orgId,
+      orgSlug: 'nu',
+      runId: execRes.run.id,
+      decision: 'reject',
+      rejectionReason: 'Saving vendor contact on reject',
+      notifyParty: { email: 'vendor-ap@nualloys.example', whatsapp: '+919900112233' }
+    });
+    assert.equal(fakeDb.tables.audit_master_parties.length, 1);
+    assert.equal(fakeDb.tables.audit_master_parties[0].is_approved, false);
+    assert.equal(fakeDb.tables.audit_master_parties[0].custom_fields.contact_email, 'vendor-ap@nualloys.example');
+
+    const detailFromMaster = await runAuditRunDetail({ orgId, orgSlug: 'nu', runId: execRes.run.id });
+    assert.equal(detailFromMaster.counterpartyContact.email, 'vendor-ap@nualloys.example');
+    assert.equal(detailFromMaster.counterpartyContact.whatsapp_phone, '+919900112233');
+    assert.equal(detailFromMaster.counterpartyContact.source, 'audit_master_parties');
   } finally {
     globalThis.fetch = origFetch;
   }

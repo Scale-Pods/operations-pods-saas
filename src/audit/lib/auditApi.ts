@@ -259,7 +259,7 @@ export function reconcileAuditGst(params: {
   legalEntityId?: string;
   returnType: 'GSTR-2B' | 'GSTR-1';
   filingPeriod: string;
-  sourceMethod: 'direct_pull' | 'monthly_upload';
+  sourceMethod: 'monthly_upload';
   records: Array<Record<string, unknown>>;
 }) {
   return postAudit<{
@@ -330,20 +330,4 @@ export function markAuditAlertsRead(params: {
     error?: string;
     alerts?: AuditInternalAlert[];
   }>('/api/audit/alerts/read', params);
-}
-
-export function pullAuditGstDirect(params: {
-  orgId: string;
-  orgSlug: string;
-  legalEntityId?: string;
-  returnType: 'GSTR-2B' | 'GSTR-1';
-  filingPeriod: string;
-  gstin?: string;
-}) {
-  return postAudit<{
-    success: boolean;
-    error?: string;
-    summary?: { total: number; matched: number; different: number; missing: number };
-    records?: AuditGstRecord[];
-  }>('/api/audit/gst/pull', params);
 }
