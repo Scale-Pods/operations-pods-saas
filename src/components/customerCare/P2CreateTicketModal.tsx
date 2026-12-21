@@ -72,7 +72,7 @@ export const P2CreateTicketModal: React.FC<P2CreateTicketModalProps> = ({
     initialDraft?.assignedTo ?? ''
   );
   const [sourceChannel, setSourceChannel] = useState<TicketSourceChannel>(
-    initialDraft?.sourceChannel ?? 'phone'
+    initialDraft?.sourceChannel ?? 'email'
   );
   const [affectedModule, setAffectedModule] = useState<string>(
     initialDraft?.affectedModule ?? ''

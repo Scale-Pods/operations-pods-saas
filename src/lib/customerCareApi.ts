@@ -412,6 +412,30 @@ export function updateKbArticleStatus(
   });
 }
 
+export function uploadKbDocument(
+  organisationId: string,
+  fileName: string,
+  mimeType: string,
+  fileBase64: string
+): Promise<CcKbArticle> {
+  return postCcApi<CcKbArticle>('uploadKbDocument', {
+    organisationId,
+    fileName,
+    mimeType,
+    fileBase64,
+  });
+}
+
+export function getKbDocumentSignedUrl(
+  organisationId: string,
+  articleId: string
+): Promise<{ signedUrl: string; fileName: string | null }> {
+  return postCcApi<{ signedUrl: string; fileName: string | null }>('getKbDocumentSignedUrl', {
+    organisationId,
+    articleId,
+  });
+}
+
 export function fetchKbCategories(organisationId: string): Promise<CcKbCategory[]> {
   return postCcApi<CcKbCategory[]>('listKbCategories', { organisationId });
 }

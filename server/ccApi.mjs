@@ -1520,6 +1520,74 @@ export async function runCcAction(payload = {}) {
         return { success: true, data };
       }
 
+      case 'uploadKbDocument': {
+        const fileName = String(payload.fileName || '').trim();
+        const mimeType = String(payload.mimeType || 'application/octet-stream').trim();
+        const fileBase64 = String(payload.fileBase64 || '');
+        if (!fileName || !fileBase64) throw new Error('File name and content are required.');
+
+        const ext = fileName.split('.').pop()?.toLowerCase() || '';
+        if (!['pdf', 'docx', 'txt'].includes(ext)) {
+          throw new Error('Only PDF, DOCX, and TXT files are supported.');
+        }
+
+        const buffer = Buffer.from(fileBase64, 'base64');
+        if (buffer.length > 10 * 1024 * 1024) {
+          throw new Error('File size exceeds the 10 MB maximum.');
+        }
+
+        const safeName = fileName.replace(/[^a-zA-Z0-9._-]+/g, '_');
+        const storagePath = `${organisationId}/${Date.now()}_${safeName}`;
+        const { error: uploadErr } = await client.storage
+          .from('cc-kb-documents')
+          .upload(storagePath, buffer, { contentType: mimeType, upsert: false });
+        if (uploadErr) throw new Error(uploadErr.message);
+
+        const defaultTitle = fileName.replace(/\.[^/.]+$/, '') || fileName;
+        const { data, error } = await client
+          .from('cc_knowledge_base_articles')
+          .insert({
+            organisation_id: organisationId,
+            title: defaultTitle,
+            content: '',
+            tags: [],
+            keywords: [],
+            status: 'draft',
+            article_type: 'article',
+            source_type: 'document',
+            source_file_name: fileName,
+            source_file_path: storagePath,
+            extraction_status: 'pending',
+            version: 1,
+          })
+          .select('*')
+          .single();
+        if (error) throw new Error(error.message);
+        return { success: true, data };
+      }
+
+      case 'getKbDocumentSignedUrl': {
+        const { data: article, error: artErr } = await client
+          .from('cc_knowledge_base_articles')
+          .select('id, source_file_path, source_file_name')
+          .eq('organisation_id', organisationId)
+          .eq('id', payload.articleId)
+          .single();
+        if (artErr || !article) throw new Error('Article not found.');
+        if (!article.source_file_path) throw new Error('No document attached to this article.');
+
+        const { data: signedData, error: signErr } = await client.storage
+          .from('cc-kb-documents')
+          .createSignedUrl(article.source_file_path, 300);
+        if (signErr || !signedData?.signedUrl) {
+          throw new Error(signErr?.message || 'Failed to generate download link.');
+        }
+        return {
+          success: true,
+          data: { signedUrl: signedData.signedUrl, fileName: article.source_file_name || null },
+        };
+      }
+
       case 'listKbCategories': {
         const { data, error } = await client
           .from('cc_kb_categories')

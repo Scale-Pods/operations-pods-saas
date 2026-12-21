@@ -275,6 +275,7 @@ export interface SaveServiceTypeInput {
 // ==========================================
 
 export type KbArticleStatus = 'draft' | 'published' | 'archived';
+export type KbExtractionStatus = 'pending' | 'processing' | 'completed' | 'failed';
 
 export type KbArticleType =
   | 'article'
@@ -298,6 +299,10 @@ export interface CcKbArticle {
   short_answer?: string | null;
   keywords?: string[];
   last_reviewed_at?: string | null;
+  source_type?: 'manual' | 'document' | string | null;
+  source_file_name?: string | null;
+  source_file_path?: string | null;
+  extraction_status?: KbExtractionStatus | string | null;
   version: number;
   created_by: string | null;
   updated_by: string | null;

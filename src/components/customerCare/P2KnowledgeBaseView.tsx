@@ -13,6 +13,9 @@ import {
   CheckCircle2,
   Archive,
   Edit3,
+  Upload,
+  FileText,
+  Download,
 } from 'lucide-react';
 import {
   CcKbArticle,
@@ -30,11 +33,13 @@ import {
   fetchKbCategories,
   fetchKbDraftReplies,
   fetchKbGaps,
+  getKbDocumentSignedUrl,
   saveKbCategory,
   updateKbArticle,
   updateKbArticleStatus,
   updateKbDraftReplyStatus,
   updateKbGapStatus,
+  uploadKbDocument,
 } from '../../lib/customerCareApi';
 
 type KbSubTab = 'articles' | 'faqs' | 'drafts' | 'gaps';
@@ -53,6 +58,23 @@ function isStale90Days(lastReviewedAt?: string | null): boolean {
   if (!lastReviewedAt) return false;
   const diffMs = Date.now() - new Date(lastReviewedAt).getTime();
   return diffMs > 90 * 24 * 60 * 60 * 1000;
+}
+
+const MAX_DOC_BYTES = 10 * 1024 * 1024;
+const ALLOWED_DOC_EXTS = new Set(['pdf', 'docx', 'txt']);
+
+function getExtractionBadge(status?: string | null): { label: string; tone: string } {
+  const s = (status || 'pending').toLowerCase();
+  if (s === 'completed') {
+    return { label: 'Completed', tone: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30' };
+  }
+  if (s === 'processing') {
+    return { label: 'Processing', tone: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30' };
+  }
+  if (s === 'failed') {
+    return { label: 'Failed', tone: 'bg-rose-500/20 text-rose-300 border-rose-500/30' };
+  }
+  return { label: 'Pending', tone: 'bg-amber-500/20 text-amber-300 border-amber-500/30' };
 }
 
 interface P2KnowledgeBaseViewProps {
@@ -113,6 +135,14 @@ export const P2KnowledgeBaseView: React.FC<P2KnowledgeBaseViewProps> = ({
   const [status, setStatus] = useState<KbArticleStatus>('draft');
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+
+  // Upload Document state
+  const [isUploadOpen, setIsUploadOpen] = useState(false);
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [downloadingDoc, setDownloadingDoc] = useState(false);
 
   const loadArticles = useCallback(async () => {
     if (!organisationId) {
@@ -236,6 +266,74 @@ export const P2KnowledgeBaseView: React.FC<P2KnowledgeBaseViewProps> = ({
     setNewCategoryName('');
     setFormError(null);
     setIsFormOpen(true);
+  };
+
+  const handleSelectUploadFile = (file: File | null) => {
+    setUploadError(null);
+    if (!file) {
+      setUploadFile(null);
+      return;
+    }
+    const ext = file.name.split('.').pop()?.toLowerCase() || '';
+    if (!ALLOWED_DOC_EXTS.has(ext)) {
+      setUploadFile(null);
+      setUploadError('Unsupported file type. Please select a PDF, DOCX, or TXT file.');
+      return;
+    }
+    if (file.size > MAX_DOC_BYTES) {
+      setUploadFile(null);
+      setUploadError('File size exceeds the 10 MB maximum.');
+      return;
+    }
+    setUploadFile(file);
+  };
+
+  const handleUploadDocument = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!uploadFile) {
+      setUploadError('Please select a document to upload.');
+      return;
+    }
+    setUploading(true);
+    setUploadError(null);
+    try {
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const res = String(reader.result || '');
+          const idx = res.indexOf(',');
+          resolve(idx >= 0 ? res.slice(idx + 1) : res);
+        };
+        reader.onerror = () => reject(new Error('Failed to read file.'));
+        reader.readAsDataURL(uploadFile);
+      });
+      const created = await uploadKbDocument(
+        organisationId,
+        uploadFile.name,
+        uploadFile.type || 'application/octet-stream',
+        base64
+      );
+      setIsUploadOpen(false);
+      setUploadFile(null);
+      setSelectedArticle(created);
+      loadArticles();
+    } catch (err: any) {
+      setUploadError(err?.message || 'Failed to upload document.');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleDownloadDocument = async (article: CcKbArticle) => {
+    setDownloadingDoc(true);
+    try {
+      const { signedUrl } = await getKbDocumentSignedUrl(organisationId, article.id);
+      window.open(signedUrl, '_blank', 'noopener,noreferrer');
+    } catch (err: any) {
+      setError(err?.message || 'Failed to download document.');
+    } finally {
+      setDownloadingDoc(false);
+    }
   };
 
   const handleAddCategory = async () => {
@@ -420,7 +518,18 @@ export const P2KnowledgeBaseView: React.FC<P2KnowledgeBaseViewProps> = ({
             className="px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white text-sm font-semibold flex items-center gap-2 shadow-glass-glow"
           >
             <Plus className="w-4 h-4" />
-            {subTab === 'faqs' ? 'New FAQ' : 'New Article'}
+            {subTab === 'faqs' ? 'New FAQ' : 'Write Article'}
+          </button>
+          <button
+            onClick={() => {
+              setUploadFile(null);
+              setUploadError(null);
+              setIsUploadOpen(true);
+            }}
+            className="px-4 py-2 rounded-xl liquid-glass border border-white/15 text-slate-200 hover:text-white hover:bg-white/10 text-sm font-medium flex items-center gap-2"
+          >
+            <Upload className="w-4 h-4 text-cyan-400" />
+            Upload Document
           </button>
         </div>
       </div>
@@ -743,6 +852,14 @@ export const P2KnowledgeBaseView: React.FC<P2KnowledgeBaseViewProps> = ({
                     <td className="py-3 px-4 text-white font-medium max-w-[260px]">
                       <div className="flex items-center gap-2">
                         <span className="truncate">{a.title}</span>
+                        {a.source_type === 'document' && (() => {
+                          const badge = getExtractionBadge(a.extraction_status);
+                          return (
+                            <span className={`shrink-0 px-1.5 py-0.5 rounded border text-[10px] font-semibold ${badge.tone}`}>
+                              {badge.label}
+                            </span>
+                          );
+                        })()}
                         {isStale90Days(a.last_reviewed_at) && (
                           <span className="shrink-0 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 text-[10px] font-semibold">
                             Stale
@@ -855,6 +972,36 @@ export const P2KnowledgeBaseView: React.FC<P2KnowledgeBaseViewProps> = ({
                   Category: {selectedArticle.category || 'Uncategorized'}
                 </p>
               </div>
+
+              {selectedArticle.source_type === 'document' && (
+                <div className="p-3.5 rounded-2xl bg-white/[0.03] border border-white/10 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <FileText className="w-4 h-4 text-cyan-400 shrink-0" />
+                    <span className="text-xs text-slate-200 truncate">
+                      {selectedArticle.source_file_name || 'Uploaded document'}
+                    </span>
+                    {(() => {
+                      const badge = getExtractionBadge(selectedArticle.extraction_status);
+                      return (
+                        <span className={`px-2 py-0.5 rounded-full border text-[11px] ${badge.tone}`}>
+                          {badge.label}
+                        </span>
+                      );
+                    })()}
+                  </div>
+                  {selectedArticle.source_file_path && (
+                    <button
+                      type="button"
+                      disabled={downloadingDoc}
+                      onClick={() => handleDownloadDocument(selectedArticle)}
+                      className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-medium flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      {downloadingDoc ? 'Preparing...' : 'Download'}
+                    </button>
+                  )}
+                </div>
+              )}
 
               <div className="flex flex-wrap gap-2">
                 {selectedArticle.status !== 'published' && (
@@ -1118,6 +1265,94 @@ export const P2KnowledgeBaseView: React.FC<P2KnowledgeBaseViewProps> = ({
                 >
                   <Save className="w-4 h-4" />
                   {saving ? 'Saving...' : 'Save Article'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Upload Document Modal */}
+      {isUploadOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
+          <div className="w-full max-w-lg liquid-glass rounded-2xl border border-white/15 shadow-glass-lg overflow-hidden">
+            <div className="px-6 py-4 border-b border-white/10 flex items-center justify-between">
+              <h2 className="text-lg font-bold text-white flex items-center gap-2">
+                <Upload className="w-4 h-4 text-cyan-400" />
+                Upload Document
+              </h2>
+              <button
+                type="button"
+                onClick={() => setIsUploadOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleUploadDocument} className="p-6 space-y-4">
+              {uploadError && (
+                <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-200 text-sm">
+                  {uploadError}
+                </div>
+              )}
+
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDragging(true);
+                }}
+                onDragLeave={() => setIsDragging(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setIsDragging(false);
+                  const file = e.dataTransfer.files?.[0] || null;
+                  handleSelectUploadFile(file);
+                }}
+                className={`p-6 rounded-2xl border-2 border-dashed text-center transition-colors ${
+                  isDragging
+                    ? 'border-cyan-400 bg-cyan-500/10'
+                    : 'border-white/15 bg-white/[0.02] hover:border-white/30'
+                }`}
+              >
+                <Upload className="w-8 h-8 text-cyan-400 mx-auto mb-2" />
+                <p className="text-sm text-slate-200 font-medium">
+                  Drag and drop a document here, or click to browse
+                </p>
+                <p className="text-xs text-slate-400 mt-1">
+                  Supported: PDF, DOCX, TXT (max 10 MB)
+                </p>
+                <input
+                  type="file"
+                  accept=".pdf,.docx,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain"
+                  onChange={(e) => handleSelectUploadFile(e.target.files?.[0] || null)}
+                  className="mt-3 block w-full text-xs text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-white/10 file:text-white hover:file:bg-white/15 cursor-pointer"
+                />
+                {uploadFile && (
+                  <div className="mt-3 inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-cyan-500/15 border border-cyan-500/30 text-xs text-cyan-200">
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>{uploadFile.name}</span>
+                    <span className="text-slate-400">
+                      ({(uploadFile.size / (1024 * 1024)).toFixed(2)} MB)
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <div className="pt-2 flex justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={() => setIsUploadOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-white/10 text-slate-200 text-sm"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={uploading || !uploadFile}
+                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 text-white text-sm font-semibold flex items-center gap-2 disabled:opacity-50"
+                >
+                  <Upload className="w-4 h-4" />
+                  {uploading ? 'Uploading...' : 'Upload Document'}
                 </button>
               </div>
             </form>
