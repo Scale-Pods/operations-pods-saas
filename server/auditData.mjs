@@ -309,7 +309,103 @@ async function loadOrgAlerts(supabase, orgId, profile) {
   return Array.isArray(profile?.settings?.internal_alerts) ? profile.settings.internal_alerts : [];
 }
 
-async function pushInternalAlerts({ supabase, profile, alertsToAdd = [], orgId, orgSlug }) {
+async function resolveOrgSenderChannels(supabase, orgId, orgSettings = {}) {
+  let email = null;
+  let whatsapp = null;
+  let source = '';
+
+  // Primary: shared cc_channel_accounts table (reused by P1/P2/P3; no secrets selected)
+  if (supabase && orgId) {
+    try {
+      const { data: accounts } = await supabase
+        .from('cc_channel_accounts')
+        .select('id, channel, account_name, email_address, provider, provider_account_id, is_active')
+        .eq('organisation_id', orgId)
+        .eq('is_active', true);
+      for (const acc of accounts || []) {
+        const ch = String(acc?.channel || '').toLowerCase();
+        if (ch === 'email' && !email && acc.email_address) {
+          email = {
+            account_id: acc.id || '',
+            account_name: String(acc.account_name || '').trim(),
+            address: String(acc.email_address).trim(),
+            provider: String(acc.provider || '').trim()
+          };
+        } else if (ch === 'whatsapp' && !whatsapp && acc.provider_account_id) {
+          whatsapp = {
+            account_id: acc.id || '',
+            account_name: String(acc.account_name || '').trim(),
+            phone_number_id: String(acc.provider_account_id).trim(),
+            display_phone: String(acc.email_address || '').trim(),
+            provider: String(acc.provider || 'meta_whatsapp').trim()
+          };
+        }
+      }
+      if (email || whatsapp) source = 'cc_channel_accounts';
+    } catch {
+      // Optional shared table; ignore if absent
+    }
+  }
+
+  // Fallback: future P1 crr_organizations.settings.channels shape (no secrets stored here)
+  const settingsCh = orgSettings?.channels && typeof orgSettings.channels === 'object' ? orgSettings.channels : {};
+  if (!email && settingsCh.email?.address) {
+    email = {
+      account_id: String(settingsCh.email.account_id || '').trim(),
+      account_name: String(settingsCh.email.account_name || '').trim(),
+      address: String(settingsCh.email.address).trim(),
+      provider: String(settingsCh.email.provider || 'gmail').trim()
+    };
+    if (!source) source = 'org_settings_channels';
+  }
+  if (!whatsapp && settingsCh.whatsapp?.phone_number_id) {
+    whatsapp = {
+      account_id: String(settingsCh.whatsapp.account_id || '').trim(),
+      account_name: String(settingsCh.whatsapp.account_name || '').trim(),
+      phone_number_id: String(settingsCh.whatsapp.phone_number_id).trim(),
+      display_phone: String(settingsCh.whatsapp.display_phone || '').trim(),
+      provider: String(settingsCh.whatsapp.provider || 'meta_whatsapp').trim()
+    };
+    if (!source) source = 'org_settings_channels';
+  }
+
+  return { email, whatsapp, source };
+}
+
+async function resolveOrgOwnerEmail(supabase, orgId, profile, actorEmail = '') {
+  const configured = String(profile?.settings?.internal_alert_email || '').trim();
+  if (configured) return configured;
+
+  if (supabase && orgId && typeof supabase.auth?.admin?.getUserById === 'function') {
+    try {
+      const { data: members } = await supabase
+        .from('crr_organization_members')
+        .select('user_id, role, created_at')
+        .eq('organisation_id', orgId);
+      const list = Array.isArray(members) ? members : [];
+      const rank = (role) => {
+        const r = String(role || '').toLowerCase();
+        if (r === 'owner') return 0;
+        if (r === 'admin') return 1;
+        if (r === 'manager') return 2;
+        return 3;
+      };
+      const sorted = [...list].sort((a, b) => rank(a.role) - rank(b.role));
+      for (const m of sorted) {
+        if (!m?.user_id) continue;
+        const { data: userRes } = await supabase.auth.admin.getUserById(m.user_id);
+        const email = String(userRes?.user?.email || '').trim();
+        if (email) return email;
+      }
+    } catch {
+      // Optional lookup; ignore if table or admin API is unavailable
+    }
+  }
+
+  return String(actorEmail || '').trim();
+}
+
+async function pushInternalAlerts({ supabase, profile, alertsToAdd = [], orgId, orgSlug, orgName = '', actorEmail = '' }) {
   const incoming = (alertsToAdd || []).filter(Boolean).map((a) => ({
     alert_type: a.alert_type || 'exception',
     severity: ['info', 'warning', 'critical'].includes(a.severity) ? a.severity : 'info',
@@ -383,11 +479,14 @@ async function pushInternalAlerts({ supabase, profile, alertsToAdd = [], orgId, 
 
   const webhookTarget = resolveOrgWebhookUrl({ profile }, 'internal');
   if (webhookTarget) {
+    const ownerEmail = await resolveOrgOwnerEmail(supabase, orgId, profile, actorEmail);
     await dispatchN8nWebhook(webhookTarget, {
       event: 'audit_internal_alert',
+      sender_mode: 'platform',
       org_id: orgId,
       org_slug: orgSlug,
-      recipient_email: profile?.settings?.internal_alert_email || '',
+      org_name: orgName || '',
+      recipient_email: ownerEmail,
       alerts: incoming
     });
   }
@@ -1071,6 +1170,8 @@ async function persistHeldQuotaRun({ supabase, ctx, tbl, auditType, sourceMode, 
     profile: ctx.profile,
     orgId: ctx.orgId,
     orgSlug: ctx.orgSlug,
+    orgName: ctx.org?.organization_name || '',
+    actorEmail: actor?.email || '',
     alertsToAdd: [
       {
         alert_type: 'quota_held',
@@ -1522,21 +1623,25 @@ export async function runAuditExecute(params = {}, context = {}) {
       run_id: runRow.id
     });
   }
+  const clientAlertEmail = await resolveOrgOwnerEmail(supabase, ctx.orgId, ctx.profile, params.actor?.email || '');
   await pushInternalAlerts({
     supabase,
     profile: ctx.profile,
     orgId: ctx.orgId,
     orgSlug: ctx.orgSlug,
+    orgName: ctx.org?.organization_name || '',
+    actorEmail: clientAlertEmail,
     alertsToAdd: alertsToQueue
   });
 
   const n8nResult = await dispatchN8nWebhook(resolveOrgWebhookUrl(ctx, 'internal'), {
     event: 'audit_completed',
+    sender_mode: 'platform',
     audit_type: auditType,
     org_id: ctx.orgId,
     org_slug: ctx.orgSlug,
     org_name: ctx.org?.organization_name || '',
-    recipient_email: ctx.profile?.settings?.internal_alert_email || '',
+    recipient_email: clientAlertEmail,
     tables: tbl,
     run: runRow,
     documents: insertedDocs || [],
@@ -2009,63 +2114,12 @@ async function resolveCounterpartyContact(supabase, orgId, docs = [], preloadedM
     )
   ];
 
-  let email = String(matchedMaster?.custom_fields?.contact_email || '').trim();
-  let whatsapp = String(matchedMaster?.custom_fields?.whatsapp_phone || '').trim();
-  let source = email || whatsapp ? 'audit_master_parties' : '';
-  let partyName = matchedMaster?.canonical_name || partyNames[0] || '';
+  const email = String(matchedMaster?.custom_fields?.contact_email || '').trim();
+  const whatsapp = String(matchedMaster?.custom_fields?.whatsapp_phone || '').trim();
+  const source = email || whatsapp ? 'audit_master_parties' : '';
+  const partyName = matchedMaster?.canonical_name || partyNames[0] || '';
   const partyType = matchedMaster?.party_type || '';
   const partyTaxId = matchedMaster?.tax_id || String(docs[0]?.party_tax_id || '').trim();
-
-  // Fallback 1: shared crr_customers + crr_contacts (Platform / P1 directory)
-  if ((!email || !whatsapp) && partyNames.length > 0) {
-    try {
-      const [{ data: crrCusts }, { data: crrConts }] = await Promise.all([
-        supabase.from('crr_customers').select('id, party_name').eq('organisation_id', orgId),
-        supabase.from('crr_contacts').select('customer_id, email, phone').eq('organisation_id', orgId)
-      ]);
-      const matchedCust = (crrCusts || []).find((c) =>
-        partyNames.some((pn) => tokenSimilarity(c.party_name, pn) >= 0.85)
-      );
-      if (matchedCust) {
-        const contact = (crrConts || []).find((ct) => ct.customer_id === matchedCust.id && (ct.email || ct.phone));
-        if (contact) {
-          if (!email && contact.email) email = String(contact.email).trim();
-          if (!whatsapp && contact.phone) whatsapp = String(contact.phone).trim();
-          if (!partyName) partyName = matchedCust.party_name;
-          if (!source && (email || whatsapp)) source = 'crr_contacts';
-        }
-      }
-    } catch {
-      // Optional table; ignore if absent
-    }
-  }
-
-  // Fallback 2: cc_customers (P2 directory, respecting do_not_contact)
-  if ((!email || !whatsapp) && partyNames.length > 0) {
-    try {
-      const { data: ccCusts } = await supabase
-        .from('cc_customers')
-        .select('customer_name, company_name, email, phone, do_not_contact')
-        .eq('organisation_id', orgId);
-      const matchedCc = (ccCusts || []).find(
-        (c) =>
-          !c.do_not_contact &&
-          partyNames.some(
-            (pn) =>
-              tokenSimilarity(c.company_name, pn) >= 0.85 ||
-              tokenSimilarity(c.customer_name, pn) >= 0.85
-          )
-      );
-      if (matchedCc) {
-        if (!email && matchedCc.email) email = String(matchedCc.email).trim();
-        if (!whatsapp && matchedCc.phone) whatsapp = String(matchedCc.phone).trim();
-        if (!partyName) partyName = matchedCc.company_name || matchedCc.customer_name || '';
-        if (!source && (email || whatsapp)) source = 'cc_customers';
-      }
-    } catch {
-      // Optional table; ignore if absent
-    }
-  }
 
   return {
     party_name: partyName || 'Counterparty',
@@ -2073,8 +2127,80 @@ async function resolveCounterpartyContact(supabase, orgId, docs = [], preloadedM
     party_tax_id: partyTaxId,
     email,
     whatsapp_phone: whatsapp,
-    source
+    source,
+    matched_party_id: matchedMaster?.id || null
   };
+}
+
+async function upsertPartyContactInMasterParties({
+  supabase,
+  orgId,
+  entityId,
+  auditType,
+  docs = [],
+  masterParties = [],
+  email = '',
+  whatsapp = '',
+  partyName = '',
+  partyTaxId = ''
+}) {
+  const cleanEmail = String(email || '').trim();
+  const cleanWhatsapp = String(whatsapp || '').trim();
+  if (!supabase || !orgId || (!cleanEmail && !cleanWhatsapp)) return;
+
+  const matched = findMatchingPartyForDocs(docs, masterParties);
+  if (matched?.id) {
+    const existingCustom =
+      matched.custom_fields && typeof matched.custom_fields === 'object' ? matched.custom_fields : {};
+    const nextEmail = cleanEmail || String(existingCustom.contact_email || '').trim();
+    const nextWhatsapp = cleanWhatsapp || String(existingCustom.whatsapp_phone || '').trim();
+    if (
+      nextEmail === String(existingCustom.contact_email || '').trim() &&
+      nextWhatsapp === String(existingCustom.whatsapp_phone || '').trim()
+    ) {
+      return;
+    }
+    const nextCustom = {
+      ...existingCustom,
+      ...(nextEmail ? { contact_email: nextEmail } : {}),
+      ...(nextWhatsapp ? { whatsapp_phone: nextWhatsapp } : {})
+    };
+    const { error } = await supabase
+      .from('audit_master_parties')
+      .update({ custom_fields: nextCustom, updated_at: new Date().toISOString() })
+      .eq('id', matched.id)
+      .eq('organisation_id', orgId);
+    if (!error) matched.custom_fields = nextCustom;
+    return;
+  }
+
+  const cleanName = String(partyName || '').trim();
+  const cleanTax = String(partyTaxId || '').trim();
+  if ((!cleanName || cleanName === 'Counterparty') && !cleanTax) return;
+
+  const row = {
+    organisation_id: orgId,
+    legal_entity_id: entityId || null,
+    party_type: auditType === 'sales' ? 'customer' : 'vendor',
+    party_code: '',
+    canonical_name: cleanName && cleanName !== 'Counterparty' ? cleanName : cleanTax,
+    aliases: [],
+    tax_id: cleanTax,
+    pan: '',
+    payment_terms: '',
+    is_approved: false,
+    custom_fields: {
+      ...(cleanEmail ? { contact_email: cleanEmail } : {}),
+      ...(cleanWhatsapp ? { whatsapp_phone: cleanWhatsapp } : {})
+    }
+  };
+  const { data: inserted, error } = await supabase
+    .from('audit_master_parties')
+    .insert(row)
+    .select('id, party_type, canonical_name, tax_id, custom_fields')
+    .limit(1)
+    .single();
+  if (!error && inserted) masterParties.push(inserted);
 }
 
 /**
@@ -2171,9 +2297,25 @@ export async function runAuditDecide(params = {}) {
 
       const effectiveDocs = getEffectiveDocuments(runDocs || []);
       const resolvedContact = await resolveCounterpartyContact(supabase, ctx.orgId, effectiveDocs, masterParties);
-      const partyEmail = String(params.notifyParty?.email || resolvedContact.email || '').trim();
-      const partyWhatsapp = String(params.notifyParty?.whatsapp || resolvedContact.whatsapp_phone || '').trim();
+      const manualEmail = String(params.notifyParty?.email || '').trim();
+      const manualWhatsapp = String(params.notifyParty?.whatsapp || '').trim();
+      const partyEmail = manualEmail || resolvedContact.email || '';
+      const partyWhatsapp = manualWhatsapp || resolvedContact.whatsapp_phone || '';
       const partyName = resolvedContact.party_name || effectiveDocs[0]?.party_name || 'Counterparty';
+      if (manualEmail || manualWhatsapp) {
+        await upsertPartyContactInMasterParties({
+          supabase,
+          orgId: ctx.orgId,
+          entityId: runRow.legal_entity_id || ctx.entityId,
+          auditType: runRow.audit_type,
+          docs: effectiveDocs,
+          masterParties,
+          email: manualEmail,
+          whatsapp: manualWhatsapp,
+          partyName,
+          partyTaxId: resolvedContact.party_tax_id || effectiveDocs[0]?.party_tax_id || ''
+        });
+      }
       const requestedChannels = Array.isArray(params.notifyParty?.channels) ? params.notifyParty.channels : ['email', 'whatsapp'];
       const channels = [
         requestedChannels.includes('email') && partyEmail ? 'email' : null,
@@ -2183,9 +2325,12 @@ export async function runAuditDecide(params = {}) {
       const mismatches = (runChecks || []).filter((c) => c.status !== 'match');
       const openExceptions = (runExcs || []).filter((e) => e.resolution_status === 'open');
       const counterpartyWebhook = resolveOrgWebhookUrl(ctx);
+      const senderChannels = await resolveOrgSenderChannels(supabase, ctx.orgId, ctx.org?.settings);
 
       const webhookRes = await dispatchN8nWebhook(counterpartyWebhook, {
         event: 'audit_rejected',
+        sender_mode: 'client',
+        sender: senderChannels,
         audit_type: runRow.audit_type,
         org_id: ctx.orgId,
         org_slug: ctx.orgSlug,
@@ -2362,7 +2507,7 @@ export async function runAuditGstReconcile(params = {}) {
 
   const returnType = params.returnType === 'GSTR-1' ? 'GSTR-1' : 'GSTR-2B';
   const filingPeriod = String(params.filingPeriod || '').trim() || new Date().toISOString().slice(0, 7);
-  const sourceMethod = params.sourceMethod === 'direct_pull' ? 'direct_pull' : 'monthly_upload';
+  const sourceMethod = 'monthly_upload';
   const records = Array.isArray(params.records) ? params.records : [];
   if (records.length === 0) return fail('At least one GST record is required.');
 
@@ -2754,82 +2899,5 @@ export async function runAuditAlertsRead(params = {}) {
       if (error) return fail(`Could not update alerts: ${error.message}`);
     }
     return { success: true, alerts: nextAlerts };
-  });
-}
-
-/**
- * Direct GSP/GSTN pull for Enterprise (GSTR-2B / GSTR-1) when permitted & configured.
- */
-export async function runAuditGstDirectPull(params = {}) {
-  const ctx = await resolveOrgContext(params);
-  if (ctx.error) return fail(ctx.error);
-  const caps = getPlanCapabilities(ctx.profile.plan_tier);
-  if (!caps.gstEnabled) return fail('GST (India) direct pull requires an Enterprise plan.');
-
-  const gstCfg = ctx.profile?.gst_config || {};
-  if (!gstCfg.direct_pull_permitted) {
-    return fail('Direct pull is not enabled for this organization. Enable Direct Pull in Rules & Doc Schema or use Monthly Upload.');
-  }
-
-  const endpoint = String(process.env.GST_GSP_API_URL || '').trim();
-  const gstin = String(params.gstin || gstCfg.gstin || '').trim().toUpperCase();
-  if (!gstin) {
-    return fail('Configure your company GSTIN in Rules & Doc Schema before running a direct GST pull.');
-  }
-  if (!endpoint || !/^https?:\/\//i.test(endpoint)) {
-    return fail(
-      'Platform GSTN/GSP gateway is not connected on this server yet (GST_GSP_API_URL not configured). Use Monthly Upload (.json/.csv/.xls/.xlsx) as fallback.'
-    );
-  }
-
-  const returnType = params.returnType === 'GSTR-1' ? 'GSTR-1' : 'GSTR-2B';
-  const filingPeriod = String(params.filingPeriod || '').trim() || new Date().toISOString().slice(0, 7);
-  const apiKey = String(process.env.GST_GSP_API_KEY || '').trim();
-  const gspProvider = String(process.env.GST_GSP_PROVIDER || 'platform_gsp').trim();
-  const fetchFn = params.fetchFn || fetch;
-
-  const headers = { 'Content-Type': 'application/json' };
-  if (apiKey) headers.Authorization = apiKey.startsWith('Bearer ') ? apiKey : `Bearer ${apiKey}`;
-
-  let payload;
-  try {
-    const resp = await fetchFn(endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        gstin,
-        return_type: returnType,
-        filing_period: filingPeriod,
-        gsp_provider: gspProvider
-      })
-    });
-    if (!resp.ok) {
-      const errText = await resp.text().catch(() => '');
-      return fail(`GSP direct pull failed (HTTP ${resp.status}): ${errText.slice(0, 180) || 'Check GSP credentials or use Monthly Upload.'}`);
-    }
-    payload = await resp.json();
-  } catch (err) {
-    return fail(`Could not reach GSP endpoint: ${err?.message || 'Network error'}. Use Monthly Upload as fallback.`);
-  }
-
-  let parsed;
-  try {
-    parsed = parseGstJsonPayload(payload);
-  } catch (err) {
-    return fail(`Unexpected GSP response format: ${err?.message || 'Invalid portal JSON'}`);
-  }
-
-  if (!parsed.records || parsed.records.length === 0) {
-    return fail(`GSP returned 0 invoice records for ${gstin} (${returnType} ${filingPeriod}).`);
-  }
-
-  return runAuditGstReconcile({
-    orgId: ctx.orgId,
-    orgSlug: ctx.orgSlug,
-    legalEntityId: ctx.entityId,
-    returnType,
-    filingPeriod: parsed.filingPeriod || filingPeriod,
-    sourceMethod: 'direct_pull',
-    records: parsed.records
   });
 }

@@ -9,27 +9,14 @@ import { mapGstRowAliases, parseGstJsonPayload, parseGstWorkbook, type ParsedGst
 
 interface AuditGstViewProps {
   planTier: string;
-  gstConfig?: {
-    enabled?: boolean;
-    gstin?: string;
-    direct_pull_permitted?: boolean;
-    monthly_upload_fallback?: boolean;
-    gsp_provider?: string;
-    gsp_endpoint_url?: string;
-  };
   savedHistory: AuditGstRecord[];
   savedPeriods: string[];
   onOpenRun: (runId: string) => void;
   onRefreshHistory: (filters?: { returnType?: string; filingPeriod?: string }) => Promise<void>;
-  onDirectPull?: (payload: {
-    returnType: 'GSTR-2B' | 'GSTR-1';
-    filingPeriod: string;
-    gstin?: string;
-  }) => Promise<{ summary?: { total: number; matched: number; different: number; missing: number }; records?: AuditGstRecord[] } | null>;
   onReconcile: (payload: {
     returnType: 'GSTR-2B' | 'GSTR-1';
     filingPeriod: string;
-    sourceMethod: 'direct_pull' | 'monthly_upload';
+    sourceMethod: 'monthly_upload';
     records: Array<Record<string, unknown>>;
   }) => Promise<{ summary?: { total: number; matched: number; different: number; missing: number }; records?: AuditGstRecord[] } | null>;
 }
@@ -49,18 +36,15 @@ async function parseGstFile(file: File): Promise<ParsedGstResult> {
 
 export const AuditGstView: React.FC<AuditGstViewProps> = ({
   planTier,
-  gstConfig,
   savedHistory,
   savedPeriods,
   onOpenRun,
   onRefreshHistory,
-  onDirectPull,
   onReconcile
 }) => {
   const isEnterprise = planTier === 'enterprise';
   const [returnType, setReturnType] = useState<'GSTR-2B' | 'GSTR-1'>('GSTR-2B');
   const [filingPeriod, setFilingPeriod] = useState(() => new Date().toISOString().slice(0, 7));
-  const [sourceMethod, setSourceMethod] = useState<'direct_pull' | 'monthly_upload'>('monthly_upload');
   const [uploadedFileName, setUploadedFileName] = useState('');
   const [uploadedRecords, setUploadedRecords] = useState<Array<Record<string, unknown>>>([]);
   const [uploadMeta, setUploadMeta] = useState<{ sheetsUsed: string[]; recipientGstin: string }>({
@@ -96,7 +80,7 @@ export const AuditGstView: React.FC<AuditGstViewProps> = ({
         <ShieldCheck className="w-8 h-8 text-cyan-400 mx-auto" />
         <h2 className="text-base font-semibold text-white">GST (India) Reconciliation Requires Enterprise</h2>
         <p className="text-xs text-slate-400 max-w-md mx-auto">
-          Upgrade to Enterprise to reconcile GSTR-2B and GSTR-1 via monthly upload (.json/.csv/.xlsx) or direct pull (where permitted) with Matched, Different, and Missing statuses.
+          Upgrade to Enterprise to reconcile GSTR-2B and GSTR-1 via monthly upload (.json/.csv/.xls/.xlsx) with Matched, Different, and Missing statuses.
         </p>
       </div>
     );
@@ -145,7 +129,7 @@ export const AuditGstView: React.FC<AuditGstViewProps> = ({
 
     setBusy(true);
     try {
-      const res = await onReconcile({ returnType, filingPeriod, sourceMethod, records });
+      const res = await onReconcile({ returnType, filingPeriod, sourceMethod: 'monthly_upload', records });
       if (res) {
         setResult(res);
         await onRefreshHistory();
@@ -171,7 +155,7 @@ export const AuditGstView: React.FC<AuditGstViewProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
           <div>
             <label className="block text-slate-400 mb-1">Return Type</label>
             <select value={returnType} onChange={(e) => setReturnType(e.target.value as 'GSTR-2B' | 'GSTR-1')} className="liquid-glass-input w-full rounded-lg px-2.5 py-2">
@@ -183,50 +167,7 @@ export const AuditGstView: React.FC<AuditGstViewProps> = ({
             <label className="block text-slate-400 mb-1">Filing Period</label>
             <input type="month" value={filingPeriod} onChange={(e) => setFilingPeriod(e.target.value)} className="liquid-glass-input w-full rounded-lg px-2.5 py-2" />
           </div>
-          <div>
-            <label className="block text-slate-400 mb-1">Source Method</label>
-            <select value={sourceMethod} onChange={(e) => setSourceMethod(e.target.value as 'direct_pull' | 'monthly_upload')} className="liquid-glass-input w-full rounded-lg px-2.5 py-2">
-              <option value="monthly_upload">Monthly Upload</option>
-              <option value="direct_pull">Direct Pull (where permitted)</option>
-            </select>
-          </div>
         </div>
-
-        {sourceMethod === 'direct_pull' && (
-          <div className="rounded-xl p-4 border border-[var(--line)] bg-[var(--raised)]/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-            <div className="space-y-1">
-              <p className="font-semibold text-white">
-                Direct GST Pull · GSTIN: {gstConfig?.gstin || 'Not configured in Rules & Doc Schema'}
-              </p>
-              <p className="text-slate-400">
-                {gstConfig?.direct_pull_permitted
-                  ? 'Uses the platform-managed GSP integration when connected on the server; otherwise use Monthly Upload fallback below.'
-                  : 'Direct pull is disabled for this entity. Enable "Permit Direct GST Pull" in Rules & Doc Schema, or use Monthly Upload.'}
-              </p>
-            </div>
-            {onDirectPull && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={async () => {
-                  setBusy(true);
-                  try {
-                    const res = await onDirectPull({ returnType, filingPeriod, gstin: gstConfig?.gstin });
-                    if (res) {
-                      setResult(res);
-                      await onRefreshHistory();
-                    }
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-                className="btn-secondary px-4 py-2 rounded-lg text-xs font-semibold shrink-0"
-              >
-                {busy ? 'Pulling…' : `Pull ${returnType} Live`}
-              </button>
-            )}
-          </div>
-        )}
 
         <div className="space-y-2">
           <label className="flex flex-col items-center justify-center p-4 rounded-xl border border-dashed border-[var(--line-strong)] bg-[var(--raised)]/40 cursor-pointer hover:border-emerald-400/50 transition-colors">

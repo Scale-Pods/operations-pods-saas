@@ -35,7 +35,6 @@ import {
   fetchAuditTenants,
   markAuditAlertsRead,
   provisionOrgAudit,
-  pullAuditGstDirect,
   reconcileAuditGst,
   requestAuditUploadUrl,
   resolveAuditException,
@@ -1175,25 +1174,9 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
         ) : activeTab === 'gst' ? (
           <AuditGstView
             planTier={profile?.plan_tier || 'growth'}
-            gstConfig={profile?.gst_config}
             savedHistory={gstHistory}
             savedPeriods={gstPeriods}
             onOpenRun={openRunDetail}
-            onDirectPull={async (payload) => {
-              if (!selectedTenant) return null;
-              const res = await pullAuditGstDirect({
-                orgId: selectedTenant.id,
-                orgSlug: selectedTenant.org_slug,
-                legalEntityId: entities[0]?.id,
-                ...payload
-              });
-              if (!res.success) {
-                setBanner({ ok: false, text: res.error || 'GST direct pull failed.' });
-                return null;
-              }
-              setBanner({ ok: true, text: `Direct GST pull reconciled (${res.summary?.matched || 0} matched).` });
-              return res;
-            }}
             onRefreshHistory={async (filters) => {
               if (!selectedTenant) return;
               const res = await fetchAuditGstHistory({
@@ -1246,8 +1229,11 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
                 setMasterParties(res.masterParties);
                 setMasterItems(res.masterItems);
                 setBanner({ ok: true, text: 'Audit rules and master data saved.' });
+                return { ok: true };
               } else {
-                setBanner({ ok: false, text: res.error || 'Failed to save rules.' });
+                const err = res.error || 'Failed to save rules.';
+                setBanner({ ok: false, text: err });
+                return { ok: false, error: err };
               }
             }}
           />
