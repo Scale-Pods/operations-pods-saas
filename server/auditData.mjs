@@ -381,7 +381,7 @@ async function pushInternalAlerts({ supabase, profile, alertsToAdd = [], orgId, 
     });
   }
 
-  const webhookTarget = profile?.n8n_webhook_url || process.env.AUDIT_INTERNAL_ALERT_WEBHOOK_URL || '';
+  const webhookTarget = resolveOrgWebhookUrl({ profile }, 'internal');
   if (webhookTarget) {
     await dispatchN8nWebhook(webhookTarget, {
       event: 'audit_internal_alert',
@@ -1530,11 +1530,13 @@ export async function runAuditExecute(params = {}, context = {}) {
     alertsToAdd: alertsToQueue
   });
 
-  const n8nResult = await dispatchN8nWebhook(ctx.profile?.n8n_webhook_url, {
+  const n8nResult = await dispatchN8nWebhook(resolveOrgWebhookUrl(ctx, 'internal'), {
     event: 'audit_completed',
     audit_type: auditType,
     org_id: ctx.orgId,
     org_slug: ctx.orgSlug,
+    org_name: ctx.org?.organization_name || '',
+    recipient_email: ctx.profile?.settings?.internal_alert_email || '',
     tables: tbl,
     run: runRow,
     documents: insertedDocs || [],
@@ -1955,12 +1957,15 @@ export async function runAuditCorrectDocument(params = {}, context = {}) {
   return { success: true, correctionDocument: newDoc, evaluation, approval_status: resetApprovalStatus };
 }
 
-function resolveOrgWebhookUrl(ctx) {
+function resolveOrgWebhookUrl(ctx, kind = 'reject') {
+  const envUrl =
+    kind === 'internal'
+      ? process.env.AUDIT_INTERNAL_ALERT_WEBHOOK_URL || process.env.AUDIT_REJECT_WEBHOOK_URL
+      : process.env.AUDIT_REJECT_WEBHOOK_URL || process.env.AUDIT_INTERNAL_ALERT_WEBHOOK_URL;
   return String(
     ctx?.profile?.n8n_webhook_url ||
       ctx?.org?.settings?.n8n_webhook_url ||
-      process.env.AUDIT_REJECT_WEBHOOK_URL ||
-      process.env.AUDIT_INTERNAL_ALERT_WEBHOOK_URL ||
+      envUrl ||
       process.env.VITE_N8N_WEBHOOK_URL ||
       ''
   ).trim();

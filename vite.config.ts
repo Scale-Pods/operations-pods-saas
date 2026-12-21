@@ -60,7 +60,10 @@ export default defineConfig(({ mode }) => {
     'SUPABASE_SERVICE_ROLE_KEY',
     'SUPABASE_ANON_KEY',
     'VITE_SUPABASE_ANON_KEY',
-    'N8N_INVITE_WEBHOOK_URL'
+    'N8N_INVITE_WEBHOOK_URL',
+    'AUDIT_REJECT_WEBHOOK_URL',
+    'AUDIT_INTERNAL_ALERT_WEBHOOK_URL',
+    'VITE_N8N_WEBHOOK_URL'
   ]) {
     if (env[key] && !process.env[key]) {
       process.env[key] = env[key];

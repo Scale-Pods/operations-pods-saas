@@ -906,12 +906,13 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
                 if (payload.decision === 'reject' && firstRes) {
                   const rejCount = firstRes.rejection_count || 1;
                   const notif = firstRes.notification;
+                  const sentTargets = [notif?.recipient?.email, notif?.recipient?.whatsapp_phone].filter(Boolean).join(', ');
                   if (notif?.sent && notif.channels.length > 0) {
-                    msg = `Audit rejected (#${rejCount}) · Alert dispatched via ${notif.channels.join(' & ')}.`;
+                    msg = `Audit rejected (#${rejCount}) · Alert dispatched via ${notif.channels.join(' & ')}${sentTargets ? ` (${sentTargets})` : ''}.`;
                   } else if (notif?.skipped) {
-                    msg = `Audit rejected (#${rejCount}) · Saved (configure Webhook URL in Rules & Setup to dispatch Email/WhatsApp).`;
+                    msg = `Audit rejected (#${rejCount}) · Saved (webhook skipped${notif.channels.length === 0 ? ' — enter party email/WhatsApp above' : ' — check Webhook URL'}).`;
                   } else if (notif?.error) {
-                    msg = `Audit rejected (#${rejCount}) · Alert webhook warning: ${notif.error}`;
+                    msg = `Audit rejected (#${rejCount}) · Saved, alert webhook warning: ${notif.error}`;
                   }
                 }
                 setBanner({ ok: true, text: msg });

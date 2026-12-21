@@ -9,6 +9,7 @@ import {
   FileUp,
   GitCommit,
   Layers,
+  Loader2,
   Mail,
   MessageSquare,
   ShieldCheck,
@@ -89,6 +90,7 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
   const [viewMode, setViewMode] = useState<'intelligence' | 'raw'>('intelligence');
   const [decisionNote, setDecisionNote] = useState('');
   const [busy, setBusy] = useState(false);
+  const [pendingDecision, setPendingDecision] = useState<'approve' | 'reject' | null>(null);
   const [activeDocPreview, setActiveDocPreview] = useState<{
     id: string;
     fileName: string;
@@ -151,10 +153,8 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
   }, [prefilledNotice]);
 
   useEffect(() => {
-    if (!decisionFeedback) return;
-    const t = window.setTimeout(() => setDecisionFeedback(null), 6500);
-    return () => window.clearTimeout(t);
-  }, [decisionFeedback]);
+    setDecisionFeedback(null);
+  }, [run.id]);
 
   useEffect(() => {
     if (!correctionFeedback) return;
@@ -188,6 +188,7 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
     }
 
     setBusy(true);
+    setPendingDecision(decision);
     setDecisionFeedback(null);
     try {
       const channels: Array<'email' | 'whatsapp'> = [];
@@ -214,6 +215,7 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
         });
       }
     } finally {
+      setPendingDecision(null);
       setBusy(false);
     }
   };
@@ -656,6 +658,37 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
                 })}
               </div>
 
+              {run.approval_status === 'rejected' && (
+                <div className="p-2.5 rounded-lg bg-rose-500/15 border border-rose-500/40 text-[11px] text-rose-100 space-y-1">
+                  <div className="flex items-center justify-between gap-2 font-semibold text-rose-200">
+                    <span className="inline-flex items-center gap-1.5">
+                      <XCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                      Currently Rejected ({priorRejectionsCount || 1}×)
+                    </span>
+                    {run.metadata?.last_rejected_at && (
+                      <span className="text-[10px] font-normal text-rose-200/80">
+                        {new Date(run.metadata.last_rejected_at).toLocaleString()}
+                      </span>
+                    )}
+                  </div>
+                  {run.metadata?.last_rejection_reason && (
+                    <p className="text-rose-100/90 break-words">
+                      <strong>Reason:</strong> {run.metadata.last_rejection_reason}
+                    </p>
+                  )}
+                  <p className="text-[10px] text-rose-200/80">
+                    Awaiting revised documents — upload a replacement file on the left to re-verify, then approve.
+                  </p>
+                </div>
+              )}
+
+              {run.approval_status === 'approved' && (
+                <div className="p-2.5 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-[11px] text-emerald-100 flex items-center gap-1.5 font-semibold">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  Audit Approved ({run.current_approval_level}/{run.required_approval_levels} level{run.required_approval_levels > 1 ? 's' : ''})
+                </div>
+              )}
+
               {requireReviewerNote && (
                 <div className="p-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-[11px] text-red-200">
                   High-risk Enterprise run: a <strong>reviewer note</strong> is required before approving.
@@ -720,14 +753,35 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
               </div>
 
               <div className="flex flex-col gap-2 pt-1">
-                <button type="button" disabled={busy} onClick={() => handleDecision('approve')} className="w-full py-2 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white flex items-center justify-center gap-1.5">
-                  <CheckCircle2 className="w-4 h-4" />
-                  {run.required_approval_levels > 1 && run.current_approval_level + 1 < run.required_approval_levels
-                    ? `Approve Level ${run.current_approval_level + 1} of ${run.required_approval_levels}`
-                    : 'Approve Audit'}
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => handleDecision('approve')}
+                  className="w-full py-2 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white flex items-center justify-center gap-1.5"
+                >
+                  {pendingDecision === 'approve' ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                  {pendingDecision === 'approve'
+                    ? 'Recording Approval…'
+                    : run.required_approval_levels > 1 && run.current_approval_level + 1 < run.required_approval_levels
+                      ? `Approve Level ${run.current_approval_level + 1} of ${run.required_approval_levels}`
+                      : 'Approve Audit'}
                 </button>
-                <button type="button" disabled={busy} onClick={() => handleDecision('reject')} className="w-full py-2 rounded-lg text-xs font-semibold bg-rose-600/80 hover:bg-rose-600 text-white flex items-center justify-center gap-1.5">
-                  <XCircle className="w-4 h-4" /> Reject & Notify Party
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => handleDecision('reject')}
+                  className={`w-full py-2 rounded-lg text-xs font-semibold disabled:opacity-60 flex items-center justify-center gap-1.5 ${
+                    run.approval_status === 'rejected'
+                      ? 'bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-rose-200'
+                      : 'bg-rose-600/80 hover:bg-rose-600 text-white'
+                  }`}
+                >
+                  {pendingDecision === 'reject' ? <Loader2 className="w-4 h-4 animate-spin" /> : <XCircle className="w-4 h-4" />}
+                  {pendingDecision === 'reject'
+                    ? 'Rejecting & Notifying…'
+                    : run.approval_status === 'rejected'
+                      ? 'Re-Reject & Send Another Notice'
+                      : 'Reject & Notify Party'}
                 </button>
                 {decisionFeedback && (
                   <div
