@@ -1793,11 +1793,63 @@ test('auditData: required rejection reason, rejection counter, counterparty Emai
       'utf8'
     );
 
-    const corrRes = await runAuditCorrectDocument({
+    const corrSameDup = await runAuditCorrectDocument({
       orgId,
       orgSlug: 'nu',
       runId: execRes.run.id,
       originalDocumentId: invDoc.id,
+      source_mode: 'sheet',
+      fileName: 'invoice_fixed.csv',
+      mimeType: 'text/csv',
+      storage_path: fixedStoragePath,
+      correctionReason: 'Uploaded revised invoice'
+    });
+    assert.equal(corrSameDup.success, true);
+
+    // Seed a SECOND prior audit with INV-NU-DUP and verify re-uploading INV-NU-DUP keeps duplicate penalty intact
+    fakeDb.tables.org_nu_audit_runs.push({
+      id: 'run-nu-prior-dup',
+      organisation_id: orgId,
+      audit_type: 'purchase',
+      reference_key: 'PUR-00',
+      metadata: { extracted_reference_key: 'INV-NU-DUP' }
+    });
+    fakeDb.tables.org_nu_audit_documents.push({
+      id: 'doc-nu-prior-dup',
+      organisation_id: orgId,
+      audit_run_id: 'run-nu-prior-dup',
+      doc_type: 'invoice',
+      doc_number: 'INV-NU-DUP',
+      traceability_key: 'HEAT-NU-DUP',
+      version: 1
+    });
+    const dupStoragePath = `org_nu/purchase/uploads/invoice_dup.csv`;
+    fakeDb.blobs[`audit-documents/${dupStoragePath}`] = Buffer.from(
+      'doc_number,party_name,party_tax_id,quantity,uom,unit_rate,total_amount\nINV-NU-DUP,Nu Alloys Pvt Ltd,27NUALL1234F1Z5,1000,KG,50,50000\n',
+      'utf8'
+    );
+    const corrDup = await runAuditCorrectDocument({
+      orgId,
+      orgSlug: 'nu',
+      runId: execRes.run.id,
+      originalDocumentId: corrSameDup.correctionDocument.id,
+      source_mode: 'sheet',
+      fileName: 'invoice_dup.csv',
+      mimeType: 'text/csv',
+      storage_path: dupStoragePath,
+      correctionReason: 'Checking duplicate check on re-verify'
+    });
+    assert.equal(corrDup.success, true);
+    assert.equal(corrDup.evaluation.overall_status, 'critical');
+    assert.ok(corrDup.evaluation.audit_score < 85);
+    assert.ok(corrDup.evaluation.exceptions.some((e) => /duplicate/i.test(e.title)));
+
+    // Restore clean invoice for remaining assertions
+    const corrRes = await runAuditCorrectDocument({
+      orgId,
+      orgSlug: 'nu',
+      runId: execRes.run.id,
+      originalDocumentId: corrDup.correctionDocument.id,
       source_mode: 'sheet',
       fileName: 'invoice_fixed.csv',
       mimeType: 'text/csv',

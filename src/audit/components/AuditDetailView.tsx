@@ -2,9 +2,11 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowRight,
   CheckCircle2,
   Download,
   Eye,
+  FileDiff,
   FileText,
   FileUp,
   GitCommit,
@@ -56,7 +58,7 @@ interface AuditDetailViewProps {
     correctedFields?: Record<string, unknown>;
     correctionReason: string;
     replacementFile?: File;
-  }) => Promise<{ ok: boolean; error?: string } | void>;
+  }) => Promise<{ ok: boolean; background?: boolean; error?: string } | void>;
   onDecide: (payload: {
     decision: 'approve' | 'reject';
     reviewerNote: string;
@@ -98,6 +100,8 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
     rows?: Array<Record<string, unknown>>;
   } | null>(null);
   const [loadingPreviewId, setLoadingPreviewId] = useState<string | null>(null);
+  const [expandedFieldsDocId, setExpandedFieldsDocId] = useState<string | null>(null);
+  const [selectedRevisionDocId, setSelectedRevisionDocId] = useState<string>('');
 
   const matchedParty = React.useMemo(() => {
     for (const d of effectiveDocuments) {
@@ -154,13 +158,9 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
 
   useEffect(() => {
     setDecisionFeedback(null);
+    setCorrectionFeedback(null);
+    setExpandedFieldsDocId(null);
   }, [run.id]);
-
-  useEffect(() => {
-    if (!correctionFeedback) return;
-    const t = window.setTimeout(() => setCorrectionFeedback(null), 6500);
-    return () => window.clearTimeout(t);
-  }, [correctionFeedback]);
 
   const docTypes = effectiveDocuments.map((d) => d.doc_type);
   const requireReviewerNote = Boolean(run.ai_recommendation?.require_reviewer_note);
@@ -245,6 +245,13 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
       });
       if (res && !res.ok) {
         setCorrectionFeedback({ ok: false, text: res.error || 'Could not apply correction.' });
+      } else if (res && res.background) {
+        setReplacementFile(null);
+        setCorrReason('');
+        setCorrectionFeedback({
+          ok: true,
+          text: 'Extracting revised document in progress — you can minimize or cancel from the monitor.'
+        });
       } else {
         setReplacementFile(null);
         setCorrFieldValue('');
@@ -294,7 +301,145 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
     }
   };
 
-  const uploadedDocs = documents.filter((d) => Boolean(d.file_name || d.storage_path));
+  const uploadedDocs = React.useMemo(() => {
+    const withFiles = documents.filter((d) => Boolean(d.file_name || d.storage_path || d.is_correction));
+    return [...withFiles].sort((a, b) => Date.parse(b.created_at || '') - Date.parse(a.created_at || ''));
+  }, [documents]);
+
+  const { supersededIds, versionByDocId, revisionPairs } = React.useMemo(() => {
+    const sup = new Set(documents.map((d) => d.supersedes_document_id).filter(Boolean) as string[]);
+    const byId = new Map(documents.map((d) => [d.id, d]));
+    const verMap = new Map<string, number>();
+    const countsByType = new Map<string, number>();
+    const chronological = [...documents].sort(
+      (a, b) => Date.parse(a.created_at || '') - Date.parse(b.created_at || '')
+    );
+    for (const d of chronological) {
+      const key = String(d.doc_type || 'doc').toLowerCase();
+      const next = (countsByType.get(key) || 0) + 1;
+      countsByType.set(key, next);
+      verMap.set(d.id, next);
+    }
+    const pairs = chronological
+      .filter((d) => Boolean(d.supersedes_document_id && byId.has(d.supersedes_document_id)))
+      .map((newDoc) => ({
+        oldDoc: byId.get(newDoc.supersedes_document_id as string)!,
+        newDoc
+      }))
+      .reverse();
+    return { supersededIds: sup, versionByDocId: verMap, revisionPairs: pairs };
+  }, [documents]);
+
+  useEffect(() => {
+    if (revisionPairs.length > 0 && !revisionPairs.some((p) => p.newDoc.id === selectedRevisionDocId)) {
+      setSelectedRevisionDocId(revisionPairs[0].newDoc.id);
+    }
+  }, [revisionPairs, selectedRevisionDocId]);
+
+  const activeRevision = revisionPairs.find((p) => p.newDoc.id === selectedRevisionDocId) || revisionPairs[0] || null;
+
+  const formatDocFieldEntries = (doc: AuditDocumentRecord) => {
+    const header = doc.extracted_header && typeof doc.extracted_header === 'object' ? doc.extracted_header : {};
+    const custom = doc.custom_fields && typeof doc.custom_fields === 'object' ? doc.custom_fields : {};
+    const entries: Array<{ key: string; label: string; value: string }> = [
+      { key: 'file_name', label: 'File Name', value: doc.file_name || '—' },
+      { key: 'doc_number', label: 'Document Number', value: String(doc.doc_number || header.doc_number || '—') },
+      { key: 'doc_date', label: 'Document Date', value: String(doc.doc_date || header.doc_date || '—') },
+      { key: 'party_name', label: 'Party Name', value: String(doc.party_name || header.party_name || '—') },
+      { key: 'party_tax_id', label: 'GSTIN / Tax ID', value: String(doc.party_tax_id || header.party_tax_id || '—') },
+      { key: 'traceability_key', label: 'Traceability Key', value: String(doc.traceability_key || header.traceability_key || '—') },
+      {
+        key: 'total_amount',
+        label: 'Total Amount',
+        value:
+          doc.total_amount !== null && doc.total_amount !== undefined
+            ? `${doc.currency || 'INR'} ${Number(doc.total_amount).toLocaleString()}`
+            : '—'
+      },
+      { key: 'line_items_count', label: 'Line Items', value: String(Array.isArray(doc.line_items) ? doc.line_items.length : 0) },
+      {
+        key: 'ocr_confidence',
+        label: 'OCR Confidence',
+        value:
+          doc.ocr_confidence !== null && doc.ocr_confidence !== undefined
+            ? `${Math.round(Number(doc.ocr_confidence) * 100)}%`
+            : '—'
+      }
+    ];
+
+    const FIELD_ALIAS_MAP: Record<string, { key: string; label: string }> = {
+      document_number: { key: 'doc_number', label: 'Document Number' },
+      doc_number: { key: 'doc_number', label: 'Document Number' },
+      document_date: { key: 'doc_date', label: 'Document Date' },
+      doc_date: { key: 'doc_date', label: 'Document Date' },
+      document_date_raw: { key: 'doc_date_raw', label: 'Raw Document Date' },
+      doc_date_raw: { key: 'doc_date_raw', label: 'Raw Document Date' },
+      party_name: { key: 'party_name', label: 'Party Name' },
+      party_tax_id: { key: 'party_tax_id', label: 'GSTIN / Tax ID' },
+      traceability_key: { key: 'traceability_key', label: 'Traceability Key' },
+      total_amount: { key: 'total_amount', label: 'Total Amount' },
+      total_line_quantity: { key: 'quantity', label: 'Quantity' },
+      purchase_order_number: { key: 'po_number', label: 'PO Number' },
+      po_number: { key: 'po_number', label: 'PO Number' },
+      party_order_number: { key: 'po_number', label: 'PO Number' },
+      sales_order_number: { key: 'so_number', label: 'SO Number' },
+      so_number: { key: 'so_number', label: 'SO Number' },
+      eway_bill_number: { key: 'ewb_number', label: 'E-Way Bill Number' },
+      ewb_number: { key: 'ewb_number', label: 'E-Way Bill Number' },
+      eway_bill_date: { key: 'ewb_date', label: 'E-Way Bill Date' },
+      ewb_date: { key: 'ewb_date', label: 'E-Way Bill Date' },
+      bank_ifsc: { key: 'bank_ifsc', label: 'Bank IFSC' },
+      ifsc: { key: 'bank_ifsc', label: 'Bank IFSC' },
+      bank_account_no: { key: 'bank_account_no', label: 'Bank Account No' },
+      bank_account_number: { key: 'bank_account_no', label: 'Bank Account No' },
+      weigh_slip_no: { key: 'weigh_slip_no', label: 'Weigh Slip No' },
+      weigh_slip_number: { key: 'weigh_slip_no', label: 'Weigh Slip No' },
+      buyer_state: { key: 'receiver_state', label: 'Buyer / Receiver State' },
+      receiver_state: { key: 'receiver_state', label: 'Buyer / Receiver State' }
+    };
+    const seenKeys = new Set(entries.map((e) => e.key));
+    const pushExtra = (rawKey: string, val: unknown) => {
+      if (val === undefined || val === null || typeof val === 'object') return;
+      const str = String(val).trim();
+      if (!str) return;
+      const norm = rawKey.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+      if (norm === 'currency' || norm === 'ocr_confidence') return;
+      const mapped = FIELD_ALIAS_MAP[norm] || { key: norm, label: rawKey.replace(/_/g, ' ') };
+      if (seenKeys.has(mapped.key)) return;
+      seenKeys.add(mapped.key);
+      entries.push({ key: mapped.key, label: mapped.label, value: str });
+    };
+
+    for (const [k, v] of Object.entries(header)) {
+      pushExtra(k, v);
+    }
+    for (const [k, v] of Object.entries(custom)) {
+      pushExtra(k, v);
+    }
+    return entries;
+  };
+
+  const revisionDiffRows = React.useMemo(() => {
+    if (!activeRevision) return [];
+    const oldEntries = formatDocFieldEntries(activeRevision.oldDoc);
+    const newEntries = formatDocFieldEntries(activeRevision.newDoc);
+    const oldMap = new Map(oldEntries.map((e) => [e.key, e]));
+    const newMap = new Map(newEntries.map((e) => [e.key, e]));
+    const keys = [...new Set([...oldEntries.map((e) => e.key), ...newEntries.map((e) => e.key)])];
+    return keys.map((key) => {
+      const o = oldMap.get(key);
+      const n = newMap.get(key);
+      const oldVal = o?.value ?? '—';
+      const newVal = n?.value ?? '—';
+      return {
+        key,
+        label: n?.label || o?.label || key,
+        oldVal,
+        newVal,
+        changed: oldVal !== newVal
+      };
+    });
+  }, [activeRevision]);
 
   return (
     <div className="space-y-5">
@@ -475,47 +620,195 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
               )}
             </div>
 
+            {activeRevision && (
+              <div className="liquid-glass rounded-xl p-4 space-y-3 border border-cyan-500/25">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2">
+                    <FileDiff className="w-4 h-4 text-cyan-400" />
+                    <h3 className="text-sm font-semibold text-white">
+                      Old vs Revised Document Diff ({revisionPairs.length})
+                    </h3>
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {revisionPairs.length > 1 && (
+                      <select
+                        value={activeRevision.newDoc.id}
+                        onChange={(e) => setSelectedRevisionDocId(e.target.value)}
+                        className="liquid-glass-input rounded-lg px-2 py-1 text-[11px]"
+                      >
+                        {revisionPairs.map((pair) => (
+                          <option key={pair.newDoc.id} value={pair.newDoc.id}>
+                            {pair.newDoc.doc_type.toUpperCase()} · v{versionByDocId.get(pair.oldDoc.id) || 1} → v{versionByDocId.get(pair.newDoc.id) || 2}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <span className="text-[11px] px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-200 border border-cyan-400/30 font-semibold">
+                      {revisionDiffRows.filter((r) => r.changed && r.key !== 'file_name' && r.key !== 'ocr_confidence').length} field(s) changed
+                    </span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 text-[11px] text-slate-300 flex-wrap">
+                  <span className="px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-200 font-mono">
+                    Old v{versionByDocId.get(activeRevision.oldDoc.id) || 1}: {activeRevision.oldDoc.file_name || activeRevision.oldDoc.doc_number || 'Original'}
+                  </span>
+                  <ArrowRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-200 font-mono">
+                    New v{versionByDocId.get(activeRevision.newDoc.id) || 2}: {activeRevision.newDoc.file_name || activeRevision.newDoc.doc_number || 'Revised'}
+                  </span>
+                  {activeRevision.newDoc.correction_reason && (
+                    <span className="text-slate-400">· {activeRevision.newDoc.correction_reason}</span>
+                  )}
+                </div>
+                <div className="overflow-x-auto rounded-lg border border-[var(--line)]">
+                  <table className="w-full text-left border-collapse text-[11px]">
+                    <thead className="bg-[var(--raised)] text-slate-400 uppercase text-[10px]">
+                      <tr>
+                        <th className="px-2.5 py-2 border-b border-[var(--line)]">Field</th>
+                        <th className="px-2.5 py-2 border-b border-[var(--line)]">Old (v{versionByDocId.get(activeRevision.oldDoc.id) || 1})</th>
+                        <th className="px-2.5 py-2 border-b border-[var(--line)]">New (v{versionByDocId.get(activeRevision.newDoc.id) || 2})</th>
+                        <th className="px-2.5 py-2 border-b border-[var(--line)]">Diff</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {revisionDiffRows.map((row) => (
+                        <tr
+                          key={row.key}
+                          className={`border-b border-[var(--line)] last:border-b-0 ${row.changed ? 'bg-cyan-500/[0.06]' : ''}`}
+                        >
+                          <td className="px-2.5 py-1.5 font-medium text-slate-300 capitalize whitespace-nowrap">{row.label}</td>
+                          <td className={`px-2.5 py-1.5 font-mono max-w-[180px] truncate ${row.changed ? 'text-amber-200/90' : 'text-slate-400'}`}>
+                            {row.oldVal}
+                          </td>
+                          <td className={`px-2.5 py-1.5 font-mono max-w-[180px] truncate ${row.changed ? 'text-emerald-300 font-semibold' : 'text-slate-300'}`}>
+                            {row.newVal}
+                          </td>
+                          <td className="px-2.5 py-1.5 whitespace-nowrap">
+                            {row.changed ? (
+                              <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-200 border border-cyan-400/35 text-[10px] font-semibold">
+                                Changed
+                              </span>
+                            ) : (
+                              <span className="text-[10px] text-slate-500">Same</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
             <div className="liquid-glass rounded-xl p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <FileText className="w-4 h-4 text-cyan-400" />
                   <h3 className="text-sm font-semibold text-white">Stored Source Documents ({uploadedDocs.length})</h3>
                 </div>
+                {supersededIds.size > 0 && (
+                  <span className="text-[11px] text-slate-400">
+                    {effectiveDocuments.length} active · {supersededIds.size} superseded
+                  </span>
+                )}
               </div>
               {uploadedDocs.length === 0 ? (
                 <p className="text-xs text-slate-400">No uploaded files attached to this run (manual entry only).</p>
               ) : (
                 <div className="space-y-2">
-                  {uploadedDocs.map((doc) => (
-                    <div key={doc.id} className="p-2.5 rounded-lg bg-[var(--raised)] border border-[var(--line)] space-y-2">
-                      <div className="flex items-center justify-between gap-2 text-xs">
-                        <div className="min-w-0">
-                          <p className="font-semibold text-white truncate">{doc.file_name || doc.doc_type}</p>
-                          <p className="text-[11px] text-slate-400 truncate">
-                            {doc.doc_type} · {doc.storage_path ? doc.storage_path : 'Metadata only'}
-                          </p>
+                  {uploadedDocs.map((doc) => {
+                    const isSuperseded = supersededIds.has(doc.id);
+                    const verNum = versionByDocId.get(doc.id) || 1;
+                    const fieldsOpen = expandedFieldsDocId === doc.id;
+                    const docFields = fieldsOpen ? formatDocFieldEntries(doc) : [];
+                    return (
+                      <div
+                        key={doc.id}
+                        className={`p-2.5 rounded-lg border space-y-2 ${
+                          isSuperseded
+                            ? 'bg-[var(--raised)]/40 border-[var(--line)] opacity-75'
+                            : 'bg-[var(--raised)] border-cyan-500/25'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 font-mono text-[10px] font-semibold">
+                                v{verNum}
+                              </span>
+                              {isSuperseded ? (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-semibold">
+                                  Old · Replaced
+                                </span>
+                              ) : (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 text-[10px] font-semibold">
+                                  Latest · Active
+                                </span>
+                              )}
+                              {doc.is_correction && (
+                                <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-200 border border-cyan-400/30 text-[10px]">
+                                  Revised Upload
+                                </span>
+                              )}
+                              <p className={`font-semibold truncate ${isSuperseded ? 'text-slate-300 line-through' : 'text-white'}`}>
+                                {doc.file_name || doc.doc_type}
+                              </p>
+                            </div>
+                            <p className="text-[11px] text-slate-400 truncate">
+                              {doc.doc_type.toUpperCase()}
+                              {doc.doc_number ? ` · ${doc.doc_number}` : ''}
+                              {doc.ocr_confidence !== null && doc.ocr_confidence !== undefined
+                                ? ` · ${Math.round(Number(doc.ocr_confidence) * 100)}% OCR`
+                                : ''}
+                              {doc.created_at ? ` · ${new Date(doc.created_at).toLocaleString()}` : ''}
+                            </p>
+                            {doc.is_correction && doc.correction_reason && (
+                              <p className="text-[11px] text-cyan-300/90 truncate">Note: {doc.correction_reason}</p>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setExpandedFieldsDocId(fieldsOpen ? null : doc.id)}
+                              className="btn-ghost px-2 py-1 rounded-md text-[11px] border border-[var(--line)] text-slate-200 hover:text-cyan-200"
+                            >
+                              {fieldsOpen ? 'Hide Fields' : 'Extracted Fields'}
+                            </button>
+                            {(doc.storage_path || (Array.isArray(doc.line_items) && doc.line_items.length > 0)) && (
+                              <button
+                                type="button"
+                                disabled={loadingPreviewId === doc.id}
+                                onClick={() => handleOpenStoredPreview(doc)}
+                                className="btn-secondary px-2.5 py-1 rounded-md text-[11px] inline-flex items-center gap-1"
+                              >
+                                <Eye className="w-3 h-3" />
+                                {loadingPreviewId === doc.id ? 'Loading…' : activeDocPreview?.id === doc.id ? 'Hide' : 'View Doc'}
+                              </button>
+                            )}
+                          </div>
                         </div>
-                        {(doc.storage_path || (Array.isArray(doc.line_items) && doc.line_items.length > 0)) && (
-                          <button
-                            type="button"
-                            disabled={loadingPreviewId === doc.id}
-                            onClick={() => handleOpenStoredPreview(doc)}
-                            className="btn-secondary px-2.5 py-1 rounded-md text-[11px] inline-flex items-center gap-1 shrink-0"
-                          >
-                            <Eye className="w-3 h-3" />
-                            {loadingPreviewId === doc.id ? 'Loading…' : activeDocPreview?.id === doc.id ? 'Hide' : 'View Doc'}
-                          </button>
+                        {fieldsOpen && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-2 border-t border-[var(--line)] text-[11px]">
+                            {docFields.map((f) => (
+                              <div key={f.key} className="p-1.5 rounded bg-black/20 border border-[var(--line)]/60">
+                                <div className="text-[10px] uppercase text-slate-400">{f.label}</div>
+                                <div className="font-mono text-slate-100 truncate" title={f.value}>
+                                  {f.value}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {activeDocPreview?.id === doc.id && (
+                          <AuditDocumentPreview
+                            fileName={activeDocPreview.fileName}
+                            previewUrl={activeDocPreview.signedUrl}
+                            sheetRows={activeDocPreview.rows}
+                          />
                         )}
                       </div>
-                      {activeDocPreview?.id === doc.id && (
-                        <AuditDocumentPreview
-                          fileName={activeDocPreview.fileName}
-                          previewUrl={activeDocPreview.signedUrl}
-                          sheetRows={activeDocPreview.rows}
-                        />
-                      )}
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>

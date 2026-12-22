@@ -18,6 +18,7 @@ import { AuditStatusBadge } from './AuditStatusBadge';
 
 export interface BackgroundAuditJob {
   id: string;
+  kind?: 'execute' | 'reverify';
   auditType: AuditFlowType;
   sourceMode: 'ocr' | 'manual' | 'sheet';
   label: string;
@@ -101,12 +102,16 @@ export const AuditExtractionMonitor: React.FC<AuditExtractionMonitorProps> = ({
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] font-semibold uppercase tracking-wider text-cyan-300">
-                      {hasOcrDocs ? 'AI Extraction & Audit Running' : 'Verification Running'}
+                      {expandedJob.kind === 'reverify'
+                        ? 'Revised Document OCR & Re-Verification'
+                        : hasOcrDocs
+                          ? 'AI Extraction & Audit Running'
+                          : 'Verification Running'}
                     </span>
                     <span className="text-xs font-mono text-slate-400 tabular-nums">{elapsedSec}s</span>
                   </div>
                   <h3 className="text-base font-bold text-white mt-0.5 truncate">
-                    Verifying {expandedJob.label}
+                    {expandedJob.kind === 'reverify' ? `Re-Verifying ${expandedJob.label}` : `Verifying ${expandedJob.label}`}
                   </h3>
                   <p className="text-xs text-slate-400 mt-0.5">
                     You can minimize this to run in the background while working on other tabs.
@@ -208,7 +213,7 @@ export const AuditExtractionMonitor: React.FC<AuditExtractionMonitorProps> = ({
                       <Loader2 className="w-4 h-4 text-cyan-300 animate-spin shrink-0" />
                       <div className="min-w-0">
                         <p className="text-xs font-bold text-white truncate">
-                          Extracting {job.label}
+                          {job.kind === 'reverify' ? `Re-verifying ${job.label}` : `Extracting ${job.label}`}
                         </p>
                         <p className="text-[11px] text-[#8da5d6] tabular-nums">
                           {job.docs.length} doc(s) · {elapsedSec}s elapsed
@@ -250,7 +255,7 @@ export const AuditExtractionMonitor: React.FC<AuditExtractionMonitorProps> = ({
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
                           <p className="text-xs font-bold text-white truncate">
-                            {job.run.reference_key} Ready
+                            {job.run.reference_key} {job.kind === 'reverify' ? 'Re-Verified' : 'Ready'}
                           </p>
                           <AuditStatusBadge status={job.run.overall_status} />
                         </div>
@@ -311,10 +316,16 @@ export const AuditExtractionMonitor: React.FC<AuditExtractionMonitorProps> = ({
                 <div className="flex justify-end">
                   <button
                     type="button"
-                    onClick={() => onRetryFlow(job.auditType, job.id)}
+                    onClick={() =>
+                      job.kind === 'reverify' && job.run?.id
+                        ? onOpenRun(job.run.id, job.id)
+                        : onRetryFlow(job.auditType, job.id)
+                    }
                     className="btn-secondary px-3 py-1 rounded-lg text-[11px] font-semibold"
                   >
-                    Back to {job.auditType === 'purchase' ? 'Purchase' : 'Sales'} Form
+                    {job.kind === 'reverify' && job.run?.id
+                      ? 'Back to Audit'
+                      : `Back to ${job.auditType === 'purchase' ? 'Purchase' : 'Sales'} Form`}
                   </button>
                 </div>
               </div>

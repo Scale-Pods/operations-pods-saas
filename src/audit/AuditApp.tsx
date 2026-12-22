@@ -148,6 +148,8 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
     };
     webhookActive?: boolean;
   } | null>(null);
+  const selectedRunDetailIdRef = useRef<string | null>(null);
+  selectedRunDetailIdRef.current = selectedRunDetail?.run?.id || null;
 
   const loadTenants = useCallback(async () => {
     const res = await fetchAuditTenants();
@@ -824,54 +826,182 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
               setSelectedRunDetail(null);
             }}
             onCorrectDocument={async (payload) => {
-              if (!selectedTenant) return { ok: false, error: 'No tenant selected.' };
+              if (!selectedTenant || !selectedRunDetail) return { ok: false, error: 'No tenant selected.' };
               const nextPayload: Record<string, unknown> = { ...payload };
               const replacementFile = payload.replacementFile;
               delete nextPayload.replacementFile;
 
               if (replacementFile instanceof File) {
+                const targetRun = selectedRunDetail.run;
+                const tenantSnap = selectedTenant;
                 const isSheet = /\.(csv|xlsx|xls)$/i.test(replacementFile.name);
-                nextPayload.fileName = replacementFile.name;
-                nextPayload.mimeType = replacementFile.type || (isSheet ? 'text/csv' : 'application/pdf');
-                nextPayload.source_mode = isSheet ? 'sheet' : 'ocr';
+                const mimeType = replacementFile.type || (isSheet ? 'text/csv' : 'application/pdf');
+                const sourceMode: 'sheet' | 'ocr' = isSheet ? 'sheet' : 'ocr';
+                const docType = String(payload.docType || 'doc');
+                const jobId = `job-rev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+                const label = `${targetRun.reference_key} (${docType.toUpperCase()})`;
 
-                let staged = false;
-                try {
-                  const urlRes = await requestAuditUploadUrl({
-                    orgId: selectedTenant.id,
-                    orgSlug: selectedTenant.org_slug,
-                    auditType: selectedRunDetail.run.audit_type,
-                    docType: payload.docType || 'doc',
-                    fileName: replacementFile.name,
-                    mimeType: String(nextPayload.mimeType),
-                    fileSizeBytes: replacementFile.size
-                  });
-                  if (urlRes.success && urlRes.signedUrl && urlRes.storagePath) {
-                    const putRes = await fetch(urlRes.signedUrl, {
-                      method: 'PUT',
-                      headers: { 'Content-Type': String(nextPayload.mimeType) },
-                      body: replacementFile
-                    });
-                    if (putRes.ok) {
-                      nextPayload.storage_path = urlRes.storagePath;
-                      staged = true;
+                const newJob: BackgroundAuditJob = {
+                  id: jobId,
+                  kind: 'reverify',
+                  auditType: targetRun.audit_type,
+                  sourceMode,
+                  label,
+                  docs: [{ doc_type: docType, fileName: replacementFile.name }],
+                  startedAt: Date.now(),
+                  status: 'running',
+                  minimized: false
+                };
+                const ac = new AbortController();
+                jobControllersRef.current.set(jobId, ac);
+                setBgJobs((prev) => [newJob, ...prev]);
+
+                void (async () => {
+                  try {
+                    nextPayload.fileName = replacementFile.name;
+                    nextPayload.mimeType = mimeType;
+                    nextPayload.source_mode = sourceMode;
+
+                    let staged = false;
+                    try {
+                      const urlRes = await requestAuditUploadUrl(
+                        {
+                          orgId: tenantSnap.id,
+                          orgSlug: tenantSnap.org_slug,
+                          auditType: targetRun.audit_type,
+                          docType,
+                          fileName: replacementFile.name,
+                          mimeType,
+                          fileSizeBytes: replacementFile.size
+                        },
+                        { signal: ac.signal }
+                      );
+                      if (urlRes.success && urlRes.signedUrl && urlRes.storagePath) {
+                        const putRes = await fetch(urlRes.signedUrl, {
+                          method: 'PUT',
+                          signal: ac.signal,
+                          headers: { 'Content-Type': mimeType },
+                          body: replacementFile
+                        });
+                        if (putRes.ok) {
+                          nextPayload.storage_path = urlRes.storagePath;
+                          staged = true;
+                        }
+                      }
+                    } catch (uploadErr) {
+                      if (uploadErr instanceof Error && uploadErr.name === 'AbortError') throw uploadErr;
+                      staged = false;
                     }
-                  }
-                } catch {
-                  staged = false;
-                }
 
-                if (!staged) {
-                  nextPayload.fileBase64 = await new Promise<string>((resolve, reject) => {
-                    const reader = new FileReader();
-                    reader.onload = () => {
-                      const r = String(reader.result || '');
-                      resolve(r.includes(',') ? r.split(',')[1] : r);
-                    };
-                    reader.onerror = reject;
-                    reader.readAsDataURL(replacementFile);
-                  });
-                }
+                    if (!staged && !ac.signal.aborted) {
+                      nextPayload.fileBase64 = await new Promise<string>((resolve, reject) => {
+                        const reader = new FileReader();
+                        reader.onload = () => {
+                          const r = String(reader.result || '');
+                          resolve(r.includes(',') ? r.split(',')[1] : r);
+                        };
+                        reader.onerror = reject;
+                        reader.readAsDataURL(replacementFile);
+                      });
+                    }
+
+                    if (ac.signal.aborted) return;
+
+                    const res = await correctAuditDocument(
+                      {
+                        orgId: tenantSnap.id,
+                        orgSlug: tenantSnap.org_slug,
+                        runId: targetRun.id,
+                        originalDocumentId: String(nextPayload.originalDocumentId),
+                        ...(nextPayload as Record<string, unknown>)
+                      },
+                      { signal: ac.signal }
+                    );
+                    if (ac.signal.aborted || res.cancelled) return;
+
+                    const currentJob = bgJobsRef.current.find((j) => j.id === jobId);
+                    const wasMinimized = Boolean(currentJob?.minimized);
+
+                    if (res.success) {
+                      const updatedRun = res.run || targetRun;
+                      setBanner({
+                        ok: true,
+                        text: `Revised ${docType} extracted, appended beside original, and re-verified (${updatedRun.overall_status}).`
+                      });
+                      setAlerts((prev) => [
+                        {
+                          id: `local-${jobId}`,
+                          alert_type: 'approval_pending',
+                          severity: updatedRun.overall_status === 'critical' ? 'critical' : 'info',
+                          title: `Re-Verification Ready: ${updatedRun.reference_key}`,
+                          message: `${updatedRun.overall_status.toUpperCase()} · Score ${Number(updatedRun.audit_score || 0).toFixed(0)}%`,
+                          run_id: updatedRun.id,
+                          read: !wasMinimized,
+                          created_at: new Date().toISOString()
+                        },
+                        ...prev
+                      ]);
+
+                      if (wasMinimized) {
+                        setBgJobs((prev) =>
+                          prev.map((j) =>
+                            j.id === jobId
+                              ? { ...j, status: 'completed', finishedAt: Date.now(), run: updatedRun }
+                              : j
+                          )
+                        );
+                        if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+                          new Notification(`Re-Verification Ready: ${updatedRun.reference_key}`, {
+                            body: `${updatedRun.overall_status.toUpperCase()} · Score ${Number(updatedRun.audit_score || 0).toFixed(0)}%`
+                          });
+                        }
+                        if (selectedRunDetailIdRef.current === targetRun.id) {
+                          await Promise.all([openRunDetail(targetRun.id), loadOrgWorkspace(tenantSnap)]);
+                        } else {
+                          await loadOrgWorkspace(tenantSnap);
+                        }
+                      } else {
+                        setBgJobs((prev) => prev.filter((j) => j.id !== jobId));
+                        await Promise.all([openRunDetail(targetRun.id), loadOrgWorkspace(tenantSnap)]);
+                      }
+                    } else {
+                      const errMsg = res.error || 'Could not extract revised document.';
+                      setBanner({ ok: false, text: errMsg });
+                      if (wasMinimized) {
+                        setBgJobs((prev) =>
+                          prev.map((j) =>
+                            j.id === jobId
+                              ? { ...j, status: 'failed', finishedAt: Date.now(), error: errMsg, run: targetRun }
+                              : j
+                          )
+                        );
+                        if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+                          new Notification(`Re-Verification Failed: ${label}`, { body: errMsg });
+                        }
+                      } else {
+                        setBgJobs((prev) => prev.filter((j) => j.id !== jobId));
+                      }
+                    }
+                  } catch (err) {
+                    if (ac.signal.aborted || (err instanceof Error && err.name === 'AbortError')) return;
+                    const errMsg = err instanceof Error ? err.message : 'Could not extract revised document.';
+                    const wasMinimized = Boolean(bgJobsRef.current.find((j) => j.id === jobId)?.minimized);
+                    setBanner({ ok: false, text: errMsg });
+                    if (wasMinimized) {
+                      setBgJobs((prev) =>
+                        prev.map((j) =>
+                          j.id === jobId ? { ...j, status: 'failed', finishedAt: Date.now(), error: errMsg, run: targetRun } : j
+                        )
+                      );
+                    } else {
+                      setBgJobs((prev) => prev.filter((j) => j.id !== jobId));
+                    }
+                  } finally {
+                    jobControllersRef.current.delete(jobId);
+                  }
+                })();
+
+                return { ok: true, background: true };
               }
 
               const res = await correctAuditDocument({
@@ -882,7 +1012,7 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
                 ...(nextPayload as Record<string, unknown>)
               });
               if (res.success) {
-                setBanner({ ok: true, text: 'Corrected document applied, re-verified checks, and reopened for approval.' });
+                setBanner({ ok: true, text: 'Corrected field applied, re-verified checks, and reopened for approval.' });
                 await openRunDetail(selectedRunDetail.run.id);
                 await loadOrgWorkspace(selectedTenant);
                 return { ok: true };

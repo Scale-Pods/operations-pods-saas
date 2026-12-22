@@ -177,29 +177,34 @@ export function fetchAuditRunDetail(params: { orgId: string; orgSlug: string; ru
   }>('/api/audit/run', params);
 }
 
-export function correctAuditDocument(params: {
-  orgId: string;
-  orgSlug: string;
-  runId: string;
-  originalDocumentId: string;
-  correctedFields?: Record<string, unknown>;
-  correctedCustomFields?: Record<string, unknown>;
-  correctionReason?: string;
-  fileName?: string;
-  mimeType?: string;
-  fileBase64?: string;
-  storage_path?: string;
-  page_count?: number;
-  source_mode?: 'ocr' | 'manual' | 'sheet';
-  rawText?: string;
-  actor?: { id?: string; name?: string; role?: string };
-}) {
+export function correctAuditDocument(
+  params: {
+    orgId: string;
+    orgSlug: string;
+    runId: string;
+    originalDocumentId: string;
+    correctedFields?: Record<string, unknown>;
+    correctedCustomFields?: Record<string, unknown>;
+    correctionReason?: string;
+    fileName?: string;
+    mimeType?: string;
+    fileBase64?: string;
+    storage_path?: string;
+    page_count?: number;
+    source_mode?: 'ocr' | 'manual' | 'sheet';
+    rawText?: string;
+    actor?: { id?: string; name?: string; role?: string };
+  },
+  options?: { signal?: AbortSignal }
+) {
   return postAudit<{
     success: boolean;
+    cancelled?: boolean;
     error?: string;
     correctionDocument?: AuditDocumentRecord;
     approval_status?: string;
-  }>('/api/audit/correct', params);
+    run?: AuditRun;
+  }>('/api/audit/correct', params, options);
 }
 
 export function decideAuditRun(params: {
