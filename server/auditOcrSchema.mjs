@@ -302,6 +302,9 @@ export function validateExtractionPayload(rawObj, { pageCount = 1, docType = 'in
     }
   }
 
+  const rawCustomFields =
+    rawObj.custom_fields && typeof rawObj.custom_fields === 'object' ? rawObj.custom_fields : {};
+
   const sanitizedHeader = {
     ...hdr,
     document_number: cleanStr(hdr.document_number ?? hdr.doc_number),
@@ -310,10 +313,27 @@ export function validateExtractionPayload(rawObj, { pageCount = 1, docType = 'in
     due_date: dueDatePair.normalized,
     due_date_raw: cleanStr(hdr.due_date_raw) ?? dueDatePair.raw,
     invoice_number: cleanStr(hdr.invoice_number),
-    purchase_order_number: cleanStr(hdr.purchase_order_number ?? hdr.po_number),
-    sales_order_number: cleanStr(hdr.sales_order_number ?? hdr.so_number),
+    purchase_order_number: cleanStr(
+      hdr.purchase_order_number ??
+        hdr.po_number ??
+        hdr.party_order_number ??
+        rawCustomFields.purchase_order_number ??
+        rawCustomFields.po_number ??
+        rawCustomFields.party_order_number
+    ),
+    sales_order_number: cleanStr(
+      hdr.sales_order_number ??
+        hdr.so_number ??
+        rawCustomFields.sales_order_number ??
+        rawCustomFields.so_number
+    ),
     work_order_number: cleanStr(hdr.work_order_number ?? hdr.wo_number),
-    eway_bill_number: cleanStr(hdr.eway_bill_number ?? hdr.ewb_number),
+    eway_bill_number: cleanStr(
+      hdr.eway_bill_number ??
+        hdr.ewb_number ??
+        rawCustomFields.eway_bill_number ??
+        rawCustomFields.ewb_number
+    ),
     lr_number: cleanStr(hdr.lr_number),
     irn: cleanStr(hdr.irn),
     ack_number: cleanStr(hdr.ack_number),

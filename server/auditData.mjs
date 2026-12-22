@@ -558,6 +558,64 @@ function resolveRunKeysAndDuplicates({ explicitRefKey, auditType, extractedDocs,
   };
 }
 
+function evaluateDocsWithDuplicateCheck({
+  explicitRefKey = '',
+  auditType,
+  planTier,
+  profile,
+  docs,
+  masterParties,
+  masterItems,
+  priorDocs = [],
+  priorRuns = []
+}) {
+  const keyMeta = resolveRunKeysAndDuplicates({
+    explicitRefKey,
+    auditType,
+    extractedDocs: docs,
+    priorDocs,
+    priorRuns
+  });
+  const { extractedRefDoc, extractedRefKey, isDuplicateExtractedKey, prior } = keyMeta;
+  const existingKeys = prior.map((d) => d.traceability_key).filter(Boolean);
+  const existingInvoices = prior
+    .filter((d) => d.doc_type === 'invoice' || d.doc_type === 'sales_invoice')
+    .map((d) => d.doc_number)
+    .filter(Boolean);
+
+  const evaluation = evaluateAuditRun({
+    auditType,
+    planTier,
+    profile,
+    documents: docs,
+    masterParties,
+    masterItems,
+    existingTraceabilityKeys: existingKeys,
+    existingInvoiceNumbers: existingInvoices
+  });
+
+  if (
+    isDuplicateExtractedKey &&
+    !evaluation.exceptions.some((e) => String(e.title || '').toLowerCase().includes(extractedRefKey.toLowerCase()))
+  ) {
+    evaluation.exceptions.push({
+      document_id: null,
+      doc_type: String(extractedRefDoc?.doc_type || ''),
+      exception_type: 'duplicate_extracted_key',
+      severity: 'critical',
+      title: `Duplicate document key: ${extractedRefKey}`,
+      description: `Document reference "${extractedRefKey}" was already extracted and stored in a prior audit.`,
+      ai_suggested_action: { action: 'verify_duplicate_document', extracted_reference_key: extractedRefKey }
+    });
+    evaluation.overall_status = 'critical';
+    evaluation.risk_tier = 'high';
+    evaluation.audit_score = Number(Math.max(0, Number(evaluation.audit_score || 0) - 20).toFixed(2));
+    evaluation.summary = `${evaluation.checks.filter((c) => c.status !== 'match').length} check variance(s) and ${evaluation.exceptions.length} exception(s) flagged.`;
+  }
+
+  return { evaluation, keyMeta };
+}
+
 async function computeQuotaSummary(orgId, planTier, settings = {}) {
   const caps = getPlanCapabilities(planTier);
   const period = new Date().toISOString().slice(0, 7);
@@ -970,7 +1028,7 @@ async function fetchTargetedPriorEvidence(supabase, tbl, orgId, extractedDocs, e
   const queries = [
     supabase
       .from(tbl.runs)
-      .select('reference_key, audit_type, metadata')
+      .select('id, reference_key, audit_type, metadata')
       .eq('organisation_id', orgId)
       .order('created_at', { ascending: false })
       .limit(200)
@@ -980,7 +1038,7 @@ async function fetchTargetedPriorEvidence(supabase, tbl, orgId, extractedDocs, e
     queries.push(
       supabase
         .from(tbl.docs)
-        .select('id, doc_type, doc_number, traceability_key')
+        .select('id, audit_run_id, doc_type, doc_number, traceability_key')
         .eq('organisation_id', orgId)
         .in('doc_number', docNumCandidates)
     );
@@ -989,7 +1047,7 @@ async function fetchTargetedPriorEvidence(supabase, tbl, orgId, extractedDocs, e
     queries.push(
       supabase
         .from(tbl.docs)
-        .select('id, doc_type, doc_number, traceability_key')
+        .select('id, audit_run_id, doc_type, doc_number, traceability_key')
         .eq('organisation_id', orgId)
         .in('traceability_key', traceKeyCandidates)
     );
@@ -1413,57 +1471,23 @@ export async function runAuditExecute(params = {}, context = {}) {
       allocateCrossInstanceReferenceKey(supabase, ctx.orgId, tbl.runs, auditType, explicitRefKey)
     ]);
 
-    const keyMeta = resolveRunKeysAndDuplicates({
+    const { evaluation, keyMeta } = evaluateDocsWithDuplicateCheck({
       explicitRefKey: rpcRef || explicitRefKey,
       auditType,
-      extractedDocs,
+      planTier,
+      profile: ctx.profile,
+      docs: extractedDocs,
+      masterParties,
+      masterItems,
       priorDocs: freshPriorDocs,
       priorRuns: freshPriorRuns
     });
     const referenceKey = rpcRef || keyMeta.referenceKey;
     const {
-      extractedRefDoc,
       extractedRefKey,
       extractedDocNumbers,
-      isDuplicateExtractedKey,
-      prior
+      isDuplicateExtractedKey
     } = keyMeta;
-
-    const existingKeys = prior.map((d) => d.traceability_key).filter(Boolean);
-    const existingInvoices = prior
-      .filter((d) => d.doc_type === 'invoice' || d.doc_type === 'sales_invoice')
-      .map((d) => d.doc_number)
-      .filter(Boolean);
-
-    const evaluation = evaluateAuditRun({
-      auditType,
-      planTier,
-      profile: ctx.profile,
-      documents: extractedDocs,
-      masterParties,
-      masterItems,
-      existingTraceabilityKeys: existingKeys,
-      existingInvoiceNumbers: existingInvoices
-    });
-
-    if (
-      isDuplicateExtractedKey &&
-      !evaluation.exceptions.some((e) => String(e.title || '').toLowerCase().includes(extractedRefKey.toLowerCase()))
-    ) {
-      evaluation.exceptions.push({
-        document_id: null,
-        doc_type: String(extractedRefDoc?.doc_type || ''),
-        exception_type: 'duplicate_extracted_key',
-        severity: 'critical',
-        title: `Duplicate document key: ${extractedRefKey}`,
-        description: `Document reference "${extractedRefKey}" was already extracted and stored in a prior audit.`,
-        ai_suggested_action: { action: 'verify_duplicate_document', extracted_reference_key: extractedRefKey }
-      });
-      evaluation.overall_status = 'critical';
-      evaluation.risk_tier = 'high';
-      evaluation.audit_score = Number(Math.max(0, Number(evaluation.audit_score || 0) - 20).toFixed(2));
-      evaluation.summary = `${evaluation.checks.filter((c) => c.status !== 'match').length} check variance(s) and ${evaluation.exceptions.length} exception(s) flagged.`;
-    }
 
     const { data: runRow, error: runErr } = await supabase
       .from(tbl.runs)
@@ -1983,13 +2007,32 @@ export async function runAuditCorrectDocument(params = {}, context = {}) {
   if (insErr) return fail(`Could not append correction entry: ${insErr.message}`);
 
   const effectiveDocs = getEffectiveDocuments([...(allDocs || []), newDoc]);
-  const evaluation = evaluateAuditRun({
+  const currentRunDocIds = new Set([...(allDocs || []), newDoc].map((d) => d.id).filter(Boolean));
+  const prelimRefKey = readExtractedDocRef(newDoc) || readExtractedDocRef(effectiveDocs.find((d) => readExtractedDocRef(d)));
+  const { freshPriorDocs, freshPriorRuns } = await fetchTargetedPriorEvidence(
+    supabase,
+    tbl,
+    ctx.orgId,
+    effectiveDocs,
+    prelimRefKey
+  );
+  const otherPriorDocs = (freshPriorDocs || []).filter(
+    (d) => d.audit_run_id !== runRow.id && !currentRunDocIds.has(d.id)
+  );
+  const otherPriorRuns = (freshPriorRuns || []).filter(
+    (r) => r.id !== runRow.id && r.reference_key !== runRow.reference_key
+  );
+
+  const { evaluation, keyMeta } = evaluateDocsWithDuplicateCheck({
+    explicitRefKey: runRow.reference_key,
     auditType: runRow.audit_type,
     planTier,
     profile: ctx.profile,
-    documents: effectiveDocs,
+    docs: effectiveDocs,
     masterParties: masterParties || [],
-    masterItems: masterItems || []
+    masterItems: masterItems || [],
+    priorDocs: otherPriorDocs,
+    priorRuns: otherPriorRuns
   });
 
   await supabase.from(tbl.checks).delete().eq('audit_run_id', runRow.id);
@@ -2022,22 +2065,28 @@ export async function runAuditCorrectDocument(params = {}, context = {}) {
   }
 
   const resetApprovalStatus = evaluation.required_approval_levels > 1 ? 'pending_l1' : 'pending';
-  await supabase
-    .from(tbl.runs)
-    .update({
-      overall_status: evaluation.overall_status,
-      risk_tier: evaluation.risk_tier,
-      audit_score: evaluation.audit_score,
-      required_approval_levels: evaluation.required_approval_levels,
-      approval_status: resetApprovalStatus,
-      current_approval_level: 0,
-      p4_handoff_ready: false,
-      summary: evaluation.summary,
-      ai_recommendation: evaluation.ai_recommendation,
-      p4_traceability_key: evaluation.p4_traceability_key,
-      updated_at: new Date().toISOString()
-    })
-    .eq('id', runRow.id);
+  const nextRunMetadata = {
+    ...(runRow.metadata || {}),
+    extracted_reference_key: keyMeta.extractedRefKey || runRow.metadata?.extracted_reference_key || '',
+    extracted_doc_numbers: keyMeta.extractedDocNumbers,
+    is_duplicate_extracted_key: keyMeta.isDuplicateExtractedKey
+  };
+  const updatedPatch = {
+    overall_status: evaluation.overall_status,
+    risk_tier: evaluation.risk_tier,
+    audit_score: evaluation.audit_score,
+    required_approval_levels: evaluation.required_approval_levels,
+    approval_status: resetApprovalStatus,
+    current_approval_level: 0,
+    p4_handoff_ready: false,
+    summary: evaluation.summary,
+    ai_recommendation: evaluation.ai_recommendation,
+    p4_traceability_key: evaluation.p4_traceability_key,
+    metadata: nextRunMetadata,
+    updated_at: new Date().toISOString()
+  };
+  await supabase.from(tbl.runs).update(updatedPatch).eq('id', runRow.id);
+  const updatedRun = { ...runRow, ...updatedPatch };
 
   await supabase.from(tbl.approvals).insert({
     organisation_id: ctx.orgId,
@@ -2059,7 +2108,7 @@ export async function runAuditCorrectDocument(params = {}, context = {}) {
     }
   });
 
-  return { success: true, correctionDocument: newDoc, evaluation, approval_status: resetApprovalStatus };
+  return { success: true, correctionDocument: newDoc, evaluation, approval_status: resetApprovalStatus, run: updatedRun };
 }
 
 function resolveOrgWebhookUrl(ctx, kind = 'reject') {
