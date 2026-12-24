@@ -1650,8 +1650,144 @@ export async function runCcAction(payload = {}) {
 
       case 'updateKbDraftReplyStatus': {
         const now = new Date().toISOString();
+        const nextStatus = payload.status;
+
+        // Fetch existing draft and verify organisation ownership
+        const { data: existingDraft, error: draftErr } = await client
+          .from('cc_kb_draft_replies')
+          .select('*')
+          .eq('organisation_id', organisationId)
+          .eq('id', payload.draftId)
+          .maybeSingle();
+        if (draftErr) throw new Error(draftErr.message);
+        if (!existingDraft) {
+          throw new Error('Draft reply not found for this organisation.');
+        }
+
+        if (nextStatus === 'approved' || nextStatus === 'sent') {
+          if (existingDraft.status === 'sent') {
+            throw new Error('This draft reply has already been sent.');
+          }
+
+          const approvedReply = (
+            typeof payload.draftAnswer === 'string'
+              ? payload.draftAnswer
+              : existingDraft.draft_answer || ''
+          ).trim();
+          if (!approvedReply) {
+            throw new Error('Approved reply content cannot be empty.');
+          }
+
+          // Retrieve associated ticket (ensuring same organisation)
+          let ticket = null;
+          if (existingDraft.ticket_id) {
+            const { data: tData, error: tErr } = await client
+              .from('cc_tickets')
+              .select('id, ticket_number, customer_id, source_channel, organisation_id')
+              .eq('id', existingDraft.ticket_id)
+              .eq('organisation_id', organisationId)
+              .maybeSingle();
+            if (tErr) throw new Error(tErr.message);
+            if (!tData) {
+              throw new Error('Associated ticket not found for this organisation.');
+            }
+            ticket = tData;
+          }
+
+          // Retrieve associated customer (ensuring same organisation)
+          const customerId = ticket?.customer_id || existingDraft.customer_id || null;
+          let customer = null;
+          if (customerId) {
+            const { data: cData, error: cErr } = await client
+              .from('cc_customers')
+              .select('id, full_name, email, phone, organisation_id')
+              .eq('id', customerId)
+              .eq('organisation_id', organisationId)
+              .maybeSingle();
+            if (cErr) throw new Error(cErr.message);
+            customer = cData;
+          }
+
+          const channel = (existingDraft.channel || ticket?.source_channel || 'email').toLowerCase();
+          if (channel === 'email' && !customer?.email) {
+            throw new Error('Customer email is missing; cannot send email reply.');
+          }
+          if (channel === 'whatsapp' && !customer?.phone) {
+            throw new Error('Customer phone number is missing; cannot send WhatsApp reply.');
+          }
+
+          const webhookUrl =
+            process.env.N8N_KB_DRAFT_WEBHOOK_URL ||
+            'https://n8n.srv1711190.hstgr.cloud/webhook/kb-draft-review-v2';
+
+          const webhookPayload = {
+            ticket_id: ticket?.id || existingDraft.ticket_id || null,
+            ticket_number: ticket?.ticket_number || null,
+            organisation_id: organisationId,
+            customer_id: customer?.id || customerId,
+            customer_name: customer?.full_name || null,
+            customer_email: customer?.email || null,
+            customer_phone: customer?.phone || null,
+            channel,
+            approved_reply: approvedReply,
+            draft_reply_id: existingDraft.id,
+            agent_id: payload.agentId || null,
+          };
+
+          let webhookOk = false;
+          let webhookErrorMsg = 'Failed to send reply via n8n webhook.';
+          try {
+            const res = await fetch(webhookUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(webhookPayload),
+              signal: AbortSignal.timeout(15000),
+            });
+            if (res.ok) {
+              webhookOk = true;
+            } else {
+              const errText = await res.text().catch(() => '');
+              webhookErrorMsg = `Webhook returned HTTP ${res.status}${errText ? `: ${errText.slice(0, 200)}` : ''}`;
+            }
+          } catch (err) {
+            webhookErrorMsg =
+              err?.name === 'TimeoutError'
+                ? 'n8n webhook request timed out.'
+                : err?.message || 'n8n webhook request failed.';
+          }
+
+          if (!webhookOk) {
+            await client
+              .from('cc_kb_draft_replies')
+              .update({
+                status: 'failed',
+                review_note: payload.reviewNote ?? null,
+                reviewed_at: now,
+                draft_answer: approvedReply,
+              })
+              .eq('organisation_id', organisationId)
+              .eq('id', payload.draftId);
+            throw new Error(webhookErrorMsg);
+          }
+
+          const { data, error } = await client
+            .from('cc_kb_draft_replies')
+            .update({
+              status: 'sent',
+              review_note: payload.reviewNote ?? null,
+              reviewed_at: now,
+              draft_answer: approvedReply,
+            })
+            .eq('organisation_id', organisationId)
+            .eq('id', payload.draftId)
+            .select('*')
+            .single();
+          if (error) throw new Error(error.message);
+          return { success: true, data };
+        }
+
         const updatePayload = {
-          status: payload.status,
+          status: nextStatus,
           review_note: payload.reviewNote ?? null,
           reviewed_at: now,
         };

@@ -479,7 +479,8 @@ export function updateKbDraftReplyStatus(
   draftId: string,
   status: KbDraftReplyStatus,
   reviewNote?: string | null,
-  draftAnswer?: string
+  draftAnswer?: string,
+  agentId?: string | null
 ): Promise<CcKbDraftReply> {
   return postCcApi<CcKbDraftReply>('updateKbDraftReplyStatus', {
     organisationId,
@@ -487,6 +488,7 @@ export function updateKbDraftReplyStatus(
     status,
     reviewNote: reviewNote ?? null,
     draftAnswer,
+    agentId: agentId ?? null,
   });
 }
 

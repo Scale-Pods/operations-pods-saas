@@ -222,6 +222,12 @@ export async function handleMetaRequest(req, res, pathOverride = null) {
         expires_at: expiresAt,
       });
       if (stateErr) {
+        console.error('[meta/oauth/start] Failed to insert OAuth state:', {
+          code: stateErr.code,
+          message: stateErr.message,
+          details: stateErr.details,
+          hint: stateErr.hint,
+        });
         throw new Error('Failed to initialize OAuth state.');
       }
 

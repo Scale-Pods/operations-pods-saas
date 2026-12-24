@@ -653,7 +653,27 @@ export const P2AiInsightsSection: React.FC<P2AiInsightsSectionProps> = ({
                 <div className="space-y-2 pt-1">
                   <p className="text-xs font-medium text-slate-400">Missing questions</p>
                   <div className="space-y-1.5">
-                    {cv.missing.slice(0, 6).map((item) => (
+                    {[...cv.missing]
+                      .sort((a, b) => {
+                        const getTs = (item: typeof a): number | null => {
+                          const rec = item as typeof a & {
+                            createdAt?: string | number | Date | null;
+                            created_at?: string | number | Date | null;
+                          };
+                          const raw = rec.createdAt ?? rec.created_at;
+                          if (raw == null) return null;
+                          const ts = new Date(raw).getTime();
+                          return Number.isNaN(ts) ? null : ts;
+                        };
+                        const ta = getTs(a);
+                        const tb = getTs(b);
+                        if (ta === null && tb === null) return 0;
+                        if (ta === null) return 1;
+                        if (tb === null) return -1;
+                        return tb - ta;
+                      })
+                      .slice(0, 2)
+                      .map((item) => (
                       <div
                         key={item.id}
                         className="rounded-xl border border-white/10 bg-white/5 px-3 py-2 flex items-start justify-between gap-3"

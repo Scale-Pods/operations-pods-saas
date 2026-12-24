@@ -112,6 +112,8 @@ export const P2KnowledgeBaseView: React.FC<P2KnowledgeBaseViewProps> = ({
   const [draftsLoading, setDraftsLoading] = useState(false);
   const [draftAnswers, setDraftAnswers] = useState<Record<string, string>>({});
   const [draftNotes, setDraftNotes] = useState<Record<string, string>>({});
+  const [sendingDraftId, setSendingDraftId] = useState<string | null>(null);
+  const [draftSuccess, setDraftSuccess] = useState<string | null>(null);
 
   // Gaps state
   const [gaps, setGaps] = useState<CcKbGap[]>([]);
@@ -429,7 +431,10 @@ export const P2KnowledgeBaseView: React.FC<P2KnowledgeBaseViewProps> = ({
     draft: CcKbDraftReply,
     nextStatus: KbDraftReplyStatus
   ) => {
+    if (sendingDraftId === draft.id) return;
+    setSendingDraftId(draft.id);
     setError(null);
+    setDraftSuccess(null);
     try {
       await updateKbDraftReplyStatus(
         organisationId,
@@ -438,9 +443,17 @@ export const P2KnowledgeBaseView: React.FC<P2KnowledgeBaseViewProps> = ({
         draftNotes[draft.id] || null,
         draftAnswers[draft.id]
       );
+      if (nextStatus === 'approved') {
+        setDraftSuccess('Reply approved and sent successfully.');
+      } else {
+        setDraftSuccess('Draft reply rejected.');
+      }
       loadDrafts();
     } catch (err: any) {
       setError(err?.message || 'Failed to update draft reply.');
+      loadDrafts();
+    } finally {
+      setSendingDraftId(null);
     }
   };
 
@@ -563,6 +576,18 @@ export const P2KnowledgeBaseView: React.FC<P2KnowledgeBaseViewProps> = ({
 
       {subTab === 'drafts' && (
         <div className="space-y-4">
+          {draftSuccess && (
+            <div className="rounded-xl bg-emerald-500/15 border border-emerald-500/30 px-4 py-3 text-sm text-emerald-200 flex items-center justify-between gap-3">
+              <span>{draftSuccess}</span>
+              <button
+                type="button"
+                onClick={() => setDraftSuccess(null)}
+                className="text-xs text-emerald-300 hover:text-white"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
           <div className="liquid-glass-card rounded-2xl p-4 border border-white/15 flex items-center justify-between gap-3">
             <span className="text-sm text-slate-300 font-medium">Filter by status</span>
             <select
@@ -663,16 +688,18 @@ export const P2KnowledgeBaseView: React.FC<P2KnowledgeBaseViewProps> = ({
                         />
                         <div className="flex items-center gap-2">
                           <button
+                            disabled={sendingDraftId === draft.id}
                             onClick={() => handleDraftAction(draft, 'rejected')}
-                            className="px-3.5 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/30 text-rose-200 text-xs font-semibold"
+                            className="px-3.5 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/30 text-rose-200 text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
                           >
                             Reject
                           </button>
                           <button
+                            disabled={sendingDraftId === draft.id}
                             onClick={() => handleDraftAction(draft, 'approved')}
-                            className="px-3.5 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/30 text-emerald-200 text-xs font-semibold"
+                            className="px-3.5 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/30 text-emerald-200 text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
                           >
-                            Approve & Send
+                            {sendingDraftId === draft.id ? 'Sending...' : 'Approve & Send'}
                           </button>
                         </div>
                       </div>
