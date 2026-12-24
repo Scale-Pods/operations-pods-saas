@@ -1,3 +1,4 @@
+
 import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 
@@ -44,6 +45,7 @@ function attachJsonHandler(server, path, getHandler) {
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
+
   for (const key of [
     'ANTHROPIC_API_KEY',
     'ANTHROPIC_OCR_MODEL',
@@ -61,18 +63,15 @@ export default defineConfig(({ mode }) => {
     'SUPABASE_ANON_KEY',
     'VITE_SUPABASE_ANON_KEY',
     'N8N_INVITE_WEBHOOK_URL',
-<<<<<<< Updated upstream
     'AUDIT_REJECT_WEBHOOK_URL',
     'AUDIT_INTERNAL_ALERT_WEBHOOK_URL',
-    'VITE_N8N_WEBHOOK_URL'
-=======
+    'VITE_N8N_WEBHOOK_URL',
     'META_APP_ID',
     'META_APP_SECRET',
     'META_REDIRECT_URI',
     'META_GRAPH_API_VERSION',
     'META_TOKEN_ENCRYPTION_KEY',
     'APP_BASE_URL'
->>>>>>> Stashed changes
   ]) {
     if (env[key] && !process.env[key]) {
       process.env[key] = env[key];
@@ -86,6 +85,7 @@ export default defineConfig(({ mode }) => {
         name: 'crr-direct-api',
         async configureServer(server) {
           const { attachAdminMiddleware } = await import('./server/adminApi.mjs');
+
           attachJsonHandler(server, '/api/crr/ingest', () =>
             import('./server/crrAnalyzer.mjs').then((m) => m.runCrrIngest)
           );
@@ -107,6 +107,7 @@ export default defineConfig(({ mode }) => {
           attachJsonHandler(server, '/api/cc', () =>
             import('./server/ccApi.mjs').then((m) => m.runCcAction)
           );
+
           attachJsonHandler(server, '/api/audit/tenants', () =>
             import('./server/auditData.mjs').then((m) => m.runAuditTenants)
           );
@@ -164,12 +165,15 @@ export default defineConfig(({ mode }) => {
           attachJsonHandler(server, '/api/audit/upload-url', () =>
             import('./server/auditData.mjs').then((m) => m.runAuditCreateUploadUrl)
           );
+
           // Longest paths first: the dev server matches by prefix
           const { P4_ROUTES } = await import('./server/p4Data.mjs');
           for (const [path, fn] of Object.entries(P4_ROUTES).sort((a, b) => b[0].length - a[0].length)) {
             attachJsonHandler(server, path, async () => fn);
           }
+
           attachAdminMiddleware(server);
+
           const { attachMetaMiddleware } = await import('./server/metaApi.mjs');
           attachMetaMiddleware(server);
         }
