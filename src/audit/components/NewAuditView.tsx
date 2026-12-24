@@ -13,9 +13,8 @@ import {
   UploadCloud
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
-import type { AuditDocumentType, AuditFlowType, AuditProfile, AuditRun } from '../types';
+import type { AuditDocumentType, AuditFlowType, AuditProfile } from '../types';
 import { AuditDocumentPreview } from './AuditDocumentPreview';
-import { ApprovalStatusBadge, AuditStatusBadge, statusTone } from './AuditStatusBadge';
 import { RadialProgress } from './AuditVisuals';
 
 interface DraftDocument {
@@ -38,11 +37,9 @@ interface NewAuditViewProps {
   flowType: AuditFlowType;
   profile: AuditProfile;
   documentTypes: AuditDocumentType[];
-  recentRuns: AuditRun[];
   suggestedRefKey?: string;
   externalError?: string;
   onClearExternalError?: () => void;
-  onSelectRun: (runId: string) => void;
   onUpgradeEnterprise: () => Promise<void>;
   onSubmitAudit: (payload: {
     auditType: AuditFlowType;
@@ -75,13 +72,13 @@ const STANDARD_INPUTS: Array<{ key: string; label: string; placeholder: string; 
 function defaultDocsForFlow(flowType: AuditFlowType): DraftDocument[] {
   if (flowType === 'sales') {
     return [
-      { localId: 'doc-so', doc_type: 'sales_order', source_mode: 'manual', fields: {}, customFields: {} },
-      { localId: 'doc-si', doc_type: 'sales_invoice', source_mode: 'manual', fields: {}, customFields: {} }
+      { localId: 'doc-so', doc_type: 'sales_order', source_mode: 'ocr', fields: {}, customFields: {} },
+      { localId: 'doc-si', doc_type: 'sales_invoice', source_mode: 'ocr', fields: {}, customFields: {} }
     ];
   }
   return [
-    { localId: 'doc-po', doc_type: 'po', source_mode: 'manual', fields: {}, customFields: {} },
-    { localId: 'doc-inv', doc_type: 'invoice', source_mode: 'manual', fields: {}, customFields: {} }
+    { localId: 'doc-po', doc_type: 'po', source_mode: 'ocr', fields: {}, customFields: {} },
+    { localId: 'doc-inv', doc_type: 'invoice', source_mode: 'ocr', fields: {}, customFields: {} }
   ];
 }
 
@@ -113,11 +110,9 @@ export const NewAuditView: React.FC<NewAuditViewProps> = ({
   flowType,
   profile,
   documentTypes,
-  recentRuns,
   suggestedRefKey = '',
   externalError = '',
   onClearExternalError,
-  onSelectRun,
   onUpgradeEnterprise,
   onSubmitAudit
 }) => {
@@ -223,7 +218,7 @@ export const NewAuditView: React.FC<NewAuditViewProps> = ({
     const defaultCode = availableDocTypes[0]?.code || (flowType === 'sales' ? 'sales_invoice' : 'invoice');
     setDocs((prev) => [
       ...prev,
-      { localId: `doc-${Date.now()}-${prev.length}`, doc_type: defaultCode, source_mode: 'manual', fields: {}, customFields: {} }
+      { localId: `doc-${Date.now()}-${prev.length}`, doc_type: defaultCode, source_mode: 'ocr', fields: {}, customFields: {} }
     ]);
   };
 
@@ -340,11 +335,6 @@ export const NewAuditView: React.FC<NewAuditViewProps> = ({
                 <h2 className="text-sm font-bold text-white">
                   {flowType === 'purchase' ? 'Purchase Audit Verification' : 'Sales Audit Verification'}
                 </h2>
-                <p className="text-xs text-slate-400">
-                  {flowType === 'purchase'
-                    ? 'Compare supplier bills, POs, warehouse receipts & transport docs with automatic tolerance checks.'
-                    : 'Validate Sales Invoices against approved SOs, Work Orders & ERP quantities to prevent over-invoicing.'}
-                </p>
               </div>
             </div>
 
@@ -561,65 +551,6 @@ export const NewAuditView: React.FC<NewAuditViewProps> = ({
           </button>
         </div>
       </form>
-
-      {/* Recent Runs for this flow */}
-      {recentRuns.length > 0 && (
-        <div className="p3-card pt-4 pb-1 overflow-hidden">
-          <div className="px-6 pb-3 border-b border-[var(--p3-line)] flex items-center justify-between">
-            <h3 className="p3-font-display text-sm font-bold text-white">
-              Recent {flowType === 'purchase' ? 'Purchase' : 'Sales'} Audits
-            </h3>
-            <span className="text-[11px] text-[#5b76aa]">Click row to inspect</span>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="p3-table min-w-[740px]">
-              <thead>
-                <tr>
-                  <th>Reference</th>
-                  <th>Status</th>
-                  <th>Score</th>
-                  <th>Approval</th>
-                  <th>Summary</th>
-                </tr>
-              </thead>
-              <tbody>
-                {recentRuns.map((r) => {
-                  const accent = statusTone(r.overall_status);
-                  const score = Math.max(0, Math.min(100, Number(r.audit_score || 0)));
-                  return (
-                    <tr key={r.id} data-accent={accent} onClick={() => onSelectRun(r.id)} className="cursor-pointer">
-                      <td>
-                        <div className="p3-font-display text-xs font-bold text-white flex items-center gap-1.5 flex-wrap">
-                          <span>{r.reference_key}</span>
-                          {r.metadata?.is_duplicate_extracted_key && (
-                            <span className="p3-chip crit text-[10px]">Duplicate Doc</span>
-                          )}
-                        </div>
-                        {r.metadata?.extracted_reference_key && (
-                          <div className="text-[11px] text-[#5b76aa] font-mono">Doc · {r.metadata.extracted_reference_key}</div>
-                        )}
-                      </td>
-                      <td><AuditStatusBadge status={r.overall_status} /></td>
-                      <td>
-                        <div className="flex items-center gap-2 p3-font-display text-xs font-bold text-white tabular-nums">
-                          <span>{score.toFixed(0)}%</span>
-                          <div className="w-10 h-1 rounded-full bg-[rgba(120,165,255,0.16)] overflow-hidden">
-                            <div className="h-full rounded-full bg-gradient-to-r from-[#2f5fe8] to-[#8db4ff]" style={{ width: `${score}%` }} />
-                          </div>
-                        </div>
-                      </td>
-                      <td>
-                        <ApprovalStatusBadge status={r.approval_status} currentLevel={r.current_approval_level} requiredLevels={r.required_approval_levels} />
-                      </td>
-                      <td className="text-xs text-[#8da5d6] max-w-xs truncate">{r.summary}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

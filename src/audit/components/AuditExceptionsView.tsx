@@ -190,9 +190,6 @@ export const AuditExceptionsView: React.FC<AuditExceptionsViewProps> = ({
             </div>
             <div>
               <h2 className="p3-font-display text-base font-bold text-white">Audit Exceptions Queue</h2>
-              <p className="text-xs text-[#8da5d6] mt-0.5">
-                Deduplicated per audit run — group or inspect duplicate keys, unknown parties, out-of-range rates, and scan flags.
-              </p>
             </div>
           </div>
           <span className="text-xs text-[#5b76aa] tabular-nums">
@@ -290,7 +287,7 @@ export const AuditExceptionsView: React.FC<AuditExceptionsViewProps> = ({
                 </div>
 
                 {isExpanded && (
-                  <div className="px-5 pb-5 space-y-3 border-t border-[var(--p3-line)] pt-4 bg-[rgba(5,10,24,0.35)]">
+                  <div className="px-5 pb-5 space-y-3 border-t border-[var(--p3-line)] pt-4 bg-[var(--p3-well)]">
                     {openIds.length > 1 && (
                       <div className="flex flex-col sm:flex-row gap-2 pb-1">
                         <input

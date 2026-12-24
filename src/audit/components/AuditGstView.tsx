@@ -5,7 +5,7 @@ import type { AuditGstRecord } from '../types';
 import { exportGstRecordsCsv } from '../lib/auditExport';
 import { AuditStatusBadge, statusTone } from './AuditStatusBadge';
 import { RadialProgress, SegmentedStatusBar } from './AuditVisuals';
-import { mapGstRowAliases, parseGstJsonPayload, parseGstWorkbook, type ParsedGstResult } from '../../../shared/gstParse.mjs';
+import { parseGstJsonPayload, parseGstWorkbook, type ParsedGstResult } from '../../../shared/gstParse.mjs';
 
 interface AuditGstViewProps {
   planTier: string;
@@ -52,9 +52,6 @@ export const AuditGstView: React.FC<AuditGstViewProps> = ({
     recipientGstin: '',
   });
   const [parseError, setParseError] = useState('');
-  const [csvInput, setCsvInput] = useState(
-    'invoice_number,counterparty_gstin,taxable_value,tax_amount,total_value\nINV-9001,27AABCA1234F1Z5,423729,76271,500000'
-  );
   const [result, setResult] = useState<{
     summary?: { total: number; matched: number; different: number; missing: number };
     records?: AuditGstRecord[];
@@ -111,25 +108,14 @@ export const AuditGstView: React.FC<AuditGstViewProps> = ({
 
   const handleRun = async (e: React.FormEvent) => {
     e.preventDefault();
-    let records: Array<Record<string, unknown>> = uploadedRecords;
-
-    if (records.length === 0) {
-      const lines = csvInput.trim().split(/\r?\n/).filter(Boolean);
-      if (lines.length < 2) return;
-      const headers = lines[0].split(',').map((h) => h.trim());
-      records = lines.slice(1).map((line) => {
-        const cols = line.split(',');
-        const obj: Record<string, string> = {};
-        headers.forEach((h, i) => {
-          obj[h] = (cols[i] || '').trim();
-        });
-        return mapGstRowAliases(obj);
-      });
+    if (uploadedRecords.length === 0) {
+      setParseError('Please upload a GSTR-2B / GSTR-1 file first.');
+      return;
     }
 
     setBusy(true);
     try {
-      const res = await onReconcile({ returnType, filingPeriod, sourceMethod: 'monthly_upload', records });
+      const res = await onReconcile({ returnType, filingPeriod, sourceMethod: 'monthly_upload', records: uploadedRecords });
       if (res) {
         setResult(res);
         await onRefreshHistory();
@@ -151,7 +137,7 @@ export const AuditGstView: React.FC<AuditGstViewProps> = ({
           <FileSpreadsheet className="w-5 h-5 text-emerald-400" />
           <div>
             <h2 className="text-sm font-semibold text-white">GST Cross-Check (India — GSTR-2B / GSTR-1)</h2>
-            <p className="text-xs text-slate-400">Upload a GSTR-2B / GSTR-1 portal JSON, CSV, or Excel file (or paste CSV) to reconcile against audited P3 invoices.</p>
+            <p className="text-xs text-slate-400">Upload a GSTR-2B / GSTR-1 portal JSON, CSV, or Excel file to reconcile against audited P3 invoices.</p>
           </div>
         </div>
 
@@ -197,21 +183,14 @@ export const AuditGstView: React.FC<AuditGstViewProps> = ({
                 }}
                 className="text-slate-400 hover:text-white underline shrink-0"
               >
-                Clear file & use CSV text
+                Clear file
               </button>
             </div>
           )}
         </div>
 
-        {uploadedRecords.length === 0 && (
-          <div className="text-xs">
-            <label className="block text-slate-400 mb-1">Or paste GST Return Rows (CSV)</label>
-            <textarea rows={3} value={csvInput} onChange={(e) => setCsvInput(e.target.value)} className="liquid-glass-input w-full rounded-lg px-3 py-2 font-mono" />
-          </div>
-        )}
-
         <div className="flex justify-end">
-          <button type="submit" disabled={busy} className="glass-btn-primary px-4 py-2 rounded-lg text-xs font-semibold">
+          <button type="submit" disabled={busy || uploadedRecords.length === 0} className="glass-btn-primary px-4 py-2 rounded-lg text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed">
             {busy ? 'Reconciling…' : 'Run GST Cross-Check'}
           </button>
         </div>
