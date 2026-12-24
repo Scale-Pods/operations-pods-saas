@@ -18,6 +18,21 @@ function getServerSupabase() {
   return serverClient;
 }
 
+function getAuthSupabase() {
+  const { url } = supabaseConfig();
+  const anonKey = (process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || '').trim();
+  if (!anonKey) {
+    throw new Error('Server requires SUPABASE_ANON_KEY or VITE_SUPABASE_ANON_KEY in .env.');
+  }
+  return createClient(url, anonKey, {
+    auth: {
+      autoRefreshToken: false,
+      persistSession: false,
+      detectSessionInUrl: false,
+    },
+  });
+}
+
 function getMetaEnv() {
   const appId = (process.env.META_APP_ID || '2427805791308019').trim();
   const appSecret = (process.env.META_APP_SECRET || '').trim();
@@ -276,7 +291,8 @@ export async function handleMetaRequest(req, res, pathOverride = null) {
       if (!email || !password) {
         return sendJson(res, 400, { success: false, error: 'Email and password are required.' });
       }
-      const { data, error: signInErr } = await supabase.auth.signInWithPassword({ email, password });
+      const authClient = getAuthSupabase();
+      const { data, error: signInErr } = await authClient.auth.signInWithPassword({ email, password });
       if (signInErr || !data?.session?.access_token) {
         return sendJson(res, 401, {
           success: false,
