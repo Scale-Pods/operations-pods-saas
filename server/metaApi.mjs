@@ -160,6 +160,96 @@ async function fetchMetaGraph(url, options = {}) {
   }
 }
 
+async function fetchAllMetaPages(userAccessToken, env) {
+  const pages = [];
+  let nextUrl = `https://graph.facebook.com/${env.graphApiVersion}/me/accounts?fields=id,name,access_token,tasks`;
+  let pageIndex = 0;
+
+  while (nextUrl) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), META_FETCH_TIMEOUT_MS);
+    let status = 0;
+    let data = {};
+    try {
+      const response = await fetch(nextUrl, {
+        headers: { Authorization: `Bearer ${userAccessToken}` },
+        signal: controller.signal,
+      });
+      status = response.status;
+      data = await response.json().catch(() => ({}));
+      const sanitizedData = {
+        ...data,
+        data: Array.isArray(data?.data)
+          ? data.data.map(({ access_token: _tok, ...rest }) => rest)
+          : data?.data,
+      };
+      console.info(`[meta/me/accounts] page=${pageIndex} status=${status} response=`, JSON.stringify(sanitizedData));
+      if (!response.ok || data?.error) {
+        const msg = data?.error?.message || `Meta Graph API error (${status})`;
+        const err = new Error(msg);
+        err.statusCode = status >= 400 && status < 500 ? status : 502;
+        err.metaCode = data?.error?.code;
+        err.metaSubcode = data?.error?.error_subcode;
+        throw err;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (Array.isArray(data?.data)) {
+      pages.push(...data.data);
+    }
+    nextUrl = data?.paging?.next || null;
+    pageIndex += 1;
+  }
+
+  let debugData = null;
+  if (env.appId && env.appSecret) {
+    try {
+      const debugUrl = new URL(`https://graph.facebook.com/${env.graphApiVersion}/debug_token`);
+      debugUrl.searchParams.set('input_token', userAccessToken);
+      debugUrl.searchParams.set('access_token', `${env.appId}|${env.appSecret}`);
+      const dbg = await fetchMetaGraph(debugUrl.toString());
+      debugData = dbg?.data || null;
+      console.info(
+        '[meta/debug_token]',
+        JSON.stringify({
+          scopes: debugData?.scopes || [],
+          granular_scopes: debugData?.granular_scopes || [],
+        })
+      );
+    } catch (dbgErr) {
+      console.warn('[meta/debug_token] failed:', dbgErr?.message || dbgErr);
+    }
+  }
+
+  if (pages.length === 0 && Array.isArray(debugData?.granular_scopes)) {
+    const targetIds = Array.from(
+      new Set(
+        debugData.granular_scopes
+          .flatMap((gs) => (Array.isArray(gs?.target_ids) ? gs.target_ids : []))
+          .map((id) => String(id).trim())
+          .filter(Boolean)
+      )
+    );
+    for (const targetId of targetIds) {
+      try {
+        const pageUrl = `https://graph.facebook.com/${env.graphApiVersion}/${encodeURIComponent(targetId)}?fields=id,name,access_token`;
+        const pageObj = await fetchMetaGraph(pageUrl, {
+          headers: { Authorization: `Bearer ${userAccessToken}` },
+        });
+        if (pageObj?.id) {
+          pages.push(pageObj);
+        }
+      } catch (pageErr) {
+        console.warn(`[meta/granular_scopes] Failed to fetch page ${targetId}:`, pageErr?.message || pageErr);
+      }
+    }
+  }
+
+  return pages;
+}
+
 export async function handleMetaRequest(req, res, pathOverride = null) {
   const url = new URL(req.url || '/', 'http://localhost');
   const path = pathOverride || url.pathname;
@@ -235,7 +325,7 @@ export async function handleMetaRequest(req, res, pathOverride = null) {
       authUrl.searchParams.set('client_id', env.appId);
       authUrl.searchParams.set('redirect_uri', env.redirectUri);
       authUrl.searchParams.set('state', state);
-      authUrl.searchParams.set('scope', 'pages_show_list,pages_manage_metadata,pages_messaging');
+      authUrl.searchParams.set('scope', 'pages_show_list,pages_manage_metadata,pages_messaging,business_management');
       authUrl.searchParams.set('response_type', 'code');
 
       return sendJson(res, 200, {
@@ -338,20 +428,16 @@ export async function handleMetaRequest(req, res, pathOverride = null) {
       }
 
       const userAccessToken = decryptToken(stateRow.encrypted_user_access_token, env.encryptionKey);
-      const pagesUrl = `https://graph.facebook.com/${env.graphApiVersion}/me/accounts?fields=id,name,access_token,tasks`;
-      const pagesData = await fetchMetaGraph(pagesUrl, {
-        headers: { Authorization: `Bearer ${userAccessToken}` },
+      const pages = await fetchAllMetaPages(userAccessToken, env);
+
+      return sendJson(res, 200, {
+        success: true,
+        pages: pages.map((p) => ({
+          id: String(p.id),
+          name: String(p.name || 'Unnamed Page'),
+          tasks: Array.isArray(p.tasks) ? p.tasks : [],
+        })),
       });
-
-      const pages = Array.isArray(pagesData?.data)
-        ? pagesData.data.map((p) => ({
-            id: String(p.id),
-            name: String(p.name || 'Unnamed Page'),
-            tasks: Array.isArray(p.tasks) ? p.tasks : [],
-          }))
-        : [];
-
-      return sendJson(res, 200, { success: true, pages });
     }
 
     // 5. POST /api/meta/connect-page
@@ -385,12 +471,9 @@ export async function handleMetaRequest(req, res, pathOverride = null) {
       }
 
       const userAccessToken = decryptToken(stateRow.encrypted_user_access_token, env.encryptionKey);
-      const pagesUrl = `https://graph.facebook.com/${env.graphApiVersion}/me/accounts?fields=id,name,access_token,tasks`;
-      const pagesData = await fetchMetaGraph(pagesUrl, {
-        headers: { Authorization: `Bearer ${userAccessToken}` },
-      });
+      const allPages = await fetchAllMetaPages(userAccessToken, env);
 
-      const matchedPage = (pagesData?.data || []).find((p) => String(p.id) === pageId);
+      const matchedPage = allPages.find((p) => String(p.id) === pageId);
       if (!matchedPage || !matchedPage.access_token) {
         return sendJson(res, 403, {
           success: false,

@@ -96,11 +96,30 @@ export const App: React.FC = () => {
   const [plan, setPlan] = useState<PlanTier>('growth');
   const { theme, toggleTheme } = useCrrTheme();
   const [activeTab, setActiveTab] = useState<'pipeline' | 'customers' | 'sheets' | 'quotes' | 'tenants'>('sheets');
-  const [activeModule, setActiveModule] = useState<string>('m1_p1');
-  const [activeP2Tab, setActiveP2Tab] = useState<P2Tab>('overview');
+  const [activeModule, setActiveModule] = useState<string>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return params.has('meta_oauth') ? 'm1_p2' : 'm1_p1';
+    } catch {
+      return 'm1_p1';
+    }
+  });
+  const [activeP2Tab, setActiveP2Tab] = useState<P2Tab>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return params.has('meta_oauth') ? 'settings' : 'overview';
+    } catch {
+      return 'overview';
+    }
+  });
   const [p2Orgs, setP2Orgs] = useState<CcOrganisation[]>([]);
   const [activeP2OrgId, setActiveP2OrgId] = useState<string>(() => {
     try {
+      const params = new URLSearchParams(window.location.search);
+      const orgFromUrl = params.get('organisationId');
+      if (params.has('meta_oauth') && orgFromUrl) {
+        return orgFromUrl;
+      }
       return localStorage.getItem('p2_active_org_id') || '';
     } catch {
       return '';
