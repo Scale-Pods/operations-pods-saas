@@ -44,7 +44,7 @@ const VALID_URGENCIES = new Set(['low', 'medium', 'high', 'urgent']);
 // AI model used for ticket analysis. Override with the ANTHROPIC_MODEL env var.
 const AI_MODEL = process.env.ANTHROPIC_MODEL || 'claude-haiku-5-5';
 // Ticket sources staff / workflows may use (cc_tickets_source_channel_check must allow these).
-const VALID_SOURCE_CHANNELS = new Set(['email', 'whatsapp']);
+const VALID_SOURCE_CHANNELS = new Set(['email', 'whatsapp', 'messenger']);
 const MANAGER_ROLES = ['owner', 'admin', 'manager'];
 
 function requireOrgId(payload) {
@@ -618,6 +618,27 @@ async function processNewTicketFlow(client, organisationId, ticketId) {
   return result;
 }
 
+const AI_DEFAULT_THRESHOLDS = { minConfidence: 0.8, minSimilarity: 0.4 };
+const KB_COVERAGE_THRESHOLD = 0.4;
+
+function parseDays(raw) {
+  const n = Math.floor(Number(raw));
+  return n === 7 || n === 30 || n === 90 ? n : 30;
+}
+
+function sinceIsoFor(days) {
+  return new Date(Date.now() - days * 86400000).toISOString();
+}
+
+function tally(values) {
+  const out = {};
+  for (const v of values) {
+    const k = String(v ?? 'unknown');
+    out[k] = (out[k] || 0) + 1;
+  }
+  return out;
+}
+
 export async function runCcAction(payload = {}) {
   try {
     const { action } = payload;
@@ -704,65 +725,31 @@ export async function runCcAction(payload = {}) {
 
     switch (action) {
       case 'dashboardStats': {
-        const countBy = async (col, val) => {
-          let q = client
-            .from('cc_tickets')
-            .select('id', { count: 'exact', head: true })
-            .eq('organisation_id', organisationId);
-          if (col && val) q = q.eq(col, val);
-          const { count, error } = await q;
-          if (error) throw new Error(error.message);
-          return count || 0;
-        };
+        const { data: rows, error } = await client.from('cc_tickets')
+          .select('status, priority').eq('organisation_id', organisationId).limit(20000);
+        if (error) throw new Error(error.message);
 
-        const [
-          total,
-          open,
-          inProgress,
-          pending,
-          resolvedOnly,
-          closedOnly,
-          low,
-          medium,
-          high,
-          urgent,
-        ] = await Promise.all([
-          countBy(),
-          countBy('status', 'open'),
-          countBy('status', 'in_progress'),
-          countBy('status', 'pending'),
-          countBy('status', 'resolved'),
-          countBy('status', 'closed'),
-          countBy('priority', 'low'),
-          countBy('priority', 'medium'),
-          countBy('priority', 'high'),
-          countBy('priority', 'urgent'),
-        ]);
+        const list = rows || [];
+        const st = tally(list.map((r) => r.status));
+        const pr = tally(list.map((r) => r.priority));
+        const sum = (keys) => keys.reduce((a, k) => a + (st[k] || 0), 0);
 
-        return {
-          success: true,
-          data: {
-            total,
-            open,
-            inProgress,
-            pending,
-            resolved: resolvedOnly + closedOnly,
-            urgentOrHigh: urgent + high,
-            statusDistribution: {
-              open,
-              in_progress: inProgress,
-              pending,
-              resolved: resolvedOnly,
-              closed: closedOnly,
-            },
-            priorityDistribution: {
-              low,
-              medium,
-              high,
-              urgent,
-            },
+        const open = sum(['submitted', 'ai_analysis', 'unassigned', 'assigned', 'open', 'reopened']);
+        const inProgress = sum(['acknowledged', 'in_progress', 'escalated']);
+        const pending = sum(['pending', 'waiting_for_customer']);
+
+        return { success: true, data: {
+          total: list.length, open, inProgress, pending,
+          resolved: (st.resolved || 0) + (st.closed || 0),
+          urgentOrHigh: (pr.urgent || 0) + (pr.high || 0),
+          statusDistribution: st,
+          priorityDistribution: {
+            low: pr.low || 0,
+            medium: pr.medium || 0,
+            high: pr.high || 0,
+            urgent: pr.urgent || 0
           },
-        };
+        } };
       }
 
       case 'recentTickets': {
@@ -929,7 +916,12 @@ export async function runCcAction(payload = {}) {
       }
 
       case 'addTicketReply': {
-        const validChannel = payload.channel === 'whatsapp' ? 'whatsapp' : 'email';
+        const validChannel =
+          payload.channel === 'whatsapp'
+            ? 'whatsapp'
+            : payload.channel === 'messenger'
+            ? 'messenger'
+            : 'email';
         // Saved as 'queued' so the outbound-send workflow can pick it up.
         const { data, error } = await client
           .from('cc_ticket_messages')
@@ -1092,7 +1084,12 @@ export async function runCcAction(payload = {}) {
       }
 
       case 'addInternalNote': {
-        const validChannel = payload.channel === 'whatsapp' ? 'whatsapp' : 'email';
+        const validChannel =
+          payload.channel === 'whatsapp'
+            ? 'whatsapp'
+            : payload.channel === 'messenger'
+            ? 'messenger'
+            : 'email';
         // direction 'internal' guarantees the send workflow never delivers a private note.
         const { data, error } = await client
           .from('cc_ticket_messages')
@@ -1134,7 +1131,7 @@ export async function runCcAction(payload = {}) {
         const sourceRaw = String(input.sourceChannel || '').trim().toLowerCase();
         const normalizedSourceChannel = VALID_SOURCE_CHANNELS.has(sourceRaw) ? sourceRaw : 'email';
         const sourceChannelLabel =
-          { email: 'Email', whatsapp: 'WhatsApp'}[normalizedSourceChannel];
+          { email: 'Email', whatsapp: 'WhatsApp', messenger: 'Facebook Messenger' }[normalizedSourceChannel];
 
         const ticketPriority = input.priority || 'medium';
         // const sla = await computeSlaDates(client, organisationId, ticketPriority);
@@ -2100,6 +2097,22 @@ export async function runCcAction(payload = {}) {
         };
         const name = cleanText(input.company_name || input.organisation_name);
         if (name) update.organisation_name = name;
+        if (input.industryPackId !== undefined) {
+          const packId = cleanText(input.industryPackId);
+          if (packId) {
+            const { data: pack, error: packErr } = await client
+              .from('cc_industry_packs')
+              .select('id')
+              .eq('id', packId)
+              .eq('status', 'published')
+              .maybeSingle();
+            if (packErr) throw new Error(packErr.message);
+            if (!pack) throw new Error('Selected industry pack not found or not published.');
+            update.industry_pack_id = pack.id;
+          } else {
+            update.industry_pack_id = null;
+          }
+        }
         const { data, error } = await client
           .from('cc_organisations')
           .update(update)
@@ -2667,6 +2680,200 @@ export async function runCcAction(payload = {}) {
         });
 
         return { success: true, data: article };
+      }
+
+      case 'getAiScorecard': {
+        const days = parseDays(payload.days);
+        const { data, error } = await client.rpc('cc_ai_scorecard', {
+          p_org: organisationId, p_since: sinceIsoFor(days), p_count_repeat_contacts: true,
+        });
+        if (error) throw new Error(error.message);
+        const s = data || {};
+        const n = (v) => (v === null || v === undefined ? null : Number(v));
+        const total = Number(s.total) || 0;
+        const aiResolved = Number(s.ai_resolved) || 0;
+        return { success: true, data: {
+          periodDays: days,
+          total,
+          aiResolved,
+          aiPending: Number(s.ai_pending) || 0,
+          humanResolved: Number(s.human_resolved) || 0,
+          escalated: Number(s.escalated) || 0,
+          open: Number(s.open) || 0,
+          autonomousResolutionRate: total > 0 ? Math.round((aiResolved / total) * 1000) / 10 : null,
+          avgFirstResponseMinutes: n(s.avg_first_response_minutes),
+          avgResolutionMinutes: n(s.avg_resolution_minutes),
+          avgResolutionMinutesAi: n(s.avg_resolution_minutes_ai),
+          avgResolutionMinutesHuman: n(s.avg_resolution_minutes_human),
+        } };
+      }
+
+      case 'getAutonomySummary': {
+        const days = parseDays(payload.days);
+        const since = sinceIsoFor(days);
+
+        const draftCount = async (decisions, statuses) => {
+          let q = client.from('cc_kb_draft_replies').select('id', { count: 'exact', head: true })
+            .eq('organisation_id', organisationId).gte('created_at', since);
+          if (decisions) q = q.in('rag_meta->>decision', decisions);
+          if (statuses) q = q.in('status', statuses);
+          const { count, error } = await q;
+          if (error) throw new Error(error.message);
+          return count || 0;
+        };
+
+        const [high, mediumReview, mediumFallback, pendingReview, approved, rejected] = await Promise.all([
+          draftCount(['auto_send'], ['sent']),
+          draftCount(['review']),
+          draftCount(['auto_send'], ['pending_review', 'approved', 'rejected', 'failed']),
+          draftCount(['review', 'auto_send'], ['pending_review']),
+          draftCount(['review'], ['approved', 'sent']),
+          draftCount(['review', 'auto_send'], ['rejected']),
+        ]);
+
+        const { data: gaps, error: gErr } = await client.from('cc_kb_gaps').select('reason')
+          .eq('organisation_id', organisationId).gte('created_at', since).limit(5000);
+        if (gErr) throw new Error(gErr.message);
+
+        const { data: reviews, error: rErr } = await client.from('cc_kb_draft_replies').select('rag_meta, created_at')
+          .eq('organisation_id', organisationId).gte('created_at', since)
+          .in('rag_meta->>decision', ['review']).order('created_at', { ascending: false }).limit(1000);
+        if (rErr) throw new Error(rErr.message);
+
+        const reasonList = [];
+        for (const r of reviews || []) {
+          const arr = r.rag_meta?.review_reasons;
+          if (Array.isArray(arr)) reasonList.push(...arr);
+        }
+
+        const topReviewReasons = Object.entries(tally(reasonList)).sort((a, b) => b[1] - a[1]).slice(0, 5)
+          .map(([reason, count]) => ({ reason, count }));
+
+        const t = (reviews || []).map((r) => r.rag_meta?.thresholds).find(Boolean) || {};
+
+        return { success: true, data: {
+          periodDays: days,
+          high: { count: high },
+          medium: { count: mediumReview + mediumFallback, pendingReview, approved, rejected },
+          low: { count: (gaps || []).length, byReason: tally((gaps || []).map((g) => g.reason)) },
+          topReviewReasons,
+          thresholds: {
+            minConfidence: Number(t.min_confidence) || AI_DEFAULT_THRESHOLDS.minConfidence,
+            minSimilarity: Number(t.min_similarity) || AI_DEFAULT_THRESHOLDS.minSimilarity,
+          },
+        } };
+      }
+
+      case 'getKbCoverage': {
+        const days = parseDays(payload.days);
+        const since = sinceIsoFor(days);
+
+        const { data: org, error: oErr } = await client.from('cc_organisations')
+          .select('industry').eq('id', organisationId).maybeSingle();
+        if (oErr) throw new Error(oErr.message);
+
+        const orgIndustry = String(org?.industry || '').toLowerCase().trim();
+
+        let keys = [];
+        const { data: kRows, error: kErr } = await client.from('cc_industry_questions')
+          .select('industry').eq('is_active', true);
+        if (kErr && kErr.code !== '42P01') throw new Error(kErr.message);
+        if (!kErr) keys = [...new Set((kRows || []).map((r) => r.industry))];
+
+        const matched = orgIndustry ? keys.filter((k) => orgIndustry.includes(k) || k.includes(orgIndustry)) : [];
+
+        if (matched.length) {
+          let rows = [];
+
+          for (const key of matched) {
+            const { data, error } = await client.rpc('cc_kb_coverage', {
+              p_org: organisationId, p_industry: key, p_threshold: KB_COVERAGE_THRESHOLD,
+            });
+            if (error) throw new Error(error.message);
+            rows = rows.concat(data || []);
+          }
+
+          const covered = rows.filter((r) => r.covered).length;
+          const total = rows.length;
+
+          return { success: true, data: {
+            mode: 'industry', industry: matched.join(' + '),
+            score: total ? Math.round((covered / total) * 100) : null,
+            covered, total,
+            missing: rows.filter((r) => !r.covered)
+              .sort((a, b) => (b.best_similarity ?? 0) - (a.best_similarity ?? 0))
+              .map((r) => ({
+                id: r.question_id,
+                question: r.question,
+                category: r.category,
+                bestSimilarity: r.best_similarity === null ? null : Number(r.best_similarity)
+              })),
+            note: null,
+          } };
+        }
+
+        // Fallback: real customer questions (answered drafts vs open KB gaps)
+        const coveredRes = await client.from('cc_kb_draft_replies').select('id', { count: 'exact', head: true })
+          .eq('organisation_id', organisationId).gte('created_at', since);
+        if (coveredRes.error) throw new Error(coveredRes.error.message);
+
+        const gapsRes = await client.from('cc_kb_gaps').select('id, question, top_similarity')
+          .eq('organisation_id', organisationId).eq('status', 'open').gte('created_at', since)
+          .order('created_at', { ascending: false }).limit(50);
+        if (gapsRes.error) throw new Error(gapsRes.error.message);
+
+        const covered = coveredRes.count || 0;
+        const missing = gapsRes.data || [];
+        const total = covered + missing.length;
+
+        return { success: true, data: {
+          mode: 'live', industry: orgIndustry || null,
+          score: total ? Math.round((covered / total) * 100) : null,
+          covered, total,
+          missing: missing.map((g) => ({
+            id: g.id,
+            question: g.question,
+            category: null,
+            bestSimilarity: g.top_similarity === null ? null : Number(g.top_similarity)
+          })),
+          note: orgIndustry
+            ? `No question pack for "${orgIndustry}" yet.`
+            : 'Set an industry on the organisation to enable industry questions.',
+        } };
+      }
+
+      case 'getIndustryPacks': {
+        const { data, error } = await client
+          .from('cc_industry_packs')
+          .select('id, industry_key, name, description')
+          .eq('status', 'published')
+          .order('name', { ascending: true });
+        if (error) throw new Error(error.message);
+        return { success: true, data: data || [] };
+      }
+
+      case 'setOrganisationIndustryPack': {
+        const packId = cleanText(payload.packId);
+        let nextPackId = null;
+        if (packId) {
+          const { data: pack, error: packErr } = await client
+            .from('cc_industry_packs')
+            .select('id')
+            .eq('id', packId)
+            .eq('status', 'published')
+            .maybeSingle();
+          if (packErr) throw new Error(packErr.message);
+          if (!pack) throw new Error('Selected industry pack not found or not published.');
+          nextPackId = pack.id;
+        }
+        const { data, error } = await client
+          .from('cc_organisations')
+          .update({ industry_pack_id: nextPackId, updated_at: new Date().toISOString() })
+          .eq('id', organisationId)
+          .select('*')
+          .single();
+        if (error) throw new Error(friendlyDbError(error, 'Failed to update industry pack.'));
+        return { success: true, data: toApiOrg(data) };
       }
 
       default:

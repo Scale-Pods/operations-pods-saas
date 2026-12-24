@@ -1,4 +1,4 @@
-﻿import React from 'react';
+﻿import React, { useState, useEffect, useRef } from 'react';
 import {
   X,
   Layers,
@@ -17,9 +17,12 @@ import {
   CalendarClock,
   Megaphone,
   Settings,
+  Check,
+  ChevronDown,
+  Plus,
 } from 'lucide-react';
 import { PlanTier } from '../types';
-import { P2Tab } from '../types/customerCare';
+import { CcOrganisation, P2Tab } from '../types/customerCare';
 import { ProductSwitcher } from './ProductSwitcher';
 
 const RECEIVABLES_RECOVERY_URL = 'https://scale-pods-receivables-recovery-saa.vercel.app/';
@@ -44,6 +47,12 @@ interface SidebarProps {
   sheetsCount: number;
   quoteCount: number;
   orgName: string;
+  p2Orgs?: CcOrganisation[];
+  activeP2OrgId?: string;
+  p2OrgsLoading?: boolean;
+  p2OrgsError?: string | null;
+  onP2OrgSelect?: (id: string) => void;
+  onP2AddOrg?: () => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -63,8 +72,30 @@ export const Sidebar: React.FC<SidebarProps> = ({
   customerCount,
   sheetsCount,
   quoteCount,
-  orgName
+  orgName,
+  p2Orgs = [],
+  activeP2OrgId,
+  p2OrgsLoading = false,
+  p2OrgsError = null,
+  onP2OrgSelect,
+  onP2AddOrg,
 }) => {
+  const [orgMenuOpen, setOrgMenuOpen] = useState(false);
+  const orgMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!orgMenuOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (orgMenuRef.current && !orgMenuRef.current.contains(e.target as Node)) {
+        setOrgMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [orgMenuOpen]);
+
+  const activeP2Org = p2Orgs.find((o) => o.id === activeP2OrgId);
+  const headerOrgName = activeModule === 'm1_p2' ? (activeP2Org?.company_name || 'No organization yet') : (orgName || 'No organization yet');
   const groups: { label: string; items: { tab: CrrTab; label: string; icon: React.ElementType; count?: number }[] }[] = [
     {
       label: 'Sales',
@@ -114,7 +145,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
             <div className="min-w-0">
               <p className="text-sm font-bold text-white leading-tight">Operations Pod</p>
-              <p className="text-xs text-slate-400 truncate">{orgName || 'No organization yet'}</p>
+              <p className="text-xs text-slate-400 truncate">{headerOrgName}</p>
             </div>
           </div>
           <button type="button" onClick={onClose} aria-label="Close navigation" className="btn-ghost p-1.5 lg:hidden">
@@ -151,21 +182,85 @@ export const Sidebar: React.FC<SidebarProps> = ({
               ].map(({ id, label, icon: Icon }) => {
                 const active = activeP2Tab === id;
                 return (
-                  <button
-                    key={id}
-                    type="button"
-                    aria-current={active ? 'page' : undefined}
-                    onClick={() => {
-                      onP2TabSelect(id);
-                      onClose();
-                    }}
-                    className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
-                      active ? 'bg-indigo-500/15 text-cyan-300' : 'text-slate-300 hover:bg-[var(--raised)] hover:text-white'
-                    }`}
-                  >
-                    <Icon className="w-4 h-4" />
-                    <span className="flex-1 text-left">{label}</span>
-                  </button>
+                  <React.Fragment key={id}>
+                    {id === 'settings' && (
+                      <div ref={orgMenuRef} className="relative">
+                        <button
+                          type="button"
+                          onClick={() => setOrgMenuOpen((prev) => !prev)}
+                          aria-expanded={orgMenuOpen}
+                          className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors text-slate-300 hover:bg-[var(--raised)] hover:text-white"
+                        >
+                          <Building2 className="w-4 h-4 shrink-0" />
+                          <span className="flex-1 text-left truncate">
+                            Organisation
+                          </span>
+                          <ChevronDown className={`w-3.5 h-3.5 shrink-0 transition-transform ${orgMenuOpen ? 'rotate-180' : ''}`} />
+                        </button>
+
+                        {orgMenuOpen && (
+                          <div className="mt-1 rounded-lg border border-[var(--line)] bg-[var(--surface)] shadow-lg py-1 z-20">
+                            {p2OrgsLoading ? (
+                              <div className="px-3 py-2 text-xs text-slate-400">Loading organisations...</div>
+                            ) : p2OrgsError ? (
+                              <div className="px-3 py-2 text-xs text-rose-400">{p2OrgsError}</div>
+                            ) : p2Orgs.length === 0 ? (
+                              <div className="px-3 py-2 text-xs text-slate-400">No organisations yet</div>
+                            ) : (
+                              <div className="max-h-48 overflow-y-auto">
+                                {p2Orgs.map((org) => {
+                                  const isSelected = org.id === activeP2OrgId;
+                                  return (
+                                    <button
+                                      key={org.id}
+                                      type="button"
+                                      onClick={() => {
+                                        onP2OrgSelect?.(org.id);
+                                        setOrgMenuOpen(false);
+                                        onClose();
+                                      }}
+                                      className="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-left text-slate-300 hover:bg-[var(--raised)] hover:text-white transition-colors"
+                                    >
+                                      <span className="flex-1 truncate">{org.company_name}</span>
+                                      {isSelected && <Check className="w-3.5 h-3.5 text-cyan-300 shrink-0" />}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                            <div className="border-t border-[var(--line)] mt-1 pt-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOrgMenuOpen(false);
+                                  onP2AddOrg?.();
+                                  onClose();
+                                }}
+                                className="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-left text-cyan-300 hover:bg-[var(--raised)] transition-colors"
+                              >
+                                <Plus className="w-3.5 h-3.5 shrink-0" />
+                                <span>Add organisation</span>
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      aria-current={active ? 'page' : undefined}
+                      onClick={() => {
+                        onP2TabSelect(id);
+                        onClose();
+                      }}
+                      className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
+                        active ? 'bg-indigo-500/15 text-cyan-300' : 'text-slate-300 hover:bg-[var(--raised)] hover:text-white'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4" />
+                      <span className="flex-1 text-left">{label}</span>
+                    </button>
+                  </React.Fragment>
                 );
               })}
             </div>

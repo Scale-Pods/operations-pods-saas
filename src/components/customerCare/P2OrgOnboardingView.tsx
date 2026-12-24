@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Building2, CheckCircle2, AlertCircle, ArrowRight } from 'lucide-react';
-import { CcOrganisation } from '../../types/customerCare';
+import { CcIndustryPack, CcOrganisation } from '../../types/customerCare';
 import {
   createP2Organisation,
+  fetchIndustryPacks,
   updateP2OrganisationOnboarding,
 } from '../../lib/customerCareApi';
 
@@ -20,6 +21,8 @@ export const P2OrgOnboardingView: React.FC<P2OrgOnboardingViewProps> = ({
 }) => {
   const [companyName, setCompanyName] = useState(existingOrg?.company_name || '');
   const [industry, setIndustry] = useState(existingOrg?.industry || '');
+  const [industryPackId, setIndustryPackId] = useState(existingOrg?.industry_pack_id || '');
+  const [packs, setPacks] = useState<CcIndustryPack[]>([]);
   const [contactName, setContactName] = useState(existingOrg?.contact_name || '');
   const [contactPhone, setContactPhone] = useState(existingOrg?.contact_phone || '');
   const [address, setAddress] = useState(existingOrg?.address || '');
@@ -29,6 +32,20 @@ export const P2OrgOnboardingView: React.FC<P2OrgOnboardingViewProps> = ({
   const [supportEmail, setSupportEmail] = useState(existingOrg?.support_email || '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchIndustryPacks(existingOrg?.id || desiredOrgId || '')
+      .then((data) => {
+        if (!cancelled) setPacks(data || []);
+      })
+      .catch(() => {
+        // ignore pack load errors during onboarding
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [existingOrg?.id, desiredOrgId]);
 
   const handleSave = async (complete: boolean) => {
     setError(null);
@@ -42,6 +59,7 @@ export const P2OrgOnboardingView: React.FC<P2OrgOnboardingViewProps> = ({
         id: existingOrg ? undefined : desiredOrgId || undefined,
         company_name: companyName,
         industry,
+        industryPackId: industryPackId || null,
         contact_name: contactName,
         contact_phone: contactPhone,
         address,
@@ -110,6 +128,26 @@ export const P2OrgOnboardingView: React.FC<P2OrgOnboardingViewProps> = ({
             placeholder="e.g. SaaS, Manufacturing"
             className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm"
           />
+        </div>
+        <div>
+          <label className="block text-xs font-medium text-slate-300 mb-1.5">
+            Industry Intelligence Pack
+          </label>
+          <select
+            value={industryPackId}
+            onChange={(e) => setIndustryPackId(e.target.value)}
+            className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm"
+          >
+            <option value="">None</option>
+            {packs.map((pack) => (
+              <option key={pack.id} value={pack.id}>
+                {pack.name}
+              </option>
+            ))}
+          </select>
+          <p className="mt-1.5 text-[11px] text-slate-400">
+            Maintained by ScalePods. Used only when your Knowledge Base has no answer. Answers from it are always reviewed by your team before being sent.
+          </p>
         </div>
         <div>
           <label className="block text-xs font-medium text-slate-300 mb-1.5">

@@ -22,6 +22,7 @@ import {
   runAuditTestWebhook
 } from './auditData.mjs';
 import { attachAdminMiddleware } from './adminApi.mjs';
+import { handleMetaRequest } from './metaApi.mjs';
 import { P4_ROUTES } from './p4Data.mjs';
 
 const CRR_ROUTES = {
@@ -110,6 +111,11 @@ export async function handleApi(req, res) {
     // The admin routes expect the URL without their mount prefix, as in the dev server
     req.url = path.slice('/api/admin'.length) + url.search;
     return adminHandler(req, res, () => send(res, 404, { success: false, error: 'Not found' }));
+  }
+
+  if (path.startsWith('/api/meta/') || path.startsWith('/api/integrations/meta/')) {
+    req.url = path + url.search;
+    return handleMetaRequest(req, res, path);
   }
 
   const handler = CRR_ROUTES[path];

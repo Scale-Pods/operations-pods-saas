@@ -171,9 +171,11 @@ export const P2CustomerCareShell: React.FC<P2CustomerCareShellProps> = ({
       {effectiveOrgId && activeTab === 'overview' && (
         <P2OverviewDashboard
           organizationId={effectiveOrgId}
+          organisationName={p2Org?.company_name}
           onSelectTicket={setSelectedTicket}
           onNavigateToTickets={() => onTabSelect('tickets')}
           onOpenCreateTicket={() => setIsCreateTicketOpen(true)}
+          onNavigateToKnowledgeBase={() => onTabSelect('knowledge_base')}
         />
       )}
 

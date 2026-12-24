@@ -1,6 +1,8 @@
 
 import {
   AiTicketAnalysis,
+  CcAiScorecard,
+  CcAutonomySummary,
   CcCampaign,
   CcCampaignFilters,
   CcCampaignRecipient,
@@ -12,7 +14,9 @@ import {
   CcDashboardStats,
   CcKbArticle,
   CcKbCategory,
+  CcKbCoverage,
   CcKbDraftReply,
+  CcIndustryPack,
   CcKbFilters,
   CcKbGap,
   CcNotification,
@@ -904,5 +908,42 @@ export function proposeKbFromTicket(
     title,
     resolutionContent,
     category,
+  });
+}
+
+export function fetchAiScorecard(
+  organisationId: string,
+  days: number
+): Promise<CcAiScorecard> {
+  return postCcApi<CcAiScorecard>('getAiScorecard', { organisationId, days });
+}
+
+export function fetchAutonomySummary(
+  organisationId: string,
+  days: number
+): Promise<CcAutonomySummary> {
+  return postCcApi<CcAutonomySummary>('getAutonomySummary', { organisationId, days });
+}
+
+export function fetchKbCoverage(
+  organisationId: string,
+  days: number
+): Promise<CcKbCoverage> {
+  return postCcApi<CcKbCoverage>('getKbCoverage', { organisationId, days });
+}
+
+export function fetchIndustryPacks(
+  organisationId: string
+): Promise<CcIndustryPack[]> {
+  return postCcApi<CcIndustryPack[]>('getIndustryPacks', { organisationId });
+}
+
+export function setOrganisationIndustryPack(
+  organisationId: string,
+  packId: string | null
+): Promise<CcOrganisation> {
+  return postCcApi<CcOrganisation>('setOrganisationIndustryPack', {
+    organisationId,
+    packId,
   });
 }

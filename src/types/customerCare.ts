@@ -57,7 +57,7 @@ export type TicketPriority = 'low' | 'medium' | 'high' | 'urgent';
 
 export type TicketUrgency = 'low' | 'medium' | 'high' | 'urgent';
 
-export type TicketSourceChannel = 'email' | 'whatsapp';
+export type TicketSourceChannel = 'email' | 'whatsapp' | 'messenger';
 
 export interface CcCustomer {
   id: string;
@@ -555,10 +555,18 @@ export interface SaveCampaignInput {
 // P2 PHASE 1: INDEPENDENT ORGS, TEAM & PORTAL
 // ==========================================
 
+export interface CcIndustryPack {
+  id: string;
+  industry_key: string;
+  name: string;
+  description: string | null;
+}
+
 export interface CcOrganisation {
   id: string;
   company_name: string;
   industry: string | null;
+  industry_pack_id?: string | null;
   contact_name: string | null;
   contact_phone: string | null;
   address: string | null;
@@ -577,6 +585,7 @@ export interface SaveCcOrganisationInput {
   id?: string;
   company_name: string;
   industry?: string | null;
+  industryPackId?: string | null;
   contact_name?: string | null;
   contact_phone?: string | null;
   address?: string | null;
@@ -680,4 +689,64 @@ export interface CcNotification {
   message: string;
   is_read: boolean;
   created_at: string;
+}
+
+export interface CcAiScorecard {
+  periodDays: number;
+  total: number;
+  aiResolved: number;
+  aiPending: number;
+  humanResolved: number;
+  escalated: number;
+  open: number;
+  autonomousResolutionRate: number | null;
+  avgFirstResponseMinutes: number | null;
+  avgResolutionMinutes: number | null;
+  avgResolutionMinutesAi: number | null;
+  avgResolutionMinutesHuman: number | null;
+}
+
+export interface CcAutonomySummary {
+  periodDays: number;
+  thresholds: {
+    minConfidence: number;
+    minSimilarity: number;
+  };
+  high: {
+    count: number;
+  };
+  medium: {
+    count: number;
+    pendingReview: number;
+    approved: number;
+    rejected: number;
+  };
+  low: {
+    count: number;
+    byReason: Record<string, number>;
+  };
+  topReviewReasons: {
+    reason: string;
+    count: number;
+  }[];
+}
+
+export interface CcKbCoverageMissing {
+  id: string;
+  question: string;
+  category: string | null;
+  bestSimilarity: number | null;
+  source: 'industry' | 'gap';
+  gapId?: string;
+}
+
+export interface CcKbCoverage {
+  mode: 'industry' | 'live';
+  industry: string | null;
+  threshold: number;
+  score: number | null;
+  covered: number;
+  total: number;
+  missing: CcKbCoverageMissing[];
+  note?: string;
 }

@@ -41,7 +41,9 @@ import {
   TenantTablesManager
 } from './components/TenantTablesManager';
 import { P2CustomerCareShell } from './components/customerCare/P2CustomerCareShell';
-import { P2Tab } from './types/customerCare';
+import { P2OrgOnboardingView } from './components/customerCare/P2OrgOnboardingView';
+import { CcOrganisation, P2Tab } from './types/customerCare';
+import { fetchMyP2Organisations } from './lib/customerCareApi';
 
 import { 
   PlanTier, 
@@ -96,6 +98,17 @@ export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'pipeline' | 'customers' | 'sheets' | 'quotes' | 'tenants'>('sheets');
   const [activeModule, setActiveModule] = useState<string>('m1_p1');
   const [activeP2Tab, setActiveP2Tab] = useState<P2Tab>('overview');
+  const [p2Orgs, setP2Orgs] = useState<CcOrganisation[]>([]);
+  const [activeP2OrgId, setActiveP2OrgId] = useState<string>(() => {
+    try {
+      return localStorage.getItem('p2_active_org_id') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [p2OrgsLoading, setP2OrgsLoading] = useState<boolean>(false);
+  const [p2OrgsError, setP2OrgsError] = useState<string | null>(null);
+  const [isAddingP2Org, setIsAddingP2Org] = useState<boolean>(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(false);
 
   // Core Data State (Real data only — no dummy/mock data)
@@ -123,6 +136,51 @@ export const App: React.FC = () => {
     const saved = localStorage.getItem('crr_tenants');
     return saved ? JSON.parse(saved) : [];
   });
+
+  useEffect(() => {
+    if (activeModule !== 'm1_p2') return;
+    let cancelled = false;
+    const loadP2Orgs = async () => {
+      setP2OrgsLoading(true);
+      setP2OrgsError(null);
+      try {
+        const orgs = await fetchMyP2Organisations();
+        if (cancelled) return;
+        setP2Orgs(orgs);
+        const legacyTenantId = (tenants.find((t) => t.orgSlug === activeOrgSlug) || tenants[0])?.id || '';
+        let storedId = '';
+        try {
+          storedId = localStorage.getItem('p2_active_org_id') || '';
+        } catch {
+          storedId = '';
+        }
+        const chosenId =
+          (storedId && orgs.some((o) => o.id === storedId) ? storedId : '') ||
+          (legacyTenantId && orgs.some((o) => o.id === legacyTenantId) ? legacyTenantId : '') ||
+          orgs[0]?.id ||
+          legacyTenantId;
+        setActiveP2OrgId(chosenId);
+        try {
+          if (chosenId) {
+            localStorage.setItem('p2_active_org_id', chosenId);
+          }
+        } catch {
+          // ignore storage errors
+        }
+      } catch (err) {
+        if (cancelled) return;
+        setP2OrgsError(err instanceof Error ? err.message : 'Failed to load organisations');
+      } finally {
+        if (!cancelled) {
+          setP2OrgsLoading(false);
+        }
+      }
+    };
+    loadP2Orgs();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeModule, tenants, activeOrgSlug]);
 
   // Integrations state
   const [n8nWebhookUrl, setN8nWebhookUrl] = useState<string>(() => {
@@ -746,6 +804,23 @@ export const App: React.FC = () => {
         sheetsCount={sheets.length}
         quoteCount={quotations.length}
         orgName={orgName}
+        p2Orgs={p2Orgs}
+        activeP2OrgId={activeP2OrgId}
+        p2OrgsLoading={p2OrgsLoading}
+        p2OrgsError={p2OrgsError}
+        onP2OrgSelect={(id) => {
+          setActiveP2OrgId(id);
+          try {
+            localStorage.setItem('p2_active_org_id', id);
+          } catch {
+            // ignore storage errors
+          }
+          setActiveP2Tab('overview');
+          setIsAddingP2Org(false);
+        }}
+        onP2AddOrg={() => {
+          setIsAddingP2Org(true);
+        }}
       />
 
       <Navbar
@@ -763,11 +838,44 @@ export const App: React.FC = () => {
 
       <main className="max-w-[1400px] mx-auto px-4 lg:px-8 py-6 space-y-5">
         {activeModule === 'm1_p2' ? (
-          <P2CustomerCareShell
-            organizationId={(tenants.find(t => t.orgSlug === activeOrgSlug) || tenants[0])?.id || ''}
-            activeTab={activeP2Tab}
-            onTabSelect={setActiveP2Tab}
-          />
+          isAddingP2Org ? (
+            <div className="space-y-4">
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setIsAddingP2Org(false)}
+                  className="px-3 py-1.5 rounded-lg text-sm font-medium text-slate-300 border border-[var(--line)] hover:bg-[var(--raised)] hover:text-white transition-colors"
+                >
+                  Cancel
+                </button>
+              </div>
+              <P2OrgOnboardingView
+                onCompleted={async (org) => {
+                  try {
+                    const orgs = await fetchMyP2Organisations();
+                    setP2Orgs(orgs);
+                  } catch {
+                    setP2Orgs((prev) => (prev.some((o) => o.id === org.id) ? prev : [org, ...prev]));
+                  }
+                  setActiveP2OrgId(org.id);
+                  try {
+                    localStorage.setItem('p2_active_org_id', org.id);
+                  } catch {
+                    // ignore storage errors
+                  }
+                  setActiveP2Tab('overview');
+                  setIsAddingP2Org(false);
+                }}
+              />
+            </div>
+          ) : (
+            <P2CustomerCareShell
+              key={activeP2OrgId}
+              organizationId={activeP2OrgId}
+              activeTab={activeP2Tab}
+              onTabSelect={setActiveP2Tab}
+            />
+          )
         ) : (
         <>
         {predictionBanner && (

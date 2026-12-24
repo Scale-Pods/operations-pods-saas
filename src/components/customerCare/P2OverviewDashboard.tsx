@@ -16,20 +16,27 @@ import {
   fetchRecentTicketEvents,
   fetchRecentTickets,
 } from '../../lib/customerCareApi';
+import { P2AiInsightsSection } from './P2AiInsightsSection';
+import { P2InfoPopover } from './P2InfoPopover';
 
 interface P2OverviewDashboardProps {
   organizationId: string;
+  organisationName?: string;
   onSelectTicket: (ticket: CcTicket) => void;
   onNavigateToTickets: () => void;
   onOpenCreateTicket: () => void;
+  onNavigateToKnowledgeBase?: () => void;
 }
 
 export const P2OverviewDashboard: React.FC<P2OverviewDashboardProps> = ({
   organizationId,
+  organisationName,
   onSelectTicket,
   onNavigateToTickets,
   onOpenCreateTicket,
+  onNavigateToKnowledgeBase,
 }) => {
+  const [activePopoverId, setActivePopoverId] = useState<string | null>(null);
   const [stats, setStats] = useState<CcDashboardStats | null>(null);
   const [recentTickets, setRecentTickets] = useState<CcTicket[]>([]);
   const [recentEvents, setRecentEvents] = useState<CcTicketEvent[]>([]);
@@ -104,6 +111,7 @@ export const P2OverviewDashboard: React.FC<P2OverviewDashboardProps> = ({
       icon: Ticket,
       accent: 'text-cyan-400',
       border: 'border-cyan-500/30',
+      description: 'All support tickets of this organisation.',
     },
     {
       label: 'Open Tickets',
@@ -111,6 +119,7 @@ export const P2OverviewDashboard: React.FC<P2OverviewDashboardProps> = ({
       icon: AlertCircle,
       accent: 'text-blue-400',
       border: 'border-blue-500/30',
+      description: 'Tickets that are not yet resolved and still need attention.',
     },
     {
       label: 'In Progress',
@@ -118,6 +127,7 @@ export const P2OverviewDashboard: React.FC<P2OverviewDashboardProps> = ({
       icon: RefreshCw,
       accent: 'text-amber-400',
       border: 'border-amber-500/30',
+      description: 'Tickets currently being worked on.',
     },
     {
       label: 'Pending Tickets',
@@ -125,6 +135,7 @@ export const P2OverviewDashboard: React.FC<P2OverviewDashboardProps> = ({
       icon: Clock,
       accent: 'text-purple-400',
       border: 'border-purple-500/30',
+      description: 'Tickets waiting on a response or further action.',
     },
     {
       label: 'Resolved Tickets',
@@ -132,6 +143,7 @@ export const P2OverviewDashboard: React.FC<P2OverviewDashboardProps> = ({
       icon: CheckCircle2,
       accent: 'text-emerald-400',
       border: 'border-emerald-500/30',
+      description: 'Tickets that have been resolved or closed.',
     },
     {
       label: 'Urgent / High Priority',
@@ -139,6 +151,7 @@ export const P2OverviewDashboard: React.FC<P2OverviewDashboardProps> = ({
       icon: Flame,
       accent: 'text-rose-400',
       border: 'border-rose-500/30',
+      description: 'Tickets marked High or Urgent that should be handled first.',
     },
   ];
 
@@ -150,7 +163,7 @@ export const P2OverviewDashboard: React.FC<P2OverviewDashboardProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-white tracking-tight">
-            Customer Care & Service Desk
+            {organisationName || 'Customer Care & Service Desk'}
           </h1>
           <p className="text-sm text-slate-400 mt-1">
             Support overview, ticket distributions, and recent service activity
@@ -185,13 +198,28 @@ export const P2OverviewDashboard: React.FC<P2OverviewDashboardProps> = ({
             >
               <div className="flex items-center justify-between mb-2">
                 <span className="text-xs font-medium text-slate-400">{card.label}</span>
-                <Icon className={`w-4 h-4 ${card.accent}`} />
+                <div className="flex items-center gap-1.5">
+                  <Icon className={`w-4 h-4 ${card.accent}`} />
+                  <P2InfoPopover
+                    id={`kpi-${card.label}`}
+                    activeId={activePopoverId}
+                    onToggle={setActivePopoverId}
+                    label={card.label}
+                    description={card.description}
+                  />
+                </div>
               </div>
               <div className="text-2xl font-bold text-white">{card.value}</div>
             </div>
           );
         })}
       </div>
+
+      <P2AiInsightsSection
+        organisationId={organizationId}
+        onNavigateToKnowledgeBase={onNavigateToKnowledgeBase ?? (() => {})}
+        onNavigateToTickets={onNavigateToTickets}
+      />
 
       {/* Distributions */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

@@ -32,6 +32,7 @@ import {
   fetchTickets,
   updateTicketPriority,
 } from '../../lib/customerCareApi';
+import { sendMessengerReply } from '../../lib/metaApi';
 import { findAssignedMember, formatAssignedAgentLabel, getTicketDecision } from './memberDisplay';
 
 interface P2TicketDetailModalProps {
@@ -56,7 +57,7 @@ export const P2TicketDetailModal: React.FC<P2TicketDetailModalProps> = ({
   const [loadingHistory, setLoadingHistory] = useState<boolean>(true);
   const [noteText, setNoteText] = useState<string>('');
   const [replyMode, setReplyMode] = useState<'internal_note' | 'reply'>('internal_note');
-  const [replyChannel, setReplyChannel] = useState<'email' | 'whatsapp'>('email');
+  const [replyChannel, setReplyChannel] = useState<'email' | 'whatsapp' | 'messenger'>('email');
   const [aiDismissed, setAiDismissed] = useState<boolean>(false);
   const [savingAction, setSavingAction] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -73,10 +74,16 @@ export const P2TicketDetailModal: React.FC<P2TicketDetailModalProps> = ({
       setEvents(evs);
       setAttachments(atts);
       const lastInbound = [...msgs].reverse().find((m) => m.direction === 'inbound');
-      if (lastInbound?.channel === 'whatsapp' || lastInbound?.channel === 'email') {
+      if (
+        lastInbound?.channel === 'whatsapp' ||
+        lastInbound?.channel === 'email' ||
+        lastInbound?.channel === 'messenger'
+      ) {
         setReplyChannel(lastInbound.channel);
       } else if (currentTicket.source_channel === 'whatsapp') {
         setReplyChannel('whatsapp');
+      } else if (currentTicket.source_channel === 'messenger') {
+        setReplyChannel('messenger');
       }
     } catch (err: any) {
       setError(err?.message || 'Failed to load ticket history.');
@@ -208,7 +215,11 @@ export const P2TicketDetailModal: React.FC<P2TicketDetailModalProps> = ({
     setError(null);
     try {
       if (replyMode === 'reply') {
-        await addTicketReply(organizationId, currentTicket.id, noteText.trim(), replyChannel);
+        if (replyChannel === 'messenger') {
+          await sendMessengerReply(organizationId, currentTicket.id, noteText.trim());
+        } else {
+          await addTicketReply(organizationId, currentTicket.id, noteText.trim(), replyChannel);
+        }
       } else {
         await addInternalNote(organizationId, currentTicket.id, noteText.trim(), replyChannel);
       }
@@ -458,11 +469,12 @@ export const P2TicketDetailModal: React.FC<P2TicketDetailModalProps> = ({
                 {replyMode === 'reply' && (
                   <select
                     value={replyChannel}
-                    onChange={(e) => setReplyChannel(e.target.value as 'email' | 'whatsapp')}
+                    onChange={(e) => setReplyChannel(e.target.value as 'email' | 'whatsapp' | 'messenger')}
                     className="px-2 py-1 rounded-lg bg-slate-900/80 border border-white/15 text-xs text-white"
                   >
                     <option value="email">Email</option>
                     <option value="whatsapp">WhatsApp</option>
+                    <option value="messenger">Facebook Messenger</option>
                   </select>
                 )}
                 <button

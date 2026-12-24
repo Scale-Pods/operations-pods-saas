@@ -61,9 +61,18 @@ export default defineConfig(({ mode }) => {
     'SUPABASE_ANON_KEY',
     'VITE_SUPABASE_ANON_KEY',
     'N8N_INVITE_WEBHOOK_URL',
+<<<<<<< Updated upstream
     'AUDIT_REJECT_WEBHOOK_URL',
     'AUDIT_INTERNAL_ALERT_WEBHOOK_URL',
     'VITE_N8N_WEBHOOK_URL'
+=======
+    'META_APP_ID',
+    'META_APP_SECRET',
+    'META_REDIRECT_URI',
+    'META_GRAPH_API_VERSION',
+    'META_TOKEN_ENCRYPTION_KEY',
+    'APP_BASE_URL'
+>>>>>>> Stashed changes
   ]) {
     if (env[key] && !process.env[key]) {
       process.env[key] = env[key];
@@ -161,6 +170,8 @@ export default defineConfig(({ mode }) => {
             attachJsonHandler(server, path, async () => fn);
           }
           attachAdminMiddleware(server);
+          const { attachMetaMiddleware } = await import('./server/metaApi.mjs');
+          attachMetaMiddleware(server);
         }
       }
     ]

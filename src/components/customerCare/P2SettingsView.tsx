@@ -1,12 +1,16 @@
-import React, { useState } from 'react';
-import { Plus, Edit3, Power, AlertCircle, Save, X } from 'lucide-react';
-import { CcServiceType } from '../../types/customerCare';
+import React, { useState, useEffect } from 'react';
+import { Plus, Edit3, Power, AlertCircle, Save, X, CheckCircle2, RefreshCw } from 'lucide-react';
+import { CcIndustryPack, CcServiceType } from '../../types/customerCare';
 import {
   createServiceType,
+  fetchIndustryPacks,
+  fetchMyP2Organisations,
+  setOrganisationIndustryPack,
   toggleServiceTypeActive,
   updateServiceType,
 } from '../../lib/customerCareApi';
 import { P2ChannelSettingsSection } from './P2ChannelSettingsSection';
+import { P2ChannelIntegrationsSection } from './P2ChannelIntegrationsSection';
 
 interface P2SettingsViewProps {
   organisationId: string;
@@ -19,7 +23,10 @@ export const P2SettingsView: React.FC<P2SettingsViewProps> = ({
   serviceTypes,
   onServiceTypesChanged,
 }) => {
-  const [settingsTab, setSettingsTab] = useState<'service_types' | 'channels'>('service_types');
+  const [settingsTab, setSettingsTab] = useState<'service_types' | 'channels' | 'channel_integrations'>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('meta_oauth') ? 'channel_integrations' : 'service_types';
+  });
   const [editing, setEditing] = useState<CcServiceType | null>(null);
   const [isCreating, setIsCreating] = useState(false);
   const [serviceName, setServiceName] = useState('');
@@ -27,6 +34,54 @@ export const P2SettingsView: React.FC<P2SettingsViewProps> = ({
   const [isActive, setIsActive] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [packs, setPacks] = useState<CcIndustryPack[]>([]);
+  const [selectedPackId, setSelectedPackId] = useState<string>('');
+  const [packLoading, setPackLoading] = useState<boolean>(false);
+  const [packSaving, setPackSaving] = useState<boolean>(false);
+  const [packError, setPackError] = useState<string | null>(null);
+  const [packSuccess, setPackSuccess] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!organisationId) return;
+    let cancelled = false;
+    setPackLoading(true);
+    setPackError(null);
+    Promise.all([
+      fetchIndustryPacks(organisationId),
+      fetchMyP2Organisations(),
+    ])
+      .then(([packList, orgs]) => {
+        if (cancelled) return;
+        setPacks(packList || []);
+        const currentOrg = (orgs || []).find((o) => o.id === organisationId);
+        setSelectedPackId(currentOrg?.industry_pack_id || '');
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setPackError(err instanceof Error ? err.message : 'Failed to load industry packs.');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setPackLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [organisationId]);
+
+  const handleSavePack = async () => {
+    setPackSaving(true);
+    setPackError(null);
+    setPackSuccess(null);
+    try {
+      await setOrganisationIndustryPack(organisationId, selectedPackId || null);
+      setPackSuccess('Industry Intelligence Pack updated.');
+    } catch (err) {
+      setPackError(err instanceof Error ? err.message : 'Failed to save industry pack.');
+    } finally {
+      setPackSaving(false);
+    }
+  };
 
   const openCreate = () => {
     setEditing(null);
@@ -138,10 +193,22 @@ export const P2SettingsView: React.FC<P2SettingsViewProps> = ({
         >
           Channel Settings
         </button>
+        <button
+          onClick={() => setSettingsTab('channel_integrations')}
+          className={`px-4 py-2 rounded-xl text-sm font-medium transition-colors ${
+            settingsTab === 'channel_integrations'
+              ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-400/40'
+              : 'bg-white/5 text-slate-400 hover:text-white'
+          }`}
+        >
+          Channel Integrations
+        </button>
       </div>
 
       {settingsTab === 'channels' ? (
         <P2ChannelSettingsSection organisationId={organisationId} />
+      ) : settingsTab === 'channel_integrations' ? (
+        <P2ChannelIntegrationsSection organisationId={organisationId} />
       ) : (
       <>
 
@@ -293,6 +360,65 @@ export const P2SettingsView: React.FC<P2SettingsViewProps> = ({
       </div>
       </>
       )}
+
+      {/* Industry Intelligence Pack */}
+      <div className="liquid-glass-card rounded-2xl p-5 border border-white/15 space-y-4">
+        <div>
+          <h3 className="text-base font-semibold text-white">Industry Intelligence Pack</h3>
+          <p className="text-xs text-slate-400 mt-1">
+            Maintained by ScalePods. Used only when your Knowledge Base has no answer. Answers from it are always reviewed by your team before being sent.
+          </p>
+        </div>
+
+        {packError && (
+          <div className="p-3 rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-200 text-xs flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+            <span>{packError}</span>
+          </div>
+        )}
+
+        {packSuccess && (
+          <div className="p-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-200 text-xs flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+            <span>{packSuccess}</span>
+          </div>
+        )}
+
+        {packLoading ? (
+          <div className="flex items-center gap-2 text-xs text-slate-400 py-2">
+            <RefreshCw className="w-4 h-4 animate-spin text-cyan-400" />
+            <span>Loading industry packs...</span>
+          </div>
+        ) : (
+          <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+            <select
+              value={selectedPackId}
+              onChange={(e) => {
+                setSelectedPackId(e.target.value);
+                setPackSuccess(null);
+              }}
+              aria-label="Industry Intelligence Pack"
+              className="flex-1 px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm"
+            >
+              <option value="">None</option>
+              {packs.map((pack) => (
+                <option key={pack.id} value={pack.id}>
+                  {pack.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={handleSavePack}
+              disabled={packSaving}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-sm transition-colors disabled:opacity-50"
+            >
+              <Save className="w-4 h-4" />
+              <span>{packSaving ? 'Saving...' : 'Save'}</span>
+            </button>
+          </div>
+        )}
+      </div>
     </div>
   );
 };
