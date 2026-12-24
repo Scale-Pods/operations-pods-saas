@@ -108,7 +108,7 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
       value: metrics.total_audits,
       sub: `${purchaseRuns.length} Purchase · ${salesRuns.length} Sales`,
       icon: FileCheck2,
-      accent: '#6f9bff'
+      accent: 'var(--p3-b2)'
     },
     {
       label: 'Passed cleanly',
@@ -136,7 +136,7 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
       value: metrics.open_exceptions,
       sub: metrics.open_exceptions > 0 ? 'Resolve in queue' : 'Zero open flags',
       icon: ShieldAlert,
-      accent: '#ff7a8c'
+      accent: 'var(--p3-red)'
     }
   ];
 
@@ -144,7 +144,7 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
     <div className="space-y-5">
       {/* Document Page Metering Bar */}
       <section className="p3-card px-6 py-5 md:px-7 md:py-6 flex flex-col md:flex-row md:items-center gap-5">
-        <div className="w-14 h-14 rounded-2xl grid place-items-center shrink-0 text-[#8db4ff] bg-[rgba(77,124,255,0.14)] shadow-[0_0_0_1px_var(--p3-line2)_inset,0_12px_26px_-10px_var(--p3-b)]">
+        <div className="w-14 h-14 rounded-2xl grid place-items-center shrink-0 text-[#8db4ff] bg-[rgba(77,124,255,0.12)] shadow-[0_0_0_1px_var(--p3-line2)_inset,0_10px_22px_-12px_var(--p3-b)]">
           <Layers className="w-6 h-6" />
         </div>
 
@@ -168,9 +168,9 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
               <span className="text-[#5b76aa]"> · Cap: {quota.topup_ceiling_pages.toLocaleString()}</span>
             )}
           </p>
-          <div className="h-2 rounded-full bg-[rgba(120,165,255,0.14)] overflow-hidden mt-3">
+          <div className="h-2.5 rounded-full bg-[var(--p3-track)] overflow-hidden mt-3">
             <div
-              className="h-full rounded-full bg-gradient-to-r from-[#2f5fe8] to-[#8db4ff] shadow-[0_0_18px_var(--p3-b)] transition-all duration-700"
+              className="h-full rounded-full bg-gradient-to-r from-[#2f5fe8] to-[#8db4ff] shadow-[0_0_12px_var(--p3-glow)] transition-all duration-700"
               style={{ width: `${Math.min(100, Math.max(quota.usage_pct > 0 ? 3 : 0, quota.usage_pct))}%` }}
             />
           </div>
@@ -216,10 +216,10 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
             </div>
             <div className="flex items-center gap-4 text-xs text-[#8da5d6]">
               <span className="inline-flex items-center gap-1.5">
-                <i className="w-2 h-2 rounded-full bg-[#6f8fff]" /> Score %
+                <i className="w-2 h-2 rounded-full" style={{ background: 'var(--p3-chart-line)' }} /> Score %
               </span>
               <span className="inline-flex items-center gap-1.5">
-                <i className="w-2 h-2 rounded-full bg-[#f5b83d]" /> Risk / Exception %
+                <i className="w-2 h-2 rounded-full" style={{ background: 'var(--p3-chart-risk)' }} /> Risk / Exception %
               </span>
             </div>
           </div>
@@ -468,9 +468,9 @@ export const AuditDashboardView: React.FC<AuditDashboardViewProps> = ({
                       <td>
                         <div className="flex items-center gap-2.5 p3-font-display text-xs font-bold text-white tabular-nums">
                           <span>{score.toFixed(0)}%</span>
-                          <div className="w-12 h-1 rounded-full bg-[rgba(120,165,255,0.16)] overflow-hidden">
+                          <div className="w-12 h-1.5 rounded-full bg-[var(--p3-track)] overflow-hidden">
                             <div
-                              className="h-full rounded-full bg-gradient-to-r from-[#2f5fe8] to-[#8db4ff] shadow-[0_0_8px_var(--p3-b)]"
+                              className="h-full rounded-full bg-gradient-to-r from-[#2f5fe8] to-[#60a5fa]"
                               style={{ width: `${score}%` }}
                             />
                           </div>

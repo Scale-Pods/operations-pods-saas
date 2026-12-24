@@ -733,7 +733,7 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
                         <div className="flex items-center justify-between gap-2 text-xs">
                           <div className="min-w-0 space-y-0.5">
                             <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 font-mono text-[10px] font-semibold">
+                              <span className="px-1.5 py-0.5 rounded bg-[var(--p3-well)] border border-[var(--p3-line)] text-[var(--p3-tx)] font-mono text-[10px] font-semibold">
                                 v{verNum}
                               </span>
                               {isSuperseded ? (

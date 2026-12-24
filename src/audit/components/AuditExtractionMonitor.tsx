@@ -206,7 +206,7 @@ export const AuditExtractionMonitor: React.FC<AuditExtractionMonitorProps> = ({
               return (
                 <div
                   key={job.id}
-                  className="rounded-2xl border border-cyan-400/35 bg-[#0c1428]/95 backdrop-blur-md p-3.5 shadow-2xl space-y-2"
+                  className="rounded-2xl border border-cyan-400/40 bg-[var(--p3-pop)] backdrop-blur-md p-3.5 shadow-2xl space-y-2"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5 min-w-0">
@@ -247,7 +247,7 @@ export const AuditExtractionMonitor: React.FC<AuditExtractionMonitorProps> = ({
                 <div
                   key={job.id}
                   role="status"
-                  className="rounded-2xl border border-emerald-400/40 bg-[#0b1929]/95 backdrop-blur-md p-3.5 shadow-2xl space-y-2"
+                  className="rounded-2xl border border-emerald-400/45 bg-[var(--p3-pop)] backdrop-blur-md p-3.5 shadow-2xl space-y-2"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-start gap-2.5 min-w-0">
@@ -290,7 +290,7 @@ export const AuditExtractionMonitor: React.FC<AuditExtractionMonitorProps> = ({
               <div
                 key={job.id}
                 role="alert"
-                className="rounded-2xl border border-rose-500/45 bg-[#201022]/95 backdrop-blur-md p-3.5 shadow-2xl space-y-2"
+                className="rounded-2xl border border-rose-500/45 bg-[var(--p3-pop)] backdrop-blur-md p-3.5 shadow-2xl space-y-2"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-start gap-2.5 min-w-0">

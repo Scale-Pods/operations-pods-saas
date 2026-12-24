@@ -12,11 +12,11 @@ interface RadialProgressProps {
 }
 
 const TONE_COLORS: Record<string, { stroke: string; glow: string; text: string }> = {
-  emerald: { stroke: '#34d399', glow: 'rgba(52,211,153,0.42)', text: 'text-emerald-300' },
-  cyan: { stroke: '#8db4ff', glow: 'rgba(77,124,255,0.45)', text: 'text-[#8db4ff]' },
-  amber: { stroke: '#f5b83d', glow: 'rgba(245,184,61,0.42)', text: 'text-amber-300' },
-  rose: { stroke: '#ff5a6e', glow: 'rgba(255,90,110,0.42)', text: 'text-rose-300' },
-  indigo: { stroke: '#4d7cff', glow: 'rgba(77,124,255,0.45)', text: 'text-[#8db4ff]' }
+  emerald: { stroke: 'var(--p3-grn)', glow: 'rgba(5,150,105,0.32)', text: 'text-emerald-300' },
+  cyan: { stroke: 'var(--p3-b2)', glow: 'rgba(47,95,232,0.32)', text: 'text-[#8db4ff]' },
+  amber: { stroke: 'var(--p3-amb)', glow: 'rgba(217,119,6,0.32)', text: 'text-amber-300' },
+  rose: { stroke: 'var(--p3-red)', glow: 'rgba(220,38,38,0.32)', text: 'text-rose-300' },
+  indigo: { stroke: 'var(--p3-b)', glow: 'rgba(47,95,232,0.32)', text: 'text-[#8db4ff]' }
 };
 
 export const RadialProgress: React.FC<RadialProgressProps> = ({
@@ -43,7 +43,7 @@ export const RadialProgress: React.FC<RadialProgressProps> = ({
             cy={size / 2}
             r={r}
             fill="none"
-            stroke="rgba(120,165,255,0.16)"
+            stroke="var(--p3-track)"
             strokeWidth={strokeWidth}
           />
           <circle
@@ -92,11 +92,11 @@ export const ControlHealthRing: React.FC<{ score: number; label?: string }> = ({
       <svg viewBox="0 0 112 112" className="w-full h-full -rotate-90">
         <defs>
           <linearGradient id="p3HealthGrad" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stopColor="#8db4ff" />
-            <stop offset="100%" stopColor="#2f5fe8" />
+            <stop offset="0%" stopColor="var(--p3-b2)" />
+            <stop offset="100%" stopColor="var(--p3-b)" />
           </linearGradient>
         </defs>
-        <circle cx="56" cy="56" r={r} fill="none" stroke="rgba(120,165,255,0.15)" strokeWidth={strokeWidth} />
+        <circle cx="56" cy="56" r={r} fill="none" stroke="var(--p3-track)" strokeWidth={strokeWidth} />
         <circle
           cx="56"
           cy="56"
@@ -106,7 +106,7 @@ export const ControlHealthRing: React.FC<{ score: number; label?: string }> = ({
           strokeWidth={strokeWidth}
           strokeLinecap="round"
           strokeDasharray={`${dash} ${circumference}`}
-          style={{ filter: 'drop-shadow(0 0 8px #3b6cf5)', transition: 'stroke-dasharray 0.6s ease' }}
+          style={{ filter: 'drop-shadow(0 0 8px var(--p3-chart-glow))', transition: 'stroke-dasharray 0.6s ease' }}
         />
       </svg>
       <div className="absolute inset-0 grid place-content-center text-center">
@@ -171,8 +171,8 @@ export const AuditPerformanceChart: React.FC<{
       <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-auto overflow-visible" role="img" aria-label="Audit score and exception risk trend">
         <defs>
           <linearGradient id="p3AreaFill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#4d7cff" stopOpacity="0.42" />
-            <stop offset="100%" stopColor="#4d7cff" stopOpacity="0" />
+            <stop offset="0%" stopColor="var(--p3-chart-area)" stopOpacity="1" />
+            <stop offset="100%" stopColor="var(--p3-chart-area)" stopOpacity="0" />
           </linearGradient>
         </defs>
 
@@ -180,8 +180,8 @@ export const AuditPerformanceChart: React.FC<{
           const y = yVal(tick);
           return (
             <g key={tick}>
-              <line x1={L} x2={R} y1={y} y2={y} stroke="rgba(120,165,255,0.11)" strokeDasharray="4 5" />
-              <text x={L - 10} y={y + 4} textAnchor="end" fill="#5b76aa" fontSize="11">
+              <line x1={L} x2={R} y1={y} y2={y} stroke="var(--p3-chart-grid)" strokeDasharray="4 5" />
+              <text x={L - 10} y={y + 4} textAnchor="end" fill="var(--p3-chart-tick)" fontSize="11">
                 {tick}%
               </text>
             </g>
@@ -189,7 +189,7 @@ export const AuditPerformanceChart: React.FC<{
         })}
 
         {pts.length === 0 ? (
-          <text x={W / 2} y={H / 2} textAnchor="middle" fill="#8da5d6" fontSize="12">
+          <text x={W / 2} y={H / 2} textAnchor="middle" fill="var(--p3-mut)" fontSize="12">
             No runs yet — upload Purchase or Sales documents to chart verification scores.
           </text>
         ) : (
@@ -200,16 +200,16 @@ export const AuditPerformanceChart: React.FC<{
                 <polyline
                   points={scorePoly}
                   fill="none"
-                  stroke="#6f8fff"
+                  stroke="var(--p3-chart-line)"
                   strokeWidth="3"
                   strokeLinecap="round"
                   strokeLinejoin="round"
-                  style={{ filter: 'drop-shadow(0 0 7px #4d7cff)' }}
+                  style={{ filter: 'drop-shadow(0 0 6px var(--p3-chart-glow))' }}
                 />
                 <polyline
                   points={riskPoly}
                   fill="none"
-                  stroke="#f5b83d"
+                  stroke="var(--p3-chart-risk)"
                   strokeWidth="2.2"
                   strokeDasharray="5 7"
                   strokeLinecap="round"
@@ -228,11 +228,11 @@ export const AuditPerformanceChart: React.FC<{
                   cx={p.x}
                   cy={p.yScore}
                   r="4.5"
-                  fill={p.status === 'critical' ? '#ff5a6e' : p.status === 'partial_match' ? '#f5b83d' : '#8db4ff'}
-                  stroke="#040a1d"
+                  fill={p.status === 'critical' ? 'var(--p3-red)' : p.status === 'partial_match' ? 'var(--p3-amb)' : 'var(--p3-b2)'}
+                  stroke="var(--p3-chart-dot-stroke)"
                   strokeWidth="2"
                 />
-                <text x={p.x} y={B + 22} textAnchor="middle" fill="#5b76aa" fontSize="10.5">
+                <text x={p.x} y={B + 22} textAnchor="middle" fill="var(--p3-chart-tick)" fontSize="10.5">
                   {p.ref}
                 </text>
               </g>
@@ -261,11 +261,11 @@ export const SegmentedStatusBar: React.FC<{ segments: StatusSegment[]; emptyLabe
   return (
     <div className="space-y-3">
       {total === 0 ? (
-        <div className="h-2.5 w-full rounded-full bg-[rgba(120,165,255,0.12)] flex items-center justify-center">
+        <div className="h-2.5 w-full rounded-full bg-[var(--p3-track)] flex items-center justify-center">
           <span className="sr-only">{emptyLabel}</span>
         </div>
       ) : (
-        <div className="h-2.5 w-full rounded-full bg-[rgba(120,165,255,0.12)] overflow-hidden flex gap-0.5 p-0.5">
+        <div className="h-2.5 w-full rounded-full bg-[var(--p3-track)] overflow-hidden flex gap-0.5 p-0.5">
           {segments
             .filter((s) => s.count > 0)
             .map((seg) => (
@@ -337,7 +337,7 @@ export const MiniColumnChart: React.FC<{
             <span className="text-[10px] font-semibold tabular-nums text-slate-400 group-hover:text-white transition-colors">
               {Math.round(item.value)}%
             </span>
-            <div className="w-full max-w-[34px] flex-1 flex items-end bg-[rgba(120,165,255,0.1)] rounded-lg p-0.5 overflow-hidden">
+            <div className="w-full max-w-[34px] flex-1 flex items-end bg-[var(--p3-track)] rounded-lg p-0.5 overflow-hidden">
               <div
                 className={`w-full rounded-md bg-gradient-to-t ${barTone(item.status, item.value)} transition-all duration-500 group-hover:brightness-110`}
                 style={{ height: `${pct}%` }}

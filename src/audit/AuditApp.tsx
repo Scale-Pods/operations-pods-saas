@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BarChart3,
   Bell,
   ChevronRight,
   FileSpreadsheet,
@@ -16,6 +15,7 @@ import {
   ShieldAlert,
   Sliders,
   Sun,
+  Table2,
   X
 } from 'lucide-react';
 import './auditTheme.css';
@@ -26,7 +26,6 @@ import {
   correctAuditDocument,
   decideAuditRun,
   executeAudit,
-  fetchAuditAnalytics,
   fetchAuditDashboard,
   fetchAuditDocumentUrl,
   fetchAuditGstHistory,
@@ -41,7 +40,6 @@ import {
   saveAuditProfile
 } from './lib/auditApi';
 import type {
-  AuditAnalyticsResponse,
   AuditApprovalEvent,
   AuditCheck,
   AuditDashboardMetrics,
@@ -69,7 +67,7 @@ import { AuditRulesSetupView } from './components/AuditRulesSetupView';
 import { AuditGstView } from './components/AuditGstView';
 import { AuditExtractionMonitor, type BackgroundAuditJob } from './components/AuditExtractionMonitor';
 
-export type AuditTab = 'dashboard' | 'purchase' | 'sales' | 'exceptions' | 'history' | 'gst' | 'rules';
+export type AuditTab = 'dashboard' | 'audits' | 'purchase' | 'sales' | 'exceptions' | 'gst' | 'rules';
 
 const EMPTY_METRICS: AuditDashboardMetrics = {
   total_audits: 0,
@@ -126,7 +124,6 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
   const jobControllersRef = useRef<Map<string, AbortController>>(new Map());
   const [jobNowMs, setJobNowMs] = useState(() => Date.now());
   const [latestSubmitError, setLatestSubmitError] = useState<{ flow: AuditFlowType; message: string } | null>(null);
-  const [analytics, setAnalytics] = useState<AuditAnalyticsResponse | null>(null);
   const [gstHistory, setGstHistory] = useState<AuditGstRecord[]>([]);
   const [gstPeriods, setGstPeriods] = useState<string[]>([]);
 
@@ -184,9 +181,8 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
       }
 
       if (provisioned) {
-        const [dashRes, anRes, gstHistRes] = await Promise.all([
+        const [dashRes, gstHistRes] = await Promise.all([
           fetchAuditDashboard({ orgId: tenant.id, orgSlug: tenant.org_slug }),
-          fetchAuditAnalytics({ orgId: tenant.id, orgSlug: tenant.org_slug }),
           fetchAuditGstHistory({ orgId: tenant.id, orgSlug: tenant.org_slug })
         ]);
         if (dashRes.success) {
@@ -198,7 +194,6 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
         } else if (dashRes.error) {
           setBanner({ ok: false, text: dashRes.error });
         }
-        if (anRes.success) setAnalytics(anRes);
         if (gstHistRes.success) {
           setGstHistory(gstHistRes.records || []);
           setGstPeriods(gstHistRes.periods || []);
@@ -208,7 +203,6 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
         setRuns([]);
         setExceptions([]);
         setAlerts([]);
-        setAnalytics(null);
         setGstHistory([]);
         setGstPeriods([]);
       }
@@ -335,8 +329,6 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
   );
   const bellCount = unreadAlertsCount + openGroupedExceptionsCount;
 
-  const purchaseCount = runs.filter((r) => r.audit_type === 'purchase').length;
-  const salesCount = runs.filter((r) => r.audit_type === 'sales').length;
   const isEnterprise = profile?.plan_tier === 'enterprise';
 
   const navGroups: Array<{
@@ -347,14 +339,13 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
       group: 'Audit Flows',
       items: [
         { id: 'dashboard', label: 'Overview', icon: LayoutDashboard },
-        { id: 'purchase', label: 'Purchase Audit', icon: PackageCheck, badge: purchaseCount, badgeTone: 'bg-cyan-500/20 text-cyan-300' },
+        { id: 'audits', label: 'All Audits', icon: Table2, badge: runs.length, badgeTone: 'bg-slate-500/20 text-slate-200' },
+        { id: 'purchase', label: 'Purchase Audit', icon: PackageCheck },
         {
           id: 'sales',
           label: 'Sales Audit',
           icon: Receipt,
-          badge: isEnterprise ? salesCount : undefined,
-          pill: !isEnterprise ? 'ENT' : undefined,
-          badgeTone: 'bg-indigo-500/20 text-indigo-300'
+          pill: !isEnterprise ? 'ENT' : undefined
         }
       ]
     },
@@ -362,7 +353,6 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
       group: 'Control & Compliance',
       items: [
         { id: 'exceptions', label: 'Exceptions', icon: ShieldAlert, badge: openGroupedExceptionsCount, badgeTone: 'bg-rose-500/20 text-rose-300' },
-        { id: 'history', label: 'History & Analytics', icon: BarChart3 },
         { id: 'gst', label: 'GST (India)', icon: FileSpreadsheet, pill: !isEnterprise ? 'ENT' : undefined },
         { id: 'rules', label: 'Rules & Doc Schema', icon: Sliders }
       ]
@@ -374,7 +364,7 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
       eyebrow: 'OPERATIONAL OVERVIEW',
       breadcrumb: 'Overview',
       title: 'Document Verification & Audit Control',
-      subtitle: 'Monitor verification health, resolve exceptions, and keep every transaction audit-ready.'
+      subtitle: ''
     },
     purchase: {
       eyebrow: 'INBOUND FLOW',
@@ -388,17 +378,17 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
       title: 'Sales Audit Verification',
       subtitle: 'Cross-check Sales Invoice, Sales Order (SO), Work Order & ERP dispatch records.'
     },
+    audits: {
+      eyebrow: 'AUDIT LEDGER',
+      breadcrumb: 'All audits',
+      title: 'All Audits',
+      subtitle: 'Search, filter, and inspect every Purchase and Sales audit run.'
+    },
     exceptions: {
       eyebrow: 'CONTROL & COMPLIANCE',
       breadcrumb: 'Exceptions',
       title: 'Audit Exceptions Queue',
       subtitle: 'Resolve duplicate traceability keys, unknown vendors, rate overrides, and scan confidence flags.'
-    },
-    history: {
-      eyebrow: 'AUDIT INTELLIGENCE',
-      breadcrumb: 'History & analytics',
-      title: 'Audit History & Analytics',
-      subtitle: 'Track clean match percentages, party issue rates, and category variance frequencies.'
     },
     gst: {
       eyebrow: 'TAX COMPLIANCE',
@@ -448,7 +438,7 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
         <div className="flex items-center justify-between px-1.5">
           <div className="flex items-center gap-3 min-w-0">
             <div className="p3-logo shrink-0">
-              <Layers className="w-5 h-5 text-[#fff]" />
+              <Layers className="w-5 h-5 text-white" />
             </div>
             <div className="min-w-0">
               <p className="p3-font-display text-[17px] font-bold text-white leading-tight tracking-tight">
@@ -465,7 +455,7 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
         <ProductSwitcher currentCode="P3" onNavigatePath={onNavigatePath} />
 
         {/* Workspace Card */}
-        <div className="rounded-2xl border border-[var(--p3-line)] bg-[rgba(77,124,255,0.07)] px-3.5 py-2.5 flex items-center gap-3">
+        <div className="rounded-2xl border border-[var(--p3-line)] bg-[var(--p3-well)] px-3.5 py-2.5 flex items-center gap-3 shadow-[0_1px_0_var(--p3-hi)_inset]">
           <span className="w-9 h-9 rounded-[11px] bg-[rgba(77,124,255,0.22)] text-[#8db4ff] p3-font-display text-xs font-bold grid place-items-center shrink-0">
             {orgInitials || 'OP'}
           </span>
@@ -481,7 +471,7 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
               className="w-full bg-transparent text-[13px] font-bold text-white focus:outline-none cursor-pointer truncate"
             >
               {tenants.map((t) => (
-                <option key={t.id} value={t.id} className="bg-[#081230] text-[#eef4ff]">
+                <option key={t.id} value={t.id} className="bg-[var(--p3-pop)] text-[var(--p3-tx)]">
                   {t.organization_name} ({t.org_slug})
                 </option>
               ))}
@@ -540,7 +530,7 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
               {profile?.plan_tier === 'enterprise' ? 'Purchase · Sales · GST' : 'Purchase · Audit Control'}
             </p>
           </div>
-          <div className="h-1 rounded-full bg-[rgba(120,165,255,0.18)] overflow-hidden">
+          <div className="h-1.5 rounded-full bg-[var(--p3-track)] overflow-hidden">
             <div
               className="h-full rounded-full bg-gradient-to-r from-[#4d7cff] to-[#8db4ff]"
               style={{ width: `${quotaRemainPct}%` }}
@@ -576,7 +566,7 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
           </div>
         </div>
 
-        <div className="hidden md:flex items-center gap-2.5 px-3.5 h-10 rounded-[13px] border border-[var(--p3-line)] bg-[rgba(77,124,255,0.06)]">
+        <div className="hidden md:flex items-center gap-2.5 px-3.5 h-10 rounded-[13px] border border-[var(--p3-line)] bg-[var(--p3-well)] focus-within:border-[var(--p3-b2)] focus-within:ring-2 focus-within:ring-[var(--p3-b)]/15 transition-all">
           <Search className="w-4 h-4 text-[#5b76aa] shrink-0" />
           <input
             ref={searchInputRef}
@@ -591,15 +581,15 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
               Clear
             </button>
           ) : (
-            <kbd className="text-[10.5px] font-semibold px-2 py-0.5 rounded-md bg-[rgba(77,124,255,0.18)] text-[#8da5d6] shrink-0">
+            <kbd className="text-[10.5px] font-semibold px-2 py-0.5 rounded-md border border-[var(--p3-line)] bg-[var(--p3-c1)] text-[#8da5d6] shrink-0 shadow-sm">
               ⌘ K
             </kbd>
           )}
         </div>
 
         <div className="flex items-center justify-end gap-2.5">
-          <div className="hidden xl:inline-flex items-center gap-2 px-3.5 py-2 rounded-full border border-[var(--p3-line)] bg-[rgba(52,211,153,0.06)] text-xs font-semibold text-slate-200">
-            <span className="w-2 h-2 rounded-full bg-[#34d399] shadow-[0_0_10px_2px_#34d399]" />
+          <div className="hidden xl:inline-flex items-center gap-2 px-3.5 py-2 rounded-full border border-[var(--p3-line)] bg-[var(--p3-c1)] shadow-sm text-xs font-semibold text-slate-200">
+            <span className="w-2 h-2 rounded-full bg-[#34d399] shadow-[0_0_8px_1px_rgba(16,185,129,0.55)]" />
             Systems operational
           </div>
           <button
@@ -624,7 +614,7 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
             </button>
 
             {alertsOpen && (
-              <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-2xl border border-[var(--p3-line2)] bg-[#0c1428] shadow-2xl z-50 overflow-hidden">
+              <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-2xl border border-[var(--p3-line2)] bg-[var(--p3-pop)] shadow-2xl z-50 overflow-hidden">
                 <div className="px-4 py-3 border-b border-[var(--p3-line)] flex items-center justify-between">
                   <div>
                     <p className="text-xs font-bold text-white">Internal Alerts ({unreadAlertsCount} unread)</p>
@@ -673,7 +663,7 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
                     ))
                   )}
                 </div>
-                <div className="px-4 py-2.5 border-t border-[var(--p3-line)] flex items-center justify-between bg-[rgba(7,13,28,0.6)]">
+                <div className="px-4 py-2.5 border-t border-[var(--p3-line)] flex items-center justify-between bg-[var(--p3-well)]">
                   <button
                     type="button"
                     onClick={() => {
@@ -707,7 +697,9 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
               <h1 className="p3-font-display text-2xl sm:text-[32px] font-bold leading-tight tracking-tight text-white">
                 {tabHeading[activeTab].title}
               </h1>
-              <p className="text-xs sm:text-[13.5px] text-[#8da5d6] mt-2">{tabHeading[activeTab].subtitle}</p>
+              {tabHeading[activeTab].subtitle && (
+                <p className="text-xs sm:text-[13.5px] text-[#8da5d6] mt-2">{tabHeading[activeTab].subtitle}</p>
+              )}
             </div>
             <div className="flex items-center gap-2.5 shrink-0">
               <button
@@ -1098,11 +1090,9 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
             flowType={activeTab}
             profile={profile}
             documentTypes={documentTypes}
-            recentRuns={runs.filter((r) => r.audit_type === activeTab).slice(0, 6)}
             suggestedRefKey={nextSuggestedRef(activeTab)}
             externalError={latestSubmitError?.flow === activeTab ? latestSubmitError.message : ''}
             onClearExternalError={() => setLatestSubmitError(null)}
-            onSelectRun={openRunDetail}
             onUpgradeEnterprise={() => handlePlanChange('enterprise')}
             onSubmitAudit={(payload) => {
               if (!selectedTenant) {
@@ -1299,8 +1289,8 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
               }
             }}
           />
-        ) : activeTab === 'history' ? (
-          <AuditHistoryAnalyticsView runs={runs} analytics={analytics} onSelectRun={openRunDetail} />
+        ) : activeTab === 'audits' ? (
+          <AuditHistoryAnalyticsView runs={filteredRunsByGlobalSearch} onSelectRun={openRunDetail} />
         ) : activeTab === 'gst' ? (
           <AuditGstView
             planTier={profile?.plan_tier || 'growth'}
