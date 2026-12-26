@@ -40,6 +40,7 @@ export const P2SettingsView: React.FC<P2SettingsViewProps> = ({
   const [packSaving, setPackSaving] = useState<boolean>(false);
   const [packError, setPackError] = useState<string | null>(null);
   const [packSuccess, setPackSuccess] = useState<string | null>(null);
+  const [showReviewerDemo, setShowReviewerDemo] = useState<boolean>(false);
 
   useEffect(() => {
     if (!organisationId) return;
@@ -202,6 +203,12 @@ export const P2SettingsView: React.FC<P2SettingsViewProps> = ({
           }`}
         >
           Channel Integrations
+        </button>
+        <button
+          onClick={() => setShowReviewerDemo(true)}
+          className="px-4 py-2 rounded-xl text-sm font-medium bg-white/5 text-slate-300 hover:text-white hover:bg-white/10 border border-white/15 transition-colors"
+        >
+          Reviewer Demo
         </button>
       </div>
 
@@ -419,6 +426,42 @@ export const P2SettingsView: React.FC<P2SettingsViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* Reviewer Demo Popup */}
+      {showReviewerDemo && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+          <div className="liquid-glass-card rounded-2xl border border-white/15 max-w-2xl w-full p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between gap-4">
+              <h2 className="text-lg font-semibold text-white">Reviewer Demo</h2>
+              <button
+                onClick={() => setShowReviewerDemo(false)}
+                className="px-3.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-sm font-medium transition-colors"
+              >
+                Close
+              </button>
+            </div>
+            <pre className="whitespace-pre-wrap font-sans text-sm text-slate-200 leading-relaxed">{`ScalePods Customer Support is a web app that lets businesses receive and answer
+customer messages sent to their Facebook Page.
+
+URL: https://operations-pod-saas.vercel.app/
+Test login: harika@scalepods.co / Harika@123
+Meta integration: We use Facebook Login to connect a Page.
+
+Steps to test:
+1. Click "Settings" in the left sidebar and log in with the test login above.
+2. Go to Channel Integrations and click "Connect Facebook". Log in with
+   Facebook and grant the permissions.
+3. pages_show_list: your Pages appear in a dropdown. Select your Page.
+4. pages_manage_metadata: click "Save Page". This subscribes our app to the
+   Page's message webhooks.
+5. pages_messaging: from a personal Facebook account, send a message to the
+   Page you connected.
+6. In the left sidebar, open "Tickets". The message appears as a ticket.
+7. Open the ticket, type a reply and click "Send". The reply arrives in
+   Messenger.`}</pre>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -173,8 +173,11 @@ export const App: React.FC = () => {
         } catch {
           storedId = '';
         }
+        const aidSynceOrgId =
+          orgs.find((o) => o.company_name?.toLowerCase().includes('aidsynce'))?.id || '';
         const chosenId =
           (storedId && orgs.some((o) => o.id === storedId) ? storedId : '') ||
+          aidSynceOrgId ||
           (legacyTenantId && orgs.some((o) => o.id === legacyTenantId) ? legacyTenantId : '') ||
           orgs[0]?.id ||
           legacyTenantId;

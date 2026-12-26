@@ -42,6 +42,7 @@ export const P2OverviewDashboard: React.FC<P2OverviewDashboardProps> = ({
   const [recentEvents, setRecentEvents] = useState<CcTicketEvent[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const [showReviewerDemo, setShowReviewerDemo] = useState<boolean>(false);
 
   const loadDashboard = useCallback(async () => {
     if (!organizationId) {
@@ -170,6 +171,12 @@ export const P2OverviewDashboard: React.FC<P2OverviewDashboardProps> = ({
           </p>
         </div>
         <div className="flex items-center gap-3">
+          <button
+            onClick={() => setShowReviewerDemo(true)}
+            className="px-3.5 py-2 rounded-xl liquid-glass border border-white/15 text-slate-200 hover:text-white hover:bg-white/10 text-sm font-medium transition-colors"
+          >
+            Reviewer Demo
+          </button>
           <button
             onClick={loadDashboard}
             className="px-3.5 py-2 rounded-xl liquid-glass border border-white/15 text-slate-200 hover:text-white hover:bg-white/10 text-sm font-medium flex items-center gap-2 transition-colors"
@@ -388,6 +395,41 @@ export const P2OverviewDashboard: React.FC<P2OverviewDashboardProps> = ({
           )}
         </div>
       </div>
+      {/* Reviewer Demo Popup */}
+      {showReviewerDemo && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+          <div className="liquid-glass-card rounded-2xl border border-white/15 max-w-2xl w-full p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between gap-4">
+              <h2 className="text-lg font-semibold text-white">Reviewer Demo</h2>
+              <button
+                onClick={() => setShowReviewerDemo(false)}
+                className="px-3.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-sm font-medium transition-colors"
+              >
+                Close
+              </button>
+            </div>
+            <pre className="whitespace-pre-wrap font-sans text-sm text-slate-200 leading-relaxed">{`ScalePods Customer Support is a web app that lets businesses receive and answer
+customer messages sent to their Facebook Page.
+
+URL: https://operations-pod-saas.vercel.app/
+Test login: harika@scalepods.co / Harika@123
+Meta integration: We use Facebook Login to connect a Page.
+
+Steps to test:
+1. Click "Settings" in the left sidebar and open "Channel Integrations".
+2. When asked to log in, use the test login above.
+3. Click "Connect Facebook". Log in with Facebook and grant the permissions.
+4. pages_show_list: your Pages appear in a dropdown. Select your Page.
+5. pages_manage_metadata: click "Save Page". This subscribes our app to the
+   Page's message webhooks.
+6. pages_messaging: from a personal Facebook account, send a message to the
+   Page you connected.
+7. In the left sidebar, open "Tickets". The message appears as a ticket.
+8. Open the ticket, type a reply and click "Send". The reply arrives in
+   Messenger.`}</pre>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
