@@ -71,7 +71,13 @@ export default defineConfig(({ mode }) => {
     'META_REDIRECT_URI',
     'META_GRAPH_API_VERSION',
     'META_TOKEN_ENCRYPTION_KEY',
-    'APP_BASE_URL'
+    'APP_BASE_URL',
+    'INSTAGRAM_APP_ID',
+    'INSTAGRAM_APP_SECRET',
+    'INSTAGRAM_REDIRECT_URI',
+    'IG_GRAPH_VERSION',
+    'N8N_IG_SEND_URL',
+    'IG_SEND_SECRET'
   ]) {
     if (env[key] && !process.env[key]) {
       process.env[key] = env[key];
@@ -176,6 +182,9 @@ export default defineConfig(({ mode }) => {
 
           const { attachMetaMiddleware } = await import('./server/metaApi.mjs');
           attachMetaMiddleware(server);
+
+          const { attachIgMiddleware } = await import('./server/igApi.mjs');
+          attachIgMiddleware(server);
         }
       }
     ]

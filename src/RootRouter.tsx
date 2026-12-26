@@ -3,6 +3,7 @@ import App from './App';
 import { AdminRouter } from './admin/AdminRouter';
 import { AuditApp } from './audit/AuditApp';
 import { P4App } from './inventory/P4App';
+import { P2InstagramCallback } from './components/customerCare/P2InstagramCallback';
 
 export const RootRouter: React.FC = () => {
   const [pathname, setPathname] = useState<string>(() => window.location.pathname);
@@ -35,6 +36,17 @@ export const RootRouter: React.FC = () => {
 
   if (isAuditPath) {
     return <AuditApp onNavigatePath={navigatePath} />;
+  }
+
+  if (pathname === '/instagram/callback') {
+    return (
+      <P2InstagramCallback
+        onDone={() => {
+          window.history.replaceState({}, '', '/?ig_oauth=done');
+          setPathname('/');
+        }}
+      />
+    );
   }
 
   return <App />;

@@ -448,17 +448,16 @@ Test login: harika@scalepods.co / Harika@123
 Meta integration: We use Facebook Login to connect a Page.
 
 Steps to test:
-1. Click "Settings" in the left sidebar and log in with the test login above.
-2. Go to Channel Integrations and click "Connect Facebook". Log in with
-   Facebook and grant the permissions.
-3. pages_show_list: your Pages appear in a dropdown. Select your Page.
-4. pages_manage_metadata: click "Save Page". This subscribes our app to the
+1. Click "Settings" in the left sidebar and open "Channel Integrations".
+2. When asked to log in, use the test login above.
+3. Click "Connect Facebook". Log in with Facebook and grant the permissions.
+4. pages_show_list: your Pages appear in a dropdown. Select your Page.
+5. pages_manage_metadata: click "Save Page". This subscribes our app to the
    Page's message webhooks.
-5. pages_messaging: from a personal Facebook account, send a message to the
+6. pages_messaging: from a personal Facebook account, send a message to the
    Page you connected.
-6. In the left sidebar, open "Tickets". The message appears as a ticket.
-7. Open the ticket, type a reply and click "Send". The reply arrives in
-   Messenger.`}</pre>
+7. In the left sidebar, open "Tickets". The message appears as a ticket.
+8. Open the ticket, type a reply and click "Send". The reply arrives in Messenger.`}</pre>
           </div>
         </div>
       )}

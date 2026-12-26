@@ -99,7 +99,7 @@ export const App: React.FC = () => {
   const [activeModule, setActiveModule] = useState<string>(() => {
     try {
       const params = new URLSearchParams(window.location.search);
-      return params.has('meta_oauth') ? 'm1_p2' : 'm1_p1';
+      return params.has('meta_oauth') || params.has('ig_oauth') ? 'm1_p2' : 'm1_p1';
     } catch {
       return 'm1_p1';
     }
@@ -107,7 +107,7 @@ export const App: React.FC = () => {
   const [activeP2Tab, setActiveP2Tab] = useState<P2Tab>(() => {
     try {
       const params = new URLSearchParams(window.location.search);
-      return params.has('meta_oauth') ? 'settings' : 'overview';
+      return params.has('meta_oauth') || params.has('ig_oauth') ? 'settings' : 'overview';
     } catch {
       return 'overview';
     }

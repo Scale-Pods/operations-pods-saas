@@ -23,6 +23,7 @@ import {
 } from './auditData.mjs';
 import { attachAdminMiddleware } from './adminApi.mjs';
 import { handleMetaRequest } from './metaApi.mjs';
+import { handleIgRequest } from './igApi.mjs';
 import { P4_ROUTES } from './p4Data.mjs';
 
 const CRR_ROUTES = {
@@ -116,6 +117,11 @@ export async function handleApi(req, res) {
   if (path.startsWith('/api/meta/') || path.startsWith('/api/integrations/meta/')) {
     req.url = path + url.search;
     return handleMetaRequest(req, res, path);
+  }
+
+  if (path.startsWith('/api/ig/')) {
+    req.url = path + url.search;
+    return handleIgRequest(req, res, path);
   }
 
   const handler = CRR_ROUTES[path];

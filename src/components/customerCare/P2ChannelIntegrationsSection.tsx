@@ -22,6 +22,7 @@ import {
   startMetaOAuth,
   subscribeMetaWebhook,
 } from '../../lib/metaApi';
+import { P2InstagramCard } from './P2InstagramCard';
 
 interface P2ChannelIntegrationsSectionProps {
   organisationId: string;
@@ -466,6 +467,8 @@ export const P2ChannelIntegrationsSection: React.FC<P2ChannelIntegrationsSection
           </div>
         )}
       </div>
+
+      <P2InstagramCard organisationId={organisationId} />
     </div>
   );
 };
