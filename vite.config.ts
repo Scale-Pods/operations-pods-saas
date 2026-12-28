@@ -77,7 +77,12 @@ export default defineConfig(({ mode }) => {
     'INSTAGRAM_REDIRECT_URI',
     'IG_GRAPH_VERSION',
     'N8N_IG_SEND_URL',
-    'IG_SEND_SECRET'
+    'IG_SEND_SECRET',
+    'WHATSAPP_META_APP_ID',
+    'WHATSAPP_META_CONFIG_ID',
+    'WHATSAPP_META_APP_SECRET',
+    'WHATSAPP_META_GRAPH_VERSION',
+    'WHATSAPP_VERIFY_TOKEN'
   ]) {
     if (env[key] && !process.env[key]) {
       process.env[key] = env[key];
@@ -185,6 +190,9 @@ export default defineConfig(({ mode }) => {
 
           const { attachIgMiddleware } = await import('./server/igApi.mjs');
           attachIgMiddleware(server);
+
+          const { attachAuditWhatsappMiddleware } = await import('./server/auditWhatsapp.mjs');
+          attachAuditWhatsappMiddleware(server);
         }
       }
     ]

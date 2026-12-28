@@ -9,6 +9,7 @@ import {
   type MasterSheetPreview
 } from '../lib/auditMasterImport';
 import { AuditMasterImportModal } from './AuditMasterImportModal';
+import { AuditWhatsappSection } from './AuditWhatsappSection';
 import type {
   AuditDocumentType,
   AuditItemSpecField,
@@ -21,6 +22,7 @@ import type {
 } from '../types';
 
 interface AuditRulesSetupViewProps {
+  orgId: string;
   orgSlug: string;
   p3Provisioned: boolean;
   entities: AuditLegalEntity[];
@@ -35,6 +37,7 @@ interface AuditRulesSetupViewProps {
 }
 
 export const AuditRulesSetupView: React.FC<AuditRulesSetupViewProps> = ({
+  orgId,
   orgSlug,
   p3Provisioned,
   entities,
@@ -398,6 +401,8 @@ export const AuditRulesSetupView: React.FC<AuditRulesSetupViewProps> = ({
           </div>
         </div>
       </div>
+
+      <AuditWhatsappSection orgId={orgId} orgSlug={orgSlug} planTier={profile.plan_tier} />
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 text-xs">
         <div className="liquid-glass rounded-xl p-4 space-y-3">

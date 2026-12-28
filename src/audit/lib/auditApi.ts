@@ -237,6 +237,14 @@ export function decideAuditRun(params: {
         skipped?: boolean;
         error?: string;
         channels: string[];
+        whatsapp_direct?: {
+          sent: boolean;
+          wamid?: string;
+          delivery_state?: string;
+          fallback_used?: boolean;
+          sender_phone?: string;
+          error?: string;
+        } | null;
         recipient?: { party_name?: string; email?: string; whatsapp_phone?: string };
       };
     }>;

@@ -24,6 +24,7 @@ import {
 import { attachAdminMiddleware } from './adminApi.mjs';
 import { handleMetaRequest } from './metaApi.mjs';
 import { handleIgRequest } from './igApi.mjs';
+import { handleAuditWhatsappRequest } from './auditWhatsapp.mjs';
 import { P4_ROUTES } from './p4Data.mjs';
 
 const CRR_ROUTES = {
@@ -122,6 +123,11 @@ export async function handleApi(req, res) {
   if (path.startsWith('/api/ig/')) {
     req.url = path + url.search;
     return handleIgRequest(req, res, path);
+  }
+
+  if (path === '/api/webhooks/whatsapp' || path === '/api/audit/whatsapp' || path.startsWith('/api/audit/whatsapp/')) {
+    req.url = path + url.search;
+    return handleAuditWhatsappRequest(req, res, path, url);
   }
 
   const handler = CRR_ROUTES[path];

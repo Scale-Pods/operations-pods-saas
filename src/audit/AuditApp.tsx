@@ -812,7 +812,6 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
             gst={selectedRunDetail.gst}
             masterParties={masterParties}
             counterpartyContact={selectedRunDetail.counterpartyContact}
-            hasWebhook={Boolean(selectedRunDetail.webhookActive ?? profile?.n8n_webhook_url)}
             onBack={() => {
               setBanner(null);
               setSelectedRunDetail(null);
@@ -1027,13 +1026,17 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
                 if (payload.decision === 'reject' && firstRes) {
                   const rejCount = firstRes.rejection_count || 1;
                   const notif = firstRes.notification;
+                  const waDirect = notif?.whatsapp_direct;
                   const sentTargets = [notif?.recipient?.email, notif?.recipient?.whatsapp_phone].filter(Boolean).join(', ');
+                  const waTag = waDirect?.sent
+                    ? ` · WhatsApp via ${waDirect.sender_phone || 'Client WABA'}`
+                    : '';
                   if (notif?.sent && notif.channels.length > 0) {
-                    msg = `Audit rejected (#${rejCount}) · Alert dispatched via ${notif.channels.join(' & ')}${sentTargets ? ` (${sentTargets})` : ''}.`;
+                    msg = `Audit rejected (#${rejCount}) · Alert dispatched via ${notif.channels.join(' & ')}${sentTargets ? ` (${sentTargets})` : ''}${waTag}.${notif.error ? ` Warning: ${notif.error}` : ''}`;
                   } else if (notif?.skipped) {
-                    msg = `Audit rejected (#${rejCount}) · Saved (webhook skipped${notif.channels.length === 0 ? ' — enter party email/WhatsApp above' : ' — check Webhook URL'}).`;
+                    msg = `Audit rejected (#${rejCount}) · Saved (${notif.channels.length === 0 ? 'enter party email/WhatsApp above' : 'check Email webhook URL or WhatsApp config'}).`;
                   } else if (notif?.error) {
-                    msg = `Audit rejected (#${rejCount}) · Saved, alert webhook warning: ${notif.error}`;
+                    msg = `Audit rejected (#${rejCount}) · Saved, notification warning: ${notif.error}`;
                   }
                 }
                 setBanner({ ok: true, text: msg });
@@ -1327,6 +1330,7 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
           />
         ) : activeTab === 'rules' && profile && selectedTenant ? (
           <AuditRulesSetupView
+            orgId={selectedTenant.id}
             orgSlug={selectedTenant.org_slug}
             p3Provisioned={selectedTenant.p3_provisioned}
             entities={entities}

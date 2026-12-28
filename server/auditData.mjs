@@ -13,6 +13,7 @@ import { estimateDocumentPages, extractAuditDocument, mapWithConcurrency } from 
 import { normalizeDate, toNumber } from './ingestUtils.mjs';
 import { supabaseConfig } from './supabaseServer.mjs';
 import { parseGstJsonPayload } from '../shared/gstParse.mjs';
+import { resolveOrgWhatsappSender, sendAuditWhatsappMessage } from './auditWhatsapp.mjs';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SLUG_RE = /^[a-z0-9_]{2,32}$/;
@@ -314,7 +315,34 @@ async function resolveOrgSenderChannels(supabase, orgId, orgSettings = {}) {
   let whatsapp = null;
   let source = '';
 
-  // Primary: shared cc_channel_accounts table (reused by P1/P2/P3; no secrets selected)
+  // Primary for P3 WhatsApp: per-org Meta Embedded Signup row in audit_whatsapp_integrations
+  if (supabase && orgId) {
+    try {
+      const { data: waRows } = await supabase
+        .from('audit_whatsapp_integrations')
+        .select('id, provider, status, waba_id, phone_number_id, phone_number, verified_name')
+        .eq('organisation_id', orgId)
+        .eq('status', 'active')
+        .order('updated_at', { ascending: false })
+        .limit(1);
+      const wa = waRows?.[0];
+      if (wa?.phone_number_id) {
+        whatsapp = {
+          account_id: wa.id || '',
+          account_name: String(wa.verified_name || wa.phone_number || '').trim(),
+          phone_number_id: String(wa.phone_number_id).trim(),
+          display_phone: String(wa.phone_number || '').trim(),
+          waba_id: String(wa.waba_id || '').trim(),
+          provider: String(wa.provider || 'meta_embedded').trim()
+        };
+        source = 'audit_whatsapp_integrations';
+      }
+    } catch {
+      // Optional table before migration runs
+    }
+  }
+
+  // Secondary: shared cc_channel_accounts table (reused by P1/P2/P3; no secrets selected)
   if (supabase && orgId) {
     try {
       const { data: accounts } = await supabase
@@ -341,7 +369,7 @@ async function resolveOrgSenderChannels(supabase, orgId, orgSettings = {}) {
           };
         }
       }
-      if (email || whatsapp) source = 'cc_channel_accounts';
+      if ((email || whatsapp) && !source) source = 'cc_channel_accounts';
     } catch {
       // Optional shared table; ignore if absent
     }
@@ -2376,43 +2404,110 @@ export async function runAuditDecide(params = {}) {
       const counterpartyWebhook = resolveOrgWebhookUrl(ctx);
       const senderChannels = await resolveOrgSenderChannels(supabase, ctx.orgId, ctx.org?.settings);
 
-      const webhookRes = await dispatchN8nWebhook(counterpartyWebhook, {
-        event: 'audit_rejected',
-        sender_mode: 'client',
-        sender: senderChannels,
-        audit_type: runRow.audit_type,
-        org_id: ctx.orgId,
-        org_slug: ctx.orgSlug,
-        org_name: ctx.org.organization_name,
-        run: {
-          id: runRow.id,
-          reference_key: runRow.reference_key,
-          extracted_reference_key: runRow.metadata?.extracted_reference_key || '',
-          overall_status: runRow.overall_status,
-          audit_score: runRow.audit_score
-        },
-        rejection_reason: rejectionReason,
-        rejection_count: rejectionCount,
-        prior_rejections: rejectionCount - 1,
-        channels,
-        recipient: {
-          party_name: partyName,
-          party_type: resolvedContact.party_type || (runRow.audit_type === 'sales' ? 'customer' : 'vendor'),
-          party_tax_id: resolvedContact.party_tax_id || effectiveDocs[0]?.party_tax_id || '',
-          email: partyEmail,
-          whatsapp_phone: partyWhatsapp,
-          contact_source: resolvedContact.source || 'manual'
-        },
-        mismatches,
-        open_exceptions: openExceptions,
-        timestamp: new Date().toISOString()
-      });
+      // Direct Meta Cloud API WhatsApp dispatch (per-org WABA token or platform fallback +91 77385 58481)
+      let whatsappDirect = null;
+      const planTier = String(ctx.profile?.plan_tier || 'growth').toLowerCase();
+      if (channels.includes('whatsapp') && partyWhatsapp) {
+        const directSender = await resolveOrgWhatsappSender(supabase, ctx.orgId, planTier);
+        if (directSender) {
+          const auditLabel = runRow.audit_type === 'sales' ? 'Sales' : 'Purchase';
+          const extRef = runRow.metadata?.extracted_reference_key ? ` (Ref: ${runRow.metadata.extracted_reference_key})` : '';
+          const mismatchSummary = mismatches.length > 0
+            ? mismatches
+                .slice(0, 4)
+                .map((m) => `• ${m.check_label || 'Check'}: ${m.variance_explanation || m.status}`)
+                .join('\n')
+            : 'See mismatch report';
+          const waText = [
+            `*${ctx.org.organization_name} · Audit Control*`,
+            `❌ *${auditLabel} Audit Rejected (#${rejectionCount})*`,
+            '',
+            `Hello *${partyName}*,`,
+            `• *Audit Ref:* ${runRow.reference_key}${extRef}`,
+            `• *Reason:* ${rejectionReason}`,
+            mismatches.length > 0 ? `\n*Mismatched Checks (${mismatches.length}):*\n${mismatchSummary}` : '',
+            '',
+            'Please share corrected documents so we can re-verify.'
+          ]
+            .filter(Boolean)
+            .join('\n');
+
+          whatsappDirect = await sendAuditWhatsappMessage({
+            supabase,
+            orgId: ctx.orgId,
+            planTier,
+            auditRunId: runRow.id,
+            partyName,
+            toPhone: partyWhatsapp,
+            textBody: waText,
+            templateName: 'p3_audit_rejected',
+            templateParams: [
+              partyName,
+              auditLabel,
+              `${runRow.reference_key}${extRef}`,
+              String(rejectionCount),
+              rejectionReason,
+              mismatches.length > 0
+                ? mismatches
+                    .slice(0, 3)
+                    .map((m) => `${m.check_label || 'Check'}: ${m.variance_explanation || m.status}`)
+                    .join('; ')
+                : 'Document verification mismatch'
+            ]
+          });
+        }
+      }
+
+      // Remove whatsapp from n8n webhook channels if Node Cloud API already handled delivery directly
+      const webhookChannels = whatsappDirect?.sent ? channels.filter((c) => c !== 'whatsapp') : channels;
+      const webhookRes =
+        webhookChannels.length > 0
+          ? await dispatchN8nWebhook(counterpartyWebhook, {
+              event: 'audit_rejected',
+              sender_mode: 'client',
+              sender: senderChannels,
+              audit_type: runRow.audit_type,
+              org_id: ctx.orgId,
+              org_slug: ctx.orgSlug,
+              org_name: ctx.org.organization_name,
+              run: {
+                id: runRow.id,
+                reference_key: runRow.reference_key,
+                extracted_reference_key: runRow.metadata?.extracted_reference_key || '',
+                overall_status: runRow.overall_status,
+                audit_score: runRow.audit_score
+              },
+              rejection_reason: rejectionReason,
+              rejection_count: rejectionCount,
+              prior_rejections: rejectionCount - 1,
+              channels: webhookChannels,
+              whatsapp_dispatched_directly: Boolean(whatsappDirect?.sent),
+              whatsapp_direct: whatsappDirect || undefined,
+              recipient: {
+                party_name: partyName,
+                party_type: resolvedContact.party_type || (runRow.audit_type === 'sales' ? 'customer' : 'vendor'),
+                party_tax_id: resolvedContact.party_tax_id || effectiveDocs[0]?.party_tax_id || '',
+                email: partyEmail,
+                whatsapp_phone: partyWhatsapp,
+                contact_source: resolvedContact.source || 'manual'
+              },
+              mismatches,
+              open_exceptions: openExceptions,
+              timestamp: new Date().toISOString()
+            })
+          : { sent: false, skipped: true };
+
+      const deliveredChannels = [
+        webhookRes.sent && webhookChannels.includes('email') ? 'email' : null,
+        whatsappDirect?.sent || (webhookRes.sent && webhookChannels.includes('whatsapp')) ? 'whatsapp' : null
+      ].filter(Boolean);
 
       notificationSummary = {
-        sent: Boolean(webhookRes.sent),
-        skipped: Boolean(webhookRes.skipped),
-        error: webhookRes.error || '',
+        sent: Boolean(webhookRes.sent || whatsappDirect?.sent),
+        skipped: Boolean((webhookRes.skipped || webhookChannels.length === 0) && !whatsappDirect?.sent && !whatsappDirect?.error),
+        error: [webhookRes.error, whatsappDirect && !whatsappDirect.sent ? whatsappDirect.error : ''].filter(Boolean).join(' · '),
         channels,
+        whatsapp_direct: whatsappDirect || null,
         recipient: { party_name: partyName, email: partyEmail, whatsapp_phone: partyWhatsapp }
       };
 
@@ -2426,7 +2521,7 @@ export async function runAuditDecide(params = {}) {
             alert_type: 'audit_rejected',
             severity: 'warning',
             title: `Audit Rejected (#${rejectionCount}): ${runRow.reference_key}`,
-            message: `${partyName}: ${rejectionReason}${channels.length > 0 && webhookRes.sent ? ` (Notified via ${channels.join(' + ')})` : ''}`,
+            message: `${partyName}: ${rejectionReason}${deliveredChannels.length > 0 ? ` (Notified via ${deliveredChannels.join(' + ')})` : ''}`,
             run_id: runRow.id
           }
         ]

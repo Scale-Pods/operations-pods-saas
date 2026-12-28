@@ -50,7 +50,6 @@ interface AuditDetailViewProps {
     whatsapp_phone?: string;
     source?: string;
   };
-  hasWebhook?: boolean;
   onBack: () => void;
   onCorrectDocument: (payload: {
     originalDocumentId: string;
@@ -83,7 +82,6 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
   gst,
   masterParties = [],
   counterpartyContact,
-  hasWebhook = false,
   onBack,
   onCorrectDocument,
   onDecide,
@@ -163,7 +161,6 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
   }, [run.id]);
 
   const docTypes = effectiveDocuments.map((d) => d.doc_type);
-  const requireReviewerNote = Boolean(run.ai_recommendation?.require_reviewer_note);
   const priorRejectionsCount = Math.max(
     Number(run.metadata?.rejection_count || 0),
     approvals.filter((ev) => ev.event_type === 'rejected').length
@@ -179,10 +176,13 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
 
   const handleDecision = async (decision: 'approve' | 'reject') => {
     const trimmedNote = decisionNote.trim();
-    if (decision === 'reject' && !trimmedNote) {
+    if (!trimmedNote) {
       setDecisionFeedback({
         ok: false,
-        text: 'Please enter the mismatch / decision note before rejecting this audit.'
+        text:
+          decision === 'approve'
+            ? 'Please enter an approval reason before approving this audit.'
+            : 'Please enter a rejection reason before rejecting this audit.'
       });
       return;
     }
@@ -933,9 +933,6 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
                   />
                 </div>
               </div>
-              <p className="text-xs text-slate-400">
-                AI recommends: <strong className="text-white uppercase">{run.ai_recommendation?.recommendation || 'review'}</strong>.
-              </p>
 
               {/* Stepper for multi-level approvals */}
               <div className="flex items-center gap-1.5">
@@ -982,24 +979,15 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
                 </div>
               )}
 
-              {requireReviewerNote && (
-                <div className="p-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-[11px] text-red-200">
-                  High-risk Enterprise run: a <strong>reviewer note</strong> is required before approving.
-                </div>
-              )}
-
               <div>
                 <label className="block text-xs text-slate-400 mb-1">
-                  Decision Note / Reason{' '}
-                  <span className="text-rose-300">
-                    ({requireReviewerNote ? 'Required to Approve High-Risk or Reject' : 'Required to Reject · Optional to Approve'})
-                  </span>
+                  Decision Reason <span className="text-rose-300">(Required)</span>
                 </label>
                 <textarea
                   rows={2}
                   value={decisionNote}
                   onChange={(e) => setDecisionNote(e.target.value)}
-                  placeholder="Enter risk review note (for approve) or mismatch reason (for reject)..."
+                  placeholder="Enter approval reason (to approve) or rejection reason (to reject)..."
                   className="liquid-glass-input w-full rounded-lg px-3 py-2 text-xs"
                 />
               </div>
@@ -1009,14 +997,6 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
                 <div className="flex items-center justify-between gap-2 text-[11px]">
                   <span className="font-semibold text-slate-200">
                     Notify {run.audit_type === 'sales' ? 'Customer' : 'Vendor'} on Reject
-                    {counterpartyContact?.source && (
-                      <span className="ml-1.5 text-[10px] font-normal text-[#8da5d6]">
-                        ({counterpartyContact.source})
-                      </span>
-                    )}
-                  </span>
-                  <span className={`text-[10px] ${hasWebhook ? 'text-cyan-300' : 'text-amber-300'}`}>
-                    {hasWebhook ? 'Webhook Active' : 'No Webhook URL'}
                   </span>
                 </div>
                 <div className="grid grid-cols-1 gap-1.5 text-[11px]">
@@ -1117,7 +1097,12 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
                       </div>
                       <p className="text-slate-300">{ev.actor_name || 'System'} · {ev.decision}</p>
                       {(ev.comments || ev.reviewer_note) && (
-                        <p className="text-slate-300 break-words">{ev.comments || ev.reviewer_note}</p>
+                        <p className="text-slate-300 break-words">
+                          <span className="font-semibold text-slate-200">
+                            {ev.event_type === 'rejected' ? 'Rejection reason:' : 'Approval reason:'}
+                          </span>{' '}
+                          {ev.comments || ev.reviewer_note}
+                        </p>
                       )}
                     </div>
                   ))}
