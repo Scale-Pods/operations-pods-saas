@@ -10,6 +10,7 @@ import {
   FileText,
   UploadCloud,
   PlugZap,
+  FileUp,
   ScrollText,
   ShieldCheck,
   LogOut,
@@ -39,6 +40,7 @@ const NAV_ITEMS: { route: AdminRoute; label: string; icon: React.FC<{ className?
   { route: '/admin/quotations', label: 'Quotations', icon: FileText },
   { route: '/admin/imports', label: 'Data Imports', icon: UploadCloud },
   { route: '/admin/integrations', label: 'Integrations', icon: PlugZap },
+  { route: '/admin/upload-p2', label: 'Upload for P2', icon: FileUp },
   { route: '/admin/logs', label: 'Activity Logs', icon: ScrollText }
 ];
 

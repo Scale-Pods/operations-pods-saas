@@ -224,7 +224,14 @@ export const P2CustomersView: React.FC<P2CustomersViewProps> = ({
                     className="hover:bg-white/[0.04] cursor-pointer transition-colors"
                   >
                     <td className="py-3 px-4 text-white font-medium whitespace-nowrap">
-                      {c.customer_name}
+                      <div className="flex items-center gap-2">
+                        <span>{c.customer_name}</span>
+                        {c.do_not_contact && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-rose-500/20 text-rose-300 border border-rose-500/30">
+                            Do Not Contact
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="py-3 px-4 text-slate-300 whitespace-nowrap">
                       {c.company_name || '—'}

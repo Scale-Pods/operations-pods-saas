@@ -11,6 +11,7 @@ export type AdminRoute =
   | '/admin/quotations'
   | '/admin/imports'
   | '/admin/integrations'
+  | '/admin/upload-p2'
   | '/admin/logs';
 
 export interface AdminUserSession {
@@ -279,4 +280,55 @@ export interface AdminOverviewPayload {
     dynamicTablesReady: boolean;
   }[];
   warnings: string[];
+}
+
+export interface P2SafetyRule {
+  label?: string;
+  level?: string;
+  keywords?: string[];
+  message?: string;
+  message_to_customer?: string;
+  [key: string]: any;
+}
+
+export interface P2IndustryPack {
+  id: string;
+  industry_key: string;
+  name: string;
+  description: string | null;
+  version: number | null;
+  status: string;
+  safety_rules: P2SafetyRule[] | null;
+  ai_rules: string | null;
+  updated_at: string | null;
+}
+
+export interface P2IndustryPackArticle {
+  id: string;
+  pack_id: string;
+  category: string | null;
+  title: string;
+  content: string;
+  status: string;
+  version: number | null;
+  updated_at: string | null;
+}
+
+export interface P2IndustryPackUpload {
+  id: string;
+  pack_id: string;
+  file_name: string;
+  file_path: string;
+  mode: 'add' | 'replace' | string;
+  status: 'pending' | 'processing' | 'published' | 'failed' | string;
+  error: string | null;
+  result: {
+    published_items?: any[];
+    safety_rules_count?: number;
+    skipped_sections?: any[];
+    [key: string]: any;
+  } | null;
+  uploaded_by: string | null;
+  created_at: string;
+  processed_at: string | null;
 }

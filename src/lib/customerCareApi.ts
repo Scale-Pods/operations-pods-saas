@@ -595,6 +595,116 @@ export function cancelReminder(
   return postCcApi<CcRenewalReminder>('cancelReminder', { organisationId, reminderId });
 }
 
+export interface CcRenewalDueItem {
+  id: string;
+  organisation_id: string;
+  customer_id: string;
+  customer_name: string | null;
+  email: string | null;
+  phone: string | null;
+  contract_reference: string | null;
+  contract_type: string | null;
+  expiry_date: string | null;
+  days_left: number;
+  last_reminder_at: string | null;
+  last_reminder_type: string | null;
+  last_reminder_status: string | null;
+  followup_status: 'pending' | 'contacted' | 'renewed' | 'lost' | string | null;
+  followup_note: string | null;
+  followed_up_at: string | null;
+  status: string | null;
+}
+
+export interface CcRenewalDueFilters {
+  bucket?: 'all' | 'overdue' | '0_7' | '8_30' | '31_90';
+  followup_status?: string;
+}
+
+export function fetchRenewalDue(
+  organisationId: string,
+  filters: CcRenewalDueFilters = {}
+): Promise<CcRenewalDueItem[]> {
+  return postCcApi<CcRenewalDueItem[]>('listRenewalDue', { organisationId, filters });
+}
+
+export function updateContractFollowup(
+  organisationId: string,
+  contractId: string,
+  input: {
+    followup_status: 'pending' | 'contacted' | 'renewed' | 'lost';
+    followup_note?: string | null;
+    followed_up_at?: string | null;
+  }
+): Promise<CcServiceContract> {
+  return postCcApi<CcServiceContract>('updateContractFollowup', {
+    organisationId,
+    contractId,
+    input,
+  });
+}
+
+export interface CcReminderSettings {
+  organisation_id: string;
+  enabled: boolean;
+  days_before: number[];
+  updated_at?: string;
+}
+
+export function getReminderSettings(organisationId: string): Promise<CcReminderSettings | null> {
+  return postCcApi<CcReminderSettings | null>('getReminderSettings', { organisationId });
+}
+
+export function upsertReminderSettings(
+  organisationId: string,
+  input: { enabled: boolean; days_before: number[] }
+): Promise<CcReminderSettings> {
+  return postCcApi<CcReminderSettings>('upsertReminderSettings', { organisationId, input });
+}
+
+export interface CcCustomerSegment {
+  id: string;
+  organisation_id: string;
+  name: string;
+  criteria: {
+    status?: string;
+    customer_type?: string;
+    preferred_channel?: string;
+    inactive_days?: number;
+  };
+  created_at: string;
+  updated_at?: string;
+}
+
+export function listCustomerSegments(organisationId: string): Promise<CcCustomerSegment[]> {
+  return postCcApi<CcCustomerSegment[]>('listCustomerSegments', { organisationId });
+}
+
+export function createCustomerSegment(
+  organisationId: string,
+  input: { name: string; criteria: CcCustomerSegment['criteria'] }
+): Promise<CcCustomerSegment> {
+  return postCcApi<CcCustomerSegment>('createCustomerSegment', { organisationId, input });
+}
+
+export function updateCustomerSegment(
+  organisationId: string,
+  segmentId: string,
+  input: { name: string; criteria: CcCustomerSegment['criteria'] }
+): Promise<CcCustomerSegment> {
+  return postCcApi<CcCustomerSegment>('updateCustomerSegment', {
+    organisationId,
+    segmentId,
+    input,
+  });
+}
+
+export function deleteCustomerSegment(
+  organisationId: string,
+  segmentId: string
+): Promise<boolean> {
+  return postCcApi<boolean>('deleteCustomerSegment', { organisationId, segmentId });
+}
+
 // ==========================================
 // PHASE 4: CHANNEL SETTINGS & CAMPAIGNS
 // ==========================================
@@ -679,7 +789,7 @@ export function createCampaign(input: SaveCampaignInput): Promise<CcCampaign> {
 export function updateCampaign(
   organisationId: string,
   campaignId: string,
-  input: SaveCampaignInput
+  input: SaveCampaignInput & { repeat_every_days?: number | null }
 ): Promise<CcCampaign> {
   if (!input.campaign_name.trim()) {
     return Promise.reject(new Error('Campaign name is required.'));
@@ -694,6 +804,13 @@ export function updateCampaign(
     campaignId,
     input,
   });
+}
+
+export function cancelCampaign(
+  organisationId: string,
+  campaignId: string
+): Promise<CcCampaign> {
+  return postCcApi<CcCampaign>('cancelCampaign', { organisationId, campaignId });
 }
 
 export function getCampaignStats(

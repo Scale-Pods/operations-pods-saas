@@ -47,6 +47,75 @@ const AI_MODEL = process.env.ANTHROPIC_MODEL || 'claude-haiku-5-5';
 const VALID_SOURCE_CHANNELS = new Set(['email', 'whatsapp', 'messenger']);
 const MANAGER_ROLES = ['owner', 'admin', 'manager'];
 
+const VALID_CAMPAIGN_TYPES = new Set(['seasonal', 'dormant_reengagement', 'other']);
+const VALID_CAMPAIGN_WRITE_STATUSES = new Set(['draft', 'scheduled']);
+
+function sanitizeSegmentCriteria(rawCriteria) {
+  const src = rawCriteria && typeof rawCriteria === 'object' ? rawCriteria : {};
+  const out = {};
+  for (const key of ['status', 'customer_type', 'preferred_channel']) {
+    const val = src[key];
+    if (typeof val === 'string') {
+      const trimmed = val.trim();
+      if (trimmed && trimmed !== 'all') {
+        out[key] = trimmed;
+      }
+    }
+  }
+  if (src.inactive_days !== undefined && src.inactive_days !== null && src.inactive_days !== '') {
+    const days = Number(src.inactive_days);
+    if (!Number.isInteger(days) || days < 1) {
+      throw new Error('inactive_days must be a positive whole number.');
+    }
+    out.inactive_days = days;
+  }
+  return out;
+}
+
+function validateCampaignInput(input) {
+  const campaignName = String(input.campaign_name || '').trim();
+  if (!campaignName) throw new Error('Campaign name is required.');
+
+  const campaignType = String(input.campaign_type || '').trim();
+  if (!VALID_CAMPAIGN_TYPES.has(campaignType)) {
+    throw new Error('campaign_type must be seasonal, dormant_reengagement, or other.');
+  }
+
+  const subject = String(input.subject || '').trim();
+  if (!subject) throw new Error('Subject is required.');
+
+  const messageTemplate = String(input.message_template || '').trim();
+  if (!messageTemplate) throw new Error('Message is required.');
+
+  const status = String(input.status || 'draft').trim();
+  if (!VALID_CAMPAIGN_WRITE_STATUSES.has(status)) {
+    throw new Error('Campaign status must be draft or scheduled.');
+  }
+
+  let repeatEveryDays = null;
+  if (input.repeat_every_days !== undefined && input.repeat_every_days !== null && input.repeat_every_days !== '') {
+    const parsed = Number(input.repeat_every_days);
+    if (!Number.isInteger(parsed) || parsed < 7) {
+      throw new Error('repeat_every_days must be null or a whole number of 7 or more.');
+    }
+    repeatEveryDays = parsed;
+  }
+
+  return {
+    campaign_name: campaignName,
+    campaign_type: campaignType,
+    description: input.description?.trim() || null,
+    segment_name: input.segment_name?.trim() || null,
+    segment_criteria: sanitizeSegmentCriteria(input.segment_criteria),
+    channel: 'email',
+    subject,
+    message_template: messageTemplate,
+    status,
+    scheduled_at: input.scheduled_at || null,
+    repeat_every_days: repeatEveryDays,
+  };
+}
+
 function requireOrgId(payload) {
   const orgId = payload?.organisationId;
   if (!orgId || typeof orgId !== 'string') {
@@ -1839,7 +1908,7 @@ export async function runCcAction(payload = {}) {
           .from('cc_service_contracts')
           .select(`*, customer:cc_customers(id, customer_name, email, phone)`)
           .eq('organisation_id', organisationId)
-          .in('status', ['active', 'pending_renewal'])
+          .eq('status', 'active')
           .gte('expiry_date', todayStr)
           .lte('expiry_date', futureStr)
           .order('expiry_date', { ascending: true });
@@ -1962,7 +2031,7 @@ export async function runCcAction(payload = {}) {
         const input = payload.input || {};
         const { data: contractRow, error: contractErr } = await client
           .from('cc_service_contracts')
-          .select('id, customer_id')
+          .select('id, customer_id, expiry_date')
           .eq('organisation_id', organisationId)
           .eq('id', input.contract_id)
           .single();
@@ -1977,9 +2046,10 @@ export async function runCcAction(payload = {}) {
             organisation_id: organisationId,
             contract_id: input.contract_id,
             customer_id: input.customer_id,
-            reminder_type: input.reminder_type,
+            reminder_type: 'manual',
+            for_expiry_date: contractRow.expiry_date || null,
             scheduled_at: input.scheduled_at,
-            channel: input.channel,
+            channel: 'email',
             message_content: input.message_content?.trim() || null,
             status: 'scheduled',
             sent_at: null,
@@ -1998,9 +2068,81 @@ export async function runCcAction(payload = {}) {
           .update({ status: 'cancelled', updated_at: new Date().toISOString() })
           .eq('organisation_id', organisationId)
           .eq('id', payload.reminderId)
+          .eq('status', 'scheduled')
           .select(
             `*, customer:cc_customers(id, customer_name, email, phone), contract:cc_service_contracts(id, contract_reference, expiry_date, status)`
           )
+          .maybeSingle();
+        if (error) throw new Error(error.message);
+        if (!data) throw new Error('Only scheduled reminders can be cancelled.');
+        return { success: true, data };
+      }
+
+      case 'listRenewalDue': {
+        const filters = payload.filters || {};
+        let query = client
+          .from('cc_v_renewal_due')
+          .select('*')
+          .eq('organisation_id', organisationId);
+        if (filters.followup_status && filters.followup_status !== 'all') {
+          query = query.eq('followup_status', filters.followup_status);
+        }
+        if (filters.bucket === 'overdue') {
+          query = query.lt('days_left', 0);
+        } else if (filters.bucket === '0_7') {
+          query = query.gte('days_left', 0).lte('days_left', 7);
+        } else if (filters.bucket === '8_30') {
+          query = query.gte('days_left', 8).lte('days_left', 30);
+        } else if (filters.bucket === '31_90') {
+          query = query.gte('days_left', 31).lte('days_left', 90);
+        }
+        const { data, error } = await query.order('days_left', { ascending: true });
+        if (error) throw new Error(error.message);
+        return { success: true, data: data || [] };
+      }
+
+      case 'updateContractFollowup': {
+        const input = payload.input || {};
+        const { data, error } = await client
+          .from('cc_service_contracts')
+          .update({
+            followup_status: input.followup_status,
+            followup_note: input.followup_note?.trim() || null,
+            followed_up_at: input.followed_up_at || new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          })
+          .eq('organisation_id', organisationId)
+          .eq('id', payload.contractId)
+          .select('*')
+          .single();
+        if (error) throw new Error(error.message);
+        return { success: true, data };
+      }
+
+      case 'getReminderSettings': {
+        const { data, error } = await client
+          .from('cc_reminder_settings')
+          .select('*')
+          .eq('organisation_id', organisationId)
+          .maybeSingle();
+        if (error) throw new Error(error.message);
+        return { success: true, data: data || null };
+      }
+
+      case 'upsertReminderSettings': {
+        const input = payload.input || {};
+        const { data, error } = await client
+          .from('cc_reminder_settings')
+          .upsert(
+            {
+              organisation_id: organisationId,
+              enabled: Boolean(input.enabled),
+              days_before: Array.isArray(input.days_before) ? input.days_before : [30, 14, 7],
+              updated_at: new Date().toISOString(),
+            },
+            { onConflict: 'organisation_id' }
+          )
+          .select('*')
           .single();
         if (error) throw new Error(error.message);
         return { success: true, data };
@@ -2076,9 +2218,12 @@ export async function runCcAction(payload = {}) {
       case 'countSegmentCustomers': {
         const criteria = payload.criteria || {};
         let query = client
-          .from('cc_customers')
+          .from('cc_customer_last_service')
           .select('id', { count: 'exact', head: true })
-          .eq('organisation_id', organisationId);
+          .eq('organisation_id', organisationId)
+          .or('do_not_contact.is.null,do_not_contact.eq.false')
+          .not('email', 'is', null)
+          .neq('email', '');
         if (criteria.status && criteria.status !== 'all') query = query.eq('status', criteria.status);
         if (criteria.customer_type && criteria.customer_type !== 'all') {
           query = query.eq('customer_type', criteria.customer_type);
@@ -2086,9 +2231,90 @@ export async function runCcAction(payload = {}) {
         if (criteria.preferred_channel && criteria.preferred_channel !== 'all') {
           query = query.eq('preferred_channel', criteria.preferred_channel);
         }
+        if (criteria.inactive_days !== undefined && criteria.inactive_days !== null && criteria.inactive_days !== '') {
+          const days = Number(criteria.inactive_days);
+          if (Number.isInteger(days) && days > 0) {
+            const cutoff = new Date(Date.now() - days * 86400000).toISOString();
+            query = query.lt('last_service_at', cutoff);
+          }
+        }
         const { count, error } = await query;
         if (error) throw new Error(error.message);
         return { success: true, data: count || 0 };
+      }
+
+      case 'listCustomerSegments': {
+        const { data, error } = await client
+          .from('cc_customer_segments')
+          .select('*')
+          .eq('organisation_id', organisationId)
+          .order('created_at', { ascending: false });
+        if (error) throw new Error(error.message);
+        return { success: true, data: data || [] };
+      }
+
+      case 'createCustomerSegment': {
+        const input = payload.input || {};
+        const name = String(input.name || '').trim();
+        if (!name) throw new Error('Segment name is required.');
+        const { count, error: countErr } = await client
+          .from('cc_customer_segments')
+          .select('id', { count: 'exact', head: true })
+          .eq('organisation_id', organisationId);
+        if (countErr) throw new Error(countErr.message);
+        if ((count || 0) >= 25) {
+          throw new Error('Maximum of 25 customer segments reached for this organisation.');
+        }
+        const { data, error } = await client
+          .from('cc_customer_segments')
+          .insert({
+            organisation_id: organisationId,
+            name,
+            criteria: sanitizeSegmentCriteria(input.criteria),
+          })
+          .select('*')
+          .single();
+        if (error) {
+          if (error.code === '23505') {
+            throw new Error(`A segment named "${name}" already exists.`);
+          }
+          throw new Error(error.message);
+        }
+        return { success: true, data };
+      }
+
+      case 'updateCustomerSegment': {
+        const input = payload.input || {};
+        const name = String(input.name || '').trim();
+        if (!name) throw new Error('Segment name is required.');
+        const { data, error } = await client
+          .from('cc_customer_segments')
+          .update({
+            name,
+            criteria: sanitizeSegmentCriteria(input.criteria),
+            updated_at: new Date().toISOString(),
+          })
+          .eq('organisation_id', organisationId)
+          .eq('id', payload.segmentId)
+          .select('*')
+          .single();
+        if (error) {
+          if (error.code === '23505') {
+            throw new Error(`A segment named "${name}" already exists.`);
+          }
+          throw new Error(error.message);
+        }
+        return { success: true, data };
+      }
+
+      case 'deleteCustomerSegment': {
+        const { error } = await client
+          .from('cc_customer_segments')
+          .delete()
+          .eq('organisation_id', organisationId)
+          .eq('id', payload.segmentId);
+        if (error) throw new Error(error.message);
+        return { success: true, data: true };
       }
 
       case 'listCampaignsPaginated': {
@@ -2118,22 +2344,13 @@ export async function runCcAction(payload = {}) {
       }
 
       case 'createCampaign': {
-        const input = payload.input || {};
+        const normalized = validateCampaignInput(payload.input || {});
         const { data, error } = await client
           .from('cc_campaigns')
           .insert({
             organisation_id: organisationId,
-            campaign_name: String(input.campaign_name || '').trim(),
-            campaign_type: input.campaign_type?.trim() || null,
-            description: input.description?.trim() || null,
-            segment_name: input.segment_name?.trim() || null,
-            segment_criteria: input.segment_criteria || {},
+            ...normalized,
             recipient_results: [],
-            channel: input.channel,
-            subject: input.subject?.trim() || null,
-            message_template: String(input.message_template || '').trim(),
-            status: input.status,
-            scheduled_at: input.scheduled_at || null,
           })
           .select('*')
           .single();
@@ -2142,24 +2359,56 @@ export async function runCcAction(payload = {}) {
       }
 
       case 'updateCampaign': {
-        const input = payload.input || {};
+        const { data: existing, error: fetchErr } = await client
+          .from('cc_campaigns')
+          .select('id, status')
+          .eq('organisation_id', organisationId)
+          .eq('id', payload.campaignId)
+          .maybeSingle();
+        if (fetchErr) throw new Error(fetchErr.message);
+        if (!existing) throw new Error('Campaign not found.');
+        if (existing.status !== 'draft' && existing.status !== 'scheduled') {
+          throw new Error(`Campaigns with status "${existing.status}" cannot be edited.`);
+        }
+
+        const normalized = validateCampaignInput(payload.input || {});
         const { data, error } = await client
           .from('cc_campaigns')
           .update({
-            campaign_name: String(input.campaign_name || '').trim(),
-            campaign_type: input.campaign_type?.trim() || null,
-            description: input.description?.trim() || null,
-            segment_name: input.segment_name?.trim() || null,
-            segment_criteria: input.segment_criteria || {},
-            channel: input.channel,
-            subject: input.subject?.trim() || null,
-            message_template: String(input.message_template || '').trim(),
-            status: input.status,
-            scheduled_at: input.scheduled_at || null,
+            ...normalized,
             updated_at: new Date().toISOString(),
           })
           .eq('organisation_id', organisationId)
           .eq('id', payload.campaignId)
+          .in('status', ['draft', 'scheduled'])
+          .select('*')
+          .single();
+        if (error) throw new Error(error.message);
+        return { success: true, data };
+      }
+
+      case 'cancelCampaign': {
+        const { data: existing, error: fetchErr } = await client
+          .from('cc_campaigns')
+          .select('id, status')
+          .eq('organisation_id', organisationId)
+          .eq('id', payload.campaignId)
+          .maybeSingle();
+        if (fetchErr) throw new Error(fetchErr.message);
+        if (!existing) throw new Error('Campaign not found.');
+        if (!['draft', 'scheduled', 'running'].includes(existing.status)) {
+          throw new Error(`Campaigns with status "${existing.status}" cannot be cancelled.`);
+        }
+
+        const { data, error } = await client
+          .from('cc_campaigns')
+          .update({
+            status: 'cancelled',
+            updated_at: new Date().toISOString(),
+          })
+          .eq('organisation_id', organisationId)
+          .eq('id', payload.campaignId)
+          .in('status', ['draft', 'scheduled', 'running'])
           .select('*')
           .single();
         if (error) throw new Error(error.message);
@@ -2304,9 +2553,9 @@ export async function runCcAction(payload = {}) {
           .replace(/[^a-z0-9]+/g, '_')
           .replace(/^_+|_+$/g, '');
         if (!roleKey) throw new Error('Role name must contain letters or numbers.');
-        if (TEAM_ROLES.has(roleKey)) {
-          throw new Error(`Role "${roleLabel}" conflicts with a built-in role.`);
-        }
+        // if (TEAM_ROLES.has(roleKey)) {
+        //   throw new Error(`Role "${roleLabel}" conflicts with a built-in role.`);
+        // }
         const { data: existing, error: exErr } = await client
           .from('cc_custom_roles')
           .select('id')

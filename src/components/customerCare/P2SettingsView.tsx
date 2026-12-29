@@ -179,7 +179,7 @@ export const P2SettingsView: React.FC<P2SettingsViewProps> = ({
           className={`px-4 py-2 rounded-xl text-sm font-medium transition-colors ${
             settingsTab === 'service_types'
               ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-400/40'
-              : 'bg-white/5 text-slate-400 hover:text-white'
+              : 'p2-settings-tab-inactive bg-white/5 text-slate-400 hover:text-white'
           }`}
         >
           Service Types
@@ -189,7 +189,7 @@ export const P2SettingsView: React.FC<P2SettingsViewProps> = ({
           className={`px-4 py-2 rounded-xl text-sm font-medium transition-colors ${
             settingsTab === 'channels'
               ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-400/40'
-              : 'bg-white/5 text-slate-400 hover:text-white'
+              : 'p2-settings-tab-inactive bg-white/5 text-slate-400 hover:text-white'
           }`}
         >
           Channel Settings
@@ -199,7 +199,7 @@ export const P2SettingsView: React.FC<P2SettingsViewProps> = ({
           className={`px-4 py-2 rounded-xl text-sm font-medium transition-colors ${
             settingsTab === 'channel_integrations'
               ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-400/40'
-              : 'bg-white/5 text-slate-400 hover:text-white'
+              : 'p2-settings-tab-inactive bg-white/5 text-slate-400 hover:text-white'
           }`}
         >
           Channel Integrations

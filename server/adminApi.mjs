@@ -96,7 +96,7 @@ function sendJson(res, statusCode, body) {
   res.end(JSON.stringify(body));
 }
 
-function readJsonBody(req) {
+function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
   // Hosted functions may have parsed the body already
   if (req.body !== undefined) {
     const raw = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : req.body;
@@ -109,20 +109,29 @@ function readJsonBody(req) {
   }
   return new Promise((resolve, reject) => {
     let body = '';
+    let settled = false;
     req.on('data', (chunk) => {
+      if (settled) return;
       body += chunk;
-      if (body.length > 2 * 1024 * 1024) {
+      if (body.length > maxBytes) {
+        settled = true;
         reject(new Error('Request body too large'));
       }
     });
     req.on('end', () => {
+      if (settled) return;
       try {
         resolve(body ? JSON.parse(body) : {});
       } catch {
         reject(new Error('Invalid JSON payload'));
       }
     });
-    req.on('error', reject);
+    req.on('error', (err) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
   });
 }
 
@@ -1188,6 +1197,266 @@ async function handleLogs(serviceClient, res) {
   });
 }
 
+function toIndustrySlug(name) {
+  return String(name || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+async function handleGetP2Data(serviceClient, res) {
+  const [packsRes, uploadsRes, orgsRes] = await Promise.all([
+    serviceClient
+      .from('cc_industry_packs')
+      .select('id, industry_key, name, description, version, status, safety_rules, ai_rules, updated_at')
+      .order('name', { ascending: true }),
+    serviceClient
+      .from('cc_industry_pack_uploads')
+      .select('id, pack_id, file_name, file_path, mode, status, error, result, uploaded_by, created_at, processed_at')
+      .order('created_at', { ascending: false })
+      .limit(100),
+    serviceClient
+      .from('cc_organisations')
+      .select('organisation_name, industry_pack_id')
+  ]);
+
+  if (packsRes.error) {
+    return sendJson(res, 500, { success: false, error: packsRes.error.message });
+  }
+  if (uploadsRes.error) {
+    return sendJson(res, 500, { success: false, error: uploadsRes.error.message });
+  }
+
+  const orgCountsByPackId = {};
+  if (!orgsRes.error && Array.isArray(orgsRes.data)) {
+    for (const org of orgsRes.data) {
+      if (org.industry_pack_id) {
+        orgCountsByPackId[org.industry_pack_id] = (orgCountsByPackId[org.industry_pack_id] || 0) + 1;
+      }
+    }
+  }
+
+  return sendJson(res, 200, {
+    success: true,
+    packs: packsRes.data || [],
+    uploads: uploadsRes.data || [],
+    orgCountsByPackId
+  });
+}
+
+async function handleGetP2PackArticles(serviceClient, packId, res) {
+  const { data, error } = await serviceClient
+    .from('cc_industry_pack_articles')
+    .select('id, pack_id, category, title, content, status, version, updated_at')
+    .eq('pack_id', packId)
+    .order('updated_at', { ascending: false });
+
+  if (error) {
+    return sendJson(res, 500, { success: false, error: error.message });
+  }
+
+  return sendJson(res, 200, {
+    success: true,
+    articles: data || []
+  });
+}
+
+async function handleCreateP2Upload(serviceClient, admin, req, res) {
+  let body;
+  try {
+    body = await readJsonBody(req, 16 * 1024 * 1024);
+  } catch (err) {
+    return sendJson(res, 400, { success: false, error: err?.message || 'Invalid upload payload' });
+  }
+
+  const fileName = String(body.fileName || '').trim();
+  const fileBase64 = String(body.fileBase64 || '');
+  const contentType = String(body.contentType || 'application/octet-stream');
+  const packId = body.packId ? String(body.packId).trim() : '';
+  const newIndustryName = body.newIndustryName ? String(body.newIndustryName).trim() : '';
+  const requestedMode = body.mode === 'replace' ? 'replace' : 'add';
+
+  if (!fileName || !fileBase64) {
+    return sendJson(res, 400, { success: false, error: 'File name and file content are required.' });
+  }
+
+  const extMatch = fileName.toLowerCase().match(/\.([a-z0-9]+)$/);
+  const ext = extMatch ? extMatch[1] : '';
+  if (ext === 'docx' || ext === 'doc') {
+    return sendJson(res, 400, { success: false, error: 'Save as PDF first' });
+  }
+  if (!['pdf', 'txt', 'md'].includes(ext)) {
+    return sendJson(res, 400, { success: false, error: 'Only PDF, TXT, or MD files are allowed.' });
+  }
+
+  const fileBuffer = Buffer.from(fileBase64, 'base64');
+  if (!fileBuffer.length) {
+    return sendJson(res, 400, { success: false, error: 'Uploaded file is empty.' });
+  }
+  if (fileBuffer.length > 10 * 1024 * 1024) {
+    return sendJson(res, 400, { success: false, error: 'File exceeds maximum size of 10 MB.' });
+  }
+
+  let pack = null;
+  let mode = requestedMode;
+
+  if (newIndustryName) {
+    const industryKey = toIndustrySlug(newIndustryName);
+    if (!industryKey) {
+      return sendJson(res, 400, { success: false, error: 'Please enter a valid industry name.' });
+    }
+
+    const { data: existingPack, error: existingErr } = await serviceClient
+      .from('cc_industry_packs')
+      .select('id')
+      .eq('industry_key', industryKey)
+      .maybeSingle();
+
+    if (existingErr) {
+      return sendJson(res, 500, { success: false, error: existingErr.message });
+    }
+    if (existingPack) {
+      return sendJson(res, 409, {
+        success: false,
+        error: `An industry pack with key "${industryKey}" already exists.`
+      });
+    }
+
+    const { data: createdPack, error: createErr } = await serviceClient
+      .from('cc_industry_packs')
+      .insert({
+        industry_key: industryKey,
+        name: newIndustryName,
+        status: 'draft'
+      })
+      .select('id, industry_key, name, description, version, status, safety_rules, ai_rules, updated_at')
+      .single();
+
+    if (createErr || !createdPack) {
+      return sendJson(res, 500, { success: false, error: createErr?.message || 'Failed to create industry pack.' });
+    }
+
+    pack = createdPack;
+    mode = 'add';
+  } else if (packId) {
+    const { data: foundPack, error: findErr } = await serviceClient
+      .from('cc_industry_packs')
+      .select('id, industry_key, name, description, version, status, safety_rules, ai_rules, updated_at')
+      .eq('id', packId)
+      .maybeSingle();
+
+    if (findErr) {
+      return sendJson(res, 500, { success: false, error: findErr.message });
+    }
+    if (!foundPack) {
+      return sendJson(res, 404, { success: false, error: 'Selected industry pack was not found.' });
+    }
+    pack = foundPack;
+  } else {
+    return sendJson(res, 400, { success: false, error: 'Select an existing industry or create a new one.' });
+  }
+
+  // Block a second upload if one is pending or processing for this pack
+  const { data: activeUploads, error: activeErr } = await serviceClient
+    .from('cc_industry_pack_uploads')
+    .select('id, status')
+    .eq('pack_id', pack.id)
+    .in('status', ['pending', 'processing'])
+    .limit(1);
+
+  if (activeErr) {
+    return sendJson(res, 500, { success: false, error: activeErr.message });
+  }
+  if (activeUploads && activeUploads.length > 0) {
+    return sendJson(res, 409, {
+      success: false,
+      error: 'An upload is already pending or processing for this pack. Please wait until it finishes.'
+    });
+  }
+
+  const fileUuid = crypto.randomUUID();
+  const storagePath = `industry-packs/${pack.industry_key}/${fileUuid}.${ext}`;
+
+  const { error: storageErr } = await serviceClient.storage
+    .from('cc-kb-documents')
+    .upload(storagePath, fileBuffer, {
+      contentType,
+      upsert: false
+    });
+
+  if (storageErr) {
+    return sendJson(res, 500, { success: false, error: `Storage upload failed: ${storageErr.message}` });
+  }
+
+  const { data: uploadRow, error: insertErr } = await serviceClient
+    .from('cc_industry_pack_uploads')
+    .insert({
+      pack_id: pack.id,
+      file_name: fileName,
+      file_path: storagePath,
+      mode,
+      status: 'pending',
+      uploaded_by: admin.email
+    })
+    .select('id, pack_id, file_name, file_path, mode, status, error, result, uploaded_by, created_at, processed_at')
+    .single();
+
+  if (insertErr) {
+    return sendJson(res, 500, { success: false, error: insertErr.message });
+  }
+
+  await tryWriteAuditLog(serviceClient, {
+    admin_email: admin.email,
+    action: 'p2_pack_upload_created',
+    target_type: 'cc_industry_pack_uploads',
+    target_id: uploadRow.id,
+    details: { pack_id: pack.id, industry_key: pack.industry_key, file_name: fileName, mode }
+  });
+
+  return sendJson(res, 201, {
+    success: true,
+    pack,
+    upload: uploadRow
+  });
+}
+
+async function handleUpdateP2ArticleStatus(serviceClient, admin, articleId, req, res) {
+  const body = await readJsonBody(req);
+  const nextStatus = String(body.status || '').trim().toLowerCase();
+
+  if (!['published', 'approved', 'archived'].includes(nextStatus)) {
+    return sendJson(res, 400, { success: false, error: 'Invalid article status.' });
+  }
+
+  const { data, error } = await serviceClient
+    .from('cc_industry_pack_articles')
+    .update({
+      status: nextStatus,
+      updated_at: new Date().toISOString()
+    })
+    .eq('id', articleId)
+    .select('id, pack_id, category, title, content, status, version, updated_at')
+    .single();
+
+  if (error) {
+    return sendJson(res, 500, { success: false, error: error.message });
+  }
+
+  await tryWriteAuditLog(serviceClient, {
+    admin_email: admin.email,
+    action: 'p2_article_status_updated',
+    target_type: 'cc_industry_pack_articles',
+    target_id: articleId,
+    details: { status: nextStatus }
+  });
+
+  return sendJson(res, 200, {
+    success: true,
+    article: data
+  });
+}
+
 export function attachAdminMiddleware(server) {
   server.middlewares.use('/api/admin', async (req, res, next) => {
     const fullUrl = new URL(req.url || '/', 'http://localhost');
@@ -1274,6 +1543,20 @@ export function attachAdminMiddleware(server) {
       }
       if (path === '/logs' && method === 'GET') {
         return await handleLogs(serviceClient, res);
+      }
+      if (path === '/p2/packs' && method === 'GET') {
+        return await handleGetP2Data(serviceClient, res);
+      }
+      const p2ArticlesMatch = path.match(/^\/p2\/packs\/([0-9a-f-]{36})\/articles$/i);
+      if (p2ArticlesMatch && method === 'GET') {
+        return await handleGetP2PackArticles(serviceClient, p2ArticlesMatch[1], res);
+      }
+      if (path === '/p2/uploads' && method === 'POST') {
+        return await handleCreateP2Upload(serviceClient, admin, req, res);
+      }
+      const p2ArticlePatchMatch = path.match(/^\/p2\/articles\/([0-9a-f-]{36})$/i);
+      if (p2ArticlePatchMatch && method === 'PATCH') {
+        return await handleUpdateP2ArticleStatus(serviceClient, admin, p2ArticlePatchMatch[1], req, res);
       }
 
       return sendJson(res, 404, { success: false, error: `Unknown admin API route: ${method} /api/admin${path}` });

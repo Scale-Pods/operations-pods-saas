@@ -19,16 +19,22 @@ import {
   CcRenewalReminder,
   CcServiceContract,
   ReminderType,
-  TicketSourceChannel,
 } from '../../types/customerCare';
 import {
   cancelReminder,
   createContract,
+  fetchChannelAccounts,
   fetchContractsPaginated,
   fetchExpiringContracts,
   fetchRemindersPaginated,
+  fetchRenewalDue,
+  getReminderSettings,
   scheduleReminder,
   updateContract,
+  updateContractFollowup,
+  upsertReminderSettings,
+  type CcRenewalDueFilters,
+  type CcRenewalDueItem,
 } from '../../lib/customerCareApi';
 
 interface P2RenewalsViewProps {
@@ -59,7 +65,31 @@ export const P2RenewalsView: React.FC<P2RenewalsViewProps> = ({
   organisationId,
   customers,
 }) => {
-  const [subTab, setSubTab] = useState<'contracts' | 'reminders'>('contracts');
+  const [subTab, setSubTab] = useState<'due' | 'contracts' | 'schedule' | 'reminders'>('due');
+  const [hasActiveEmailChannel, setHasActiveEmailChannel] = useState<boolean | null>(null);
+
+  // Due List state
+  const [dueFilters, setDueFilters] = useState<CcRenewalDueFilters>({
+    bucket: 'all',
+    followup_status: 'all',
+  });
+  const [dueItems, setDueItems] = useState<CcRenewalDueItem[]>([]);
+  const [dueLoading, setDueLoading] = useState(true);
+  const [dueError, setDueError] = useState<string | null>(null);
+  const [followupSavingId, setFollowupSavingId] = useState<string | null>(null);
+  const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
+  const [renewModalItem, setRenewModalItem] = useState<CcRenewalDueItem | null>(null);
+  const [renewNewExpiry, setRenewNewExpiry] = useState('');
+  const [renewSaving, setRenewSaving] = useState(false);
+  const [renewError, setRenewError] = useState<string | null>(null);
+
+  // Reminder Schedule state
+  const [scheduleEnabled, setScheduleEnabled] = useState(true);
+  const [scheduleDays, setScheduleDays] = useState<number[]>([30, 14, 7]);
+  const [scheduleLoading, setScheduleLoading] = useState(true);
+  const [scheduleSaving, setScheduleSaving] = useState(false);
+  const [scheduleError, setScheduleError] = useState<string | null>(null);
+  const [scheduleSuccess, setScheduleSuccess] = useState<string | null>(null);
 
   // Contracts state
   const [contractFilters, setContractFilters] = useState<CcContractFilters>({
@@ -108,9 +138,8 @@ export const P2RenewalsView: React.FC<P2RenewalsViewProps> = ({
   const [isReminderModalOpen, setIsReminderModalOpen] = useState(false);
   const [rCustomerId, setRCustomerId] = useState('');
   const [rContractId, setRContractId] = useState('');
-  const [rType, setRType] = useState<ReminderType>('30_day');
+  const [rType, setRType] = useState<ReminderType>('manual');
   const [rScheduledAt, setRScheduledAt] = useState('');
-  const [rChannel, setRChannel] = useState<TicketSourceChannel>('email');
   const [rMessage, setRMessage] = useState('');
   const [rSaving, setRSaving] = useState(false);
   const [rError, setRError] = useState<string | null>(null);
@@ -157,6 +186,70 @@ export const P2RenewalsView: React.FC<P2RenewalsViewProps> = ({
       setExpiringLoading(false);
     }
   }, [organisationId]);
+
+  const loadDueList = useCallback(async () => {
+    if (!organisationId) return;
+    setDueLoading(true);
+    setDueError(null);
+    try {
+      const data = await fetchRenewalDue(organisationId, dueFilters);
+      setDueItems(data);
+      const drafts: Record<string, string> = {};
+      for (const item of data) {
+        drafts[item.id] = item.followup_note || '';
+      }
+      setNoteDrafts(drafts);
+    } catch (err: any) {
+      setDueError(err?.message || 'Failed to load renewal due list.');
+    } finally {
+      setDueLoading(false);
+    }
+  }, [organisationId, dueFilters]);
+
+  const loadReminderSettings = useCallback(async () => {
+    if (!organisationId) return;
+    setScheduleLoading(true);
+    setScheduleError(null);
+    try {
+      const settings = await getReminderSettings(organisationId);
+      if (settings) {
+        setScheduleEnabled(Boolean(settings.enabled));
+        setScheduleDays(
+          Array.isArray(settings.days_before) && settings.days_before.length > 0
+            ? settings.days_before
+            : [30, 14, 7]
+        );
+      } else {
+        setScheduleEnabled(true);
+        setScheduleDays([30, 14, 7]);
+      }
+    } catch (err: any) {
+      setScheduleError(err?.message || 'Failed to load reminder schedule.');
+    } finally {
+      setScheduleLoading(false);
+    }
+  }, [organisationId]);
+
+  const loadChannelStatus = useCallback(async () => {
+    if (!organisationId) return;
+    try {
+      const accounts = await fetchChannelAccounts(organisationId);
+      setHasActiveEmailChannel(
+        accounts.some((acc) => acc.channel === 'email' && acc.is_active)
+      );
+    } catch {
+      setHasActiveEmailChannel(null);
+    }
+  }, [organisationId]);
+
+  useEffect(() => {
+    loadDueList();
+  }, [loadDueList]);
+
+  useEffect(() => {
+    loadReminderSettings();
+    loadChannelStatus();
+  }, [loadReminderSettings, loadChannelStatus]);
 
   useEffect(() => {
     loadContracts();
@@ -240,9 +333,8 @@ export const P2RenewalsView: React.FC<P2RenewalsViewProps> = ({
   const openScheduleReminder = (contract?: CcServiceContract) => {
     setRCustomerId(contract?.customer_id || customers[0]?.id || '');
     setRContractId(contract?.id || '');
-    setRType('30_day');
+    setRType('manual');
     setRScheduledAt('');
-    setRChannel('email');
     setRMessage('');
     setRError(null);
     setIsReminderModalOpen(true);
@@ -265,9 +357,9 @@ export const P2RenewalsView: React.FC<P2RenewalsViewProps> = ({
         organisationId,
         contract_id: rContractId,
         customer_id: rCustomerId,
-        reminder_type: rType,
+        reminder_type: 'manual',
         scheduled_at: rScheduledAt,
-        channel: rChannel,
+        channel: 'email',
         message_content: rMessage || null,
       });
       setIsReminderModalOpen(false);
@@ -293,6 +385,119 @@ export const P2RenewalsView: React.FC<P2RenewalsViewProps> = ({
   const customerContracts = contracts.filter((c) => c.customer_id === rCustomerId);
   const contractsPages = Math.max(1, Math.ceil(contractsTotal / contractFilters.pageSize));
   const remindersPages = Math.max(1, Math.ceil(remindersTotal / reminderFilters.pageSize));
+
+  const handleFollowupStatusChange = async (
+    item: CcRenewalDueItem,
+    nextStatus: 'pending' | 'contacted' | 'renewed' | 'lost'
+  ) => {
+    if (nextStatus === 'renewed') {
+      setRenewModalItem(item);
+      setRenewNewExpiry('');
+      setRenewError(null);
+      return;
+    }
+    setFollowupSavingId(item.id);
+    setDueError(null);
+    try {
+      await updateContractFollowup(organisationId, item.id, {
+        followup_status: nextStatus,
+        followup_note: noteDrafts[item.id] ?? item.followup_note ?? null,
+      });
+      await loadDueList();
+    } catch (err: any) {
+      setDueError(err?.message || 'Failed to update follow-up status.');
+    } finally {
+      setFollowupSavingId(null);
+    }
+  };
+
+  const handleFollowupNoteSave = async (item: CcRenewalDueItem) => {
+    setFollowupSavingId(item.id);
+    setDueError(null);
+    try {
+      const currentStatus = (item.followup_status || 'pending') as
+        | 'pending'
+        | 'contacted'
+        | 'renewed'
+        | 'lost';
+      await updateContractFollowup(organisationId, item.id, {
+        followup_status: currentStatus,
+        followup_note: noteDrafts[item.id] ?? '',
+      });
+      await loadDueList();
+    } catch (err: any) {
+      setDueError(err?.message || 'Failed to save follow-up note.');
+    } finally {
+      setFollowupSavingId(null);
+    }
+  };
+
+  const handleRenewConfirm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!renewModalItem) return;
+    setRenewError(null);
+    if (!renewNewExpiry) {
+      setRenewError('New expiry date is required.');
+      return;
+    }
+    const currentExpiry = renewModalItem.expiry_date
+      ? renewModalItem.expiry_date.split('T')[0]
+      : '';
+    if (currentExpiry && renewNewExpiry <= currentExpiry) {
+      setRenewError('New expiry date must be later than the current expiry date.');
+      return;
+    }
+    setRenewSaving(true);
+    try {
+      await updateContract(organisationId, renewModalItem.id, {
+        organisationId,
+        customer_id: renewModalItem.customer_id,
+        expiry_date: renewNewExpiry,
+      } as any);
+      await updateContractFollowup(organisationId, renewModalItem.id, {
+        followup_status: 'renewed',
+        followup_note: noteDrafts[renewModalItem.id] ?? renewModalItem.followup_note ?? null,
+      });
+      setRenewModalItem(null);
+      await Promise.all([loadDueList(), loadContracts(), loadExpiring()]);
+    } catch (err: any) {
+      setRenewError(err?.message || 'Failed to renew contract.');
+    } finally {
+      setRenewSaving(false);
+    }
+  };
+
+  const handleSaveSchedule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setScheduleError(null);
+    setScheduleSuccess(null);
+    if (scheduleDays.length < 1 || scheduleDays.length > 6) {
+      setScheduleError('Provide between 1 and 6 reminder days.');
+      return;
+    }
+    for (const d of scheduleDays) {
+      if (!Number.isInteger(d) || d < 1 || d > 365) {
+        setScheduleError('Each reminder day must be a whole number from 1 to 365.');
+        return;
+      }
+    }
+    if (new Set(scheduleDays).size !== scheduleDays.length) {
+      setScheduleError('Reminder days must be unique.');
+      return;
+    }
+    setScheduleSaving(true);
+    try {
+      await upsertReminderSettings(organisationId, {
+        enabled: scheduleEnabled,
+        days_before: [...scheduleDays].sort((a, b) => b - a),
+      });
+      setScheduleSuccess('Reminder schedule saved.');
+    } catch (err: any) {
+      setScheduleError(err?.message || 'Failed to save reminder schedule.');
+    } finally {
+      setScheduleSaving(false);
+    }
+  };
 
   return (
     <div className="space-y-5">
@@ -324,6 +529,14 @@ export const P2RenewalsView: React.FC<P2RenewalsViewProps> = ({
         </div>
       </div>
 
+      {/* Email channel warning */}
+      {hasActiveEmailChannel === false && (
+        <div className="p-3.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-200 text-sm flex items-center gap-2.5">
+          <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+          <span>Emails will not be sent until an email channel is added.</span>
+        </div>
+      )}
+
       {/* Expiring in 30 days summary */}
       <div className="liquid-glass-card rounded-2xl p-4 border border-white/15 space-y-3">
         <div className="flex items-center justify-between">
@@ -353,7 +566,120 @@ export const P2RenewalsView: React.FC<P2RenewalsViewProps> = ({
               <tbody className="divide-y divide-white/10">
                 {expiringContracts.map((c) => {
                   const daysLeft = getDaysLeft(c.expiry_date);
-                  return (
+                  const handleFollowupStatusChange = async (
+    item: CcRenewalDueItem,
+    nextStatus: 'pending' | 'contacted' | 'renewed' | 'lost'
+  ) => {
+    if (nextStatus === 'renewed') {
+      setRenewModalItem(item);
+      setRenewNewExpiry('');
+      setRenewError(null);
+      return;
+    }
+    setFollowupSavingId(item.id);
+    setDueError(null);
+    try {
+      await updateContractFollowup(organisationId, item.id, {
+        followup_status: nextStatus,
+        followup_note: noteDrafts[item.id] ?? item.followup_note ?? null,
+      });
+      await loadDueList();
+    } catch (err: any) {
+      setDueError(err?.message || 'Failed to update follow-up status.');
+    } finally {
+      setFollowupSavingId(null);
+    }
+  };
+
+  const handleFollowupNoteSave = async (item: CcRenewalDueItem) => {
+    setFollowupSavingId(item.id);
+    setDueError(null);
+    try {
+      const currentStatus = (item.followup_status || 'pending') as
+        | 'pending'
+        | 'contacted'
+        | 'renewed'
+        | 'lost';
+      await updateContractFollowup(organisationId, item.id, {
+        followup_status: currentStatus,
+        followup_note: noteDrafts[item.id] ?? '',
+      });
+      await loadDueList();
+    } catch (err: any) {
+      setDueError(err?.message || 'Failed to save follow-up note.');
+    } finally {
+      setFollowupSavingId(null);
+    }
+  };
+
+  const handleRenewConfirm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!renewModalItem) return;
+    setRenewError(null);
+    if (!renewNewExpiry) {
+      setRenewError('New expiry date is required.');
+      return;
+    }
+    const currentExpiry = renewModalItem.expiry_date
+      ? renewModalItem.expiry_date.split('T')[0]
+      : '';
+    if (currentExpiry && renewNewExpiry <= currentExpiry) {
+      setRenewError('New expiry date must be later than the current expiry date.');
+      return;
+    }
+    setRenewSaving(true);
+    try {
+      await updateContract(organisationId, renewModalItem.id, {
+        organisationId,
+        customer_id: renewModalItem.customer_id,
+        expiry_date: renewNewExpiry,
+      } as any);
+      await updateContractFollowup(organisationId, renewModalItem.id, {
+        followup_status: 'renewed',
+        followup_note: noteDrafts[renewModalItem.id] ?? renewModalItem.followup_note ?? null,
+      });
+      setRenewModalItem(null);
+      await Promise.all([loadDueList(), loadContracts(), loadExpiring()]);
+    } catch (err: any) {
+      setRenewError(err?.message || 'Failed to renew contract.');
+    } finally {
+      setRenewSaving(false);
+    }
+  };
+
+  const handleSaveSchedule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setScheduleError(null);
+    setScheduleSuccess(null);
+    if (scheduleDays.length < 1 || scheduleDays.length > 6) {
+      setScheduleError('Provide between 1 and 6 reminder days.');
+      return;
+    }
+    for (const d of scheduleDays) {
+      if (!Number.isInteger(d) || d < 1 || d > 365) {
+        setScheduleError('Each reminder day must be a whole number from 1 to 365.');
+        return;
+      }
+    }
+    if (new Set(scheduleDays).size !== scheduleDays.length) {
+      setScheduleError('Reminder days must be unique.');
+      return;
+    }
+    setScheduleSaving(true);
+    try {
+      await upsertReminderSettings(organisationId, {
+        enabled: scheduleEnabled,
+        days_before: [...scheduleDays].sort((a, b) => b - a),
+      });
+      setScheduleSuccess('Reminder schedule saved.');
+    } catch (err: any) {
+      setScheduleError(err?.message || 'Failed to save reminder schedule.');
+    } finally {
+      setScheduleSaving(false);
+    }
+  };
+
+  return (
                     <tr key={c.id} className="hover:bg-white/[0.03]">
                       <td className="py-2 px-3 text-white font-medium">
                         {c.customer?.customer_name || '—'}
@@ -385,7 +711,18 @@ export const P2RenewalsView: React.FC<P2RenewalsViewProps> = ({
       </div>
 
       {/* Sub-tabs */}
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
+        <button
+          onClick={() => setSubTab('due')}
+          className={`px-4 py-2 rounded-xl text-sm font-medium flex items-center gap-2 transition-colors ${
+            subTab === 'due'
+              ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-400/40'
+              : 'bg-white/5 text-slate-400 hover:text-white'
+          }`}
+        >
+          <CalendarClock className="w-4 h-4" />
+          Due List ({dueItems.length})
+        </button>
         <button
           onClick={() => setSubTab('contracts')}
           className={`px-4 py-2 rounded-xl text-sm font-medium flex items-center gap-2 transition-colors ${
@@ -398,6 +735,17 @@ export const P2RenewalsView: React.FC<P2RenewalsViewProps> = ({
           Service Contracts ({contractsTotal})
         </button>
         <button
+          onClick={() => setSubTab('schedule')}
+          className={`px-4 py-2 rounded-xl text-sm font-medium flex items-center gap-2 transition-colors ${
+            subTab === 'schedule'
+              ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-400/40'
+              : 'bg-white/5 text-slate-400 hover:text-white'
+          }`}
+        >
+          <CalendarClock className="w-4 h-4" />
+          Reminder Schedule
+        </button>
+        <button
           onClick={() => setSubTab('reminders')}
           className={`px-4 py-2 rounded-xl text-sm font-medium flex items-center gap-2 transition-colors ${
             subTab === 'reminders'
@@ -406,11 +754,261 @@ export const P2RenewalsView: React.FC<P2RenewalsViewProps> = ({
           }`}
         >
           <CalendarClock className="w-4 h-4" />
-          Renewal Reminders ({remindersTotal})
+          History ({remindersTotal})
         </button>
       </div>
 
-      {subTab === 'contracts' ? (
+      {subTab === 'due' ? (
+        <>
+          <div className="liquid-glass-card rounded-2xl p-4 border border-white/15 flex flex-wrap items-center gap-3">
+            <select
+              value={dueFilters.bucket || 'all'}
+              onChange={(e) =>
+                setDueFilters((f) => ({
+                  ...f,
+                  bucket: e.target.value as CcRenewalDueFilters['bucket'],
+                }))
+              }
+              className="px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm"
+            >
+              <option value="all">All Due Windows</option>
+              <option value="overdue">Overdue (&lt; 0 days)</option>
+              <option value="0_7">0–7 days</option>
+              <option value="8_30">8–30 days</option>
+              <option value="31_90">31–90 days</option>
+            </select>
+            <select
+              value={dueFilters.followup_status || 'all'}
+              onChange={(e) =>
+                setDueFilters((f) => ({ ...f, followup_status: e.target.value }))
+              }
+              className="px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm"
+            >
+              <option value="all">All Follow-up Statuses</option>
+              <option value="pending">Pending</option>
+              <option value="contacted">Contacted</option>
+              <option value="renewed">Renewed</option>
+              <option value="lost">Lost</option>
+            </select>
+            <button
+              onClick={loadDueList}
+              className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 text-sm inline-flex items-center gap-1.5"
+            >
+              <RefreshCw className="w-3.5 h-3.5" /> Refresh
+            </button>
+          </div>
+
+          {dueError && (
+            <div className="p-4 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-200 text-sm flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              {dueError}
+            </div>
+          )}
+
+          <div className="liquid-glass-card rounded-2xl border border-white/15 overflow-hidden">
+            {dueLoading ? (
+              <div className="p-12 text-center text-slate-400">Loading due list...</div>
+            ) : dueItems.length === 0 ? (
+              <div className="p-12 text-center text-slate-400">
+                No contracts match the selected due filters.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-sm">
+                  <thead>
+                    <tr className="border-b border-white/10 text-xs uppercase text-slate-400">
+                      <th className="py-3 px-4">Customer</th>
+                      <th className="py-3 px-4">Email</th>
+                      <th className="py-3 px-4">Phone</th>
+                      <th className="py-3 px-4">Contract</th>
+                      <th className="py-3 px-4">Type</th>
+                      <th className="py-3 px-4">Expiry</th>
+                      <th className="py-3 px-4">Days Left</th>
+                      <th className="py-3 px-4">Last Reminder</th>
+                      <th className="py-3 px-4">Follow-up</th>
+                      <th className="py-3 px-4">Note</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/10">
+                    {dueItems.map((item) => (
+                      <tr key={item.id} className="hover:bg-white/[0.03]">
+                        <td className="py-3 px-4 text-white font-medium">
+                          {item.customer_name || '—'}
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-300">
+                          {item.email || '—'}
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-300">
+                          {item.phone || '—'}
+                        </td>
+                        <td className="py-3 px-4 font-mono text-xs text-cyan-300">
+                          {item.contract_reference || '—'}
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-300">
+                          {item.contract_type || '—'}
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-300">
+                          {formatCalendarDate(item.expiry_date)}
+                        </td>
+                        <td className="py-3 px-4 text-xs">
+                          <span
+                            className={`px-2 py-0.5 rounded-full border ${
+                              item.days_left < 0
+                                ? 'bg-rose-500/20 text-rose-300 border-rose-500/30'
+                                : item.days_left <= 7
+                                ? 'bg-amber-500/20 text-amber-300 border-amber-500/30'
+                                : 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30'
+                            }`}
+                          >
+                            {item.days_left}d
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-400">
+                          {item.last_reminder_at
+                            ? formatCalendarDate(item.last_reminder_at)
+                            : 'None'}
+                        </td>
+                        <td className="py-3 px-4 text-xs">
+                          <select
+                            value={item.followup_status || 'pending'}
+                            disabled={followupSavingId === item.id}
+                            onChange={(e) =>
+                              handleFollowupStatusChange(
+                                item,
+                                e.target.value as 'pending' | 'contacted' | 'renewed' | 'lost'
+                              )
+                            }
+                            className="px-2.5 py-1 rounded-lg bg-slate-900/80 border border-white/15 text-white text-xs"
+                          >
+                            <option value="pending">Pending</option>
+                            <option value="contacted">Contacted</option>
+                            <option value="renewed">Renewed</option>
+                            <option value="lost">Lost</option>
+                          </select>
+                        </td>
+                        <td className="py-3 px-4 text-xs">
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={noteDrafts[item.id] ?? ''}
+                              onChange={(e) =>
+                                setNoteDrafts((d) => ({ ...d, [item.id]: e.target.value }))
+                              }
+                              placeholder="Add note..."
+                              className="w-36 px-2 py-1 rounded-lg bg-white/5 border border-white/15 text-white text-xs"
+                            />
+                            <button
+                              type="button"
+                              disabled={followupSavingId === item.id}
+                              onClick={() => handleFollowupNoteSave(item)}
+                              className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-xs text-cyan-300 disabled:opacity-50"
+                            >
+                              Save
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </>
+      ) : subTab === 'schedule' ? (
+        <div className="liquid-glass-card rounded-2xl p-6 border border-white/15 max-w-xl space-y-5">
+          <div>
+            <h2 className="text-lg font-semibold text-white">Automatic Reminder Schedule</h2>
+            <p className="text-xs text-slate-400 mt-1">
+              Configure 1 to 6 unique reminder intervals (1 to 365 days before expiry).
+            </p>
+          </div>
+          {scheduleLoading ? (
+            <div className="py-8 text-center text-slate-400 text-sm">Loading schedule...</div>
+          ) : (
+            <form onSubmit={handleSaveSchedule} className="space-y-4">
+              {scheduleError && (
+                <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-200 text-xs">
+                  {scheduleError}
+                </div>
+              )}
+              {scheduleSuccess && (
+                <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-200 text-xs">
+                  {scheduleSuccess}
+                </div>
+              )}
+              <label className="flex items-center gap-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={scheduleEnabled}
+                  onChange={(e) => setScheduleEnabled(e.target.checked)}
+                  className="w-4 h-4 rounded border-white/20 bg-white/5 text-cyan-500"
+                />
+                <span className="text-sm text-white font-medium">
+                  Enable automatic renewal reminder emails
+                </span>
+              </label>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-medium text-slate-300">
+                    Days before expiry ({scheduleDays.length} of 6)
+                  </label>
+                  <button
+                    type="button"
+                    disabled={scheduleDays.length >= 6}
+                    onClick={() => setScheduleDays((d) => [...d, 1])}
+                    className="text-xs text-cyan-400 hover:text-cyan-300 disabled:opacity-40"
+                  >
+                    + Add day
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {scheduleDays.map((day, idx) => (
+                    <div key={idx} className="flex items-center gap-1 bg-white/5 border border-white/15 rounded-xl px-2.5 py-1.5">
+                      <input
+                        type="number"
+                        min={1}
+                        max={365}
+                        step={1}
+                        value={day}
+                        onChange={(e) => {
+                          const val = parseInt(e.target.value, 10);
+                          setScheduleDays((prev) =>
+                            prev.map((item, i) => (i === idx ? (Number.isNaN(val) ? 1 : val) : item))
+                          );
+                        }}
+                        className="w-16 bg-transparent text-white text-sm focus:outline-none"
+                      />
+                      <span className="text-xs text-slate-400">days</span>
+                      {scheduleDays.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setScheduleDays((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="text-slate-400 hover:text-rose-400 ml-1"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={scheduleSaving}
+                className="px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 text-white text-sm font-semibold inline-flex items-center gap-2 disabled:opacity-50"
+              >
+                <Save className="w-4 h-4" />
+                {scheduleSaving ? 'Saving...' : 'Save Schedule'}
+              </button>
+            </form>
+          )}
+        </div>
+      ) : subTab === 'contracts' ? (
         <>
           <div className="liquid-glass-card rounded-2xl p-4 border border-white/15 grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="relative">
@@ -602,6 +1200,7 @@ export const P2RenewalsView: React.FC<P2RenewalsViewProps> = ({
                       <th className="py-3 px-4">Scheduled Date</th>
                       <th className="py-3 px-4">Channel</th>
                       <th className="py-3 px-4">Status</th>
+                      <th className="py-3 px-4">Attempts</th>
                       <th className="py-3 px-4">Sent Date</th>
                       <th className="py-3 px-4 text-right">Actions</th>
                     </tr>
@@ -616,7 +1215,7 @@ export const P2RenewalsView: React.FC<P2RenewalsViewProps> = ({
                           {r.contract?.contract_reference || '—'}
                         </td>
                         <td className="py-3 px-4 text-xs text-slate-300">
-                          {r.reminder_type.replace('_', ' ')}
+                          {r.reminder_type.replace(/_/g, ' ')}
                         </td>
                         <td className="py-3 px-4 text-xs text-slate-300">
                           {formatCalendarDate(r.scheduled_at)}
@@ -650,6 +1249,9 @@ export const P2RenewalsView: React.FC<P2RenewalsViewProps> = ({
                               {r.error_message}
                             </div>
                           )}
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-300">
+                          {(r as any).attempts ?? 0}
                         </td>
                         <td className="py-3 px-4 text-xs text-slate-400">
                           {r.sent_at ? new Date(r.sent_at).toLocaleString() : 'Not sent'}
@@ -880,30 +1482,15 @@ export const P2RenewalsView: React.FC<P2RenewalsViewProps> = ({
                   ))}
                 </select>
               </div>
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1.5">Type</label>
-                  <select
-                    value={rType}
-                    onChange={(e) => setRType(e.target.value as ReminderType)}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm"
-                  >
-                    <option value="30_day">30-Day</option>
-                    <option value="14_day">14-Day</option>
-                    <option value="7_day">7-Day</option>
-                    <option value="manual">Manual</option>
-                  </select>
-                </div>
+              <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-300 mb-1.5">Channel</label>
-                  <select
-                    value={rChannel}
-                    onChange={(e) => setRChannel(e.target.value as TicketSourceChannel)}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm"
-                  >
-                    <option value="email">Email</option>
-                    <option value="whatsapp">WhatsApp</option>
-                  </select>
+                  <input
+                    type="text"
+                    value="Email"
+                    disabled
+                    className="w-full px-3 py-2 rounded-xl bg-slate-900/50 border border-white/10 text-slate-300 text-sm"
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-300 mb-1.5">
@@ -944,6 +1531,60 @@ export const P2RenewalsView: React.FC<P2RenewalsViewProps> = ({
                   className="px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 text-white text-sm font-semibold"
                 >
                   {rSaving ? 'Scheduling...' : 'Schedule Reminder'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+      {/* Renew Contract Expiry Modal */}
+      {renewModalItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+          <div className="liquid-glass-card rounded-2xl border border-white/15 w-full max-w-md overflow-hidden">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-white/10">
+              <h2 className="text-lg font-semibold text-white">Renew Contract</h2>
+              <button
+                onClick={() => setRenewModalItem(null)}
+                className="text-slate-400 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleRenewConfirm} className="p-6 space-y-4">
+              {renewError && (
+                <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-200 text-xs">
+                  {renewError}
+                </div>
+              )}
+              <p className="text-xs text-slate-300">
+                Current expiry: <span className="font-semibold text-white">{formatCalendarDate(renewModalItem.expiry_date)}</span>
+              </p>
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  New Expiry Date *
+                </label>
+                <input
+                  type="date"
+                  value={renewNewExpiry}
+                  onChange={(e) => setRenewNewExpiry(e.target.value)}
+                  required
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm"
+                />
+              </div>
+              <div className="flex justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setRenewModalItem(null)}
+                  className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 text-sm"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={renewSaving}
+                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 text-white text-sm font-semibold disabled:opacity-50"
+                >
+                  {renewSaving ? 'Saving...' : 'Confirm Renewal'}
                 </button>
               </div>
             </form>

@@ -12,6 +12,8 @@ import {
   Users,
   Edit3,
   Info,
+  Ban,
+  Trash2,
 } from 'lucide-react';
 import {
   CcCampaign,
@@ -19,15 +21,21 @@ import {
   CcCampaignRecipient,
   CcCampaignStats,
   SegmentCriteria,
-  TicketSourceChannel,
 } from '../../types/customerCare';
 import {
+  cancelCampaign,
   countMatchingSegmentCustomers,
   createCampaign,
+  createCustomerSegment,
+  deleteCustomerSegment,
   fetchCampaignsPaginated,
+  fetchChannelAccounts,
   getCampaignStats,
   listCampaignRecipients,
+  listCustomerSegments,
   updateCampaign,
+  updateCustomerSegment,
+  type CcCustomerSegment,
 } from '../../lib/customerCareApi';
 
 interface P2CampaignsViewProps {
@@ -37,6 +45,24 @@ interface P2CampaignsViewProps {
 export const P2CampaignsView: React.FC<P2CampaignsViewProps> = ({
   organisationId,
 }) => {
+  const [subTab, setSubTab] = useState<'campaigns' | 'segments'>('campaigns');
+  const [hasActiveEmailChannel, setHasActiveEmailChannel] = useState<boolean | null>(null);
+
+  // Segments state
+  const [segments, setSegments] = useState<CcCustomerSegment[]>([]);
+  const [segmentsLoading, setSegmentsLoading] = useState(true);
+  const [segmentsError, setSegmentsError] = useState<string | null>(null);
+  const [segFormOpen, setSegFormOpen] = useState(false);
+  const [editingSegment, setEditingSegment] = useState<CcCustomerSegment | null>(null);
+  const [segFormName, setSegFormName] = useState('');
+  const [segFormStatus, setSegFormStatus] = useState('all');
+  const [segFormType, setSegFormType] = useState('all');
+  const [segFormChannel, setSegFormChannel] = useState('all');
+  const [segFormInactiveDays, setSegFormInactiveDays] = useState('');
+  const [segFormCount, setSegFormCount] = useState<number | null>(null);
+  const [segFormSaving, setSegFormSaving] = useState(false);
+  const [segFormError, setSegFormError] = useState<string | null>(null);
+
   const [filters, setFilters] = useState<CcCampaignFilters>({
     search: '',
     campaignType: 'all',
@@ -75,7 +101,9 @@ export const P2CampaignsView: React.FC<P2CampaignsViewProps> = ({
   const [segChannel, setSegChannel] = useState('all');
   const [segInactiveDays, setSegInactiveDays] = useState('');
   const [matchingCount, setMatchingCount] = useState<number | null>(null);
-  const [channel, setChannel] = useState<TicketSourceChannel>('email');
+  const [repeatMode, setRepeatMode] = useState<'none' | 'yearly' | 'custom'>('yearly');
+  const [repeatDays, setRepeatDays] = useState('30');
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [subject, setSubject] = useState('');
   const [messageTemplate, setMessageTemplate] = useState('');
   const [status, setStatus] = useState<'draft' | 'scheduled'>('draft');
@@ -104,6 +132,60 @@ export const P2CampaignsView: React.FC<P2CampaignsViewProps> = ({
   useEffect(() => {
     loadCampaigns();
   }, [loadCampaigns]);
+
+  const loadSegments = useCallback(async () => {
+    if (!organisationId) return;
+    setSegmentsLoading(true);
+    setSegmentsError(null);
+    try {
+      const data = await listCustomerSegments(organisationId);
+      setSegments(data);
+    } catch (err: any) {
+      setSegmentsError(err?.message || 'Failed to load segments.');
+    } finally {
+      setSegmentsLoading(false);
+    }
+  }, [organisationId]);
+
+  const loadChannelStatus = useCallback(async () => {
+    if (!organisationId) return;
+    try {
+      const accounts = await fetchChannelAccounts(organisationId);
+      setHasActiveEmailChannel(
+        accounts.some((acc) => acc.channel === 'email' && acc.is_active)
+      );
+    } catch {
+      setHasActiveEmailChannel(null);
+    }
+  }, [organisationId]);
+
+  useEffect(() => {
+    loadSegments();
+    loadChannelStatus();
+  }, [loadSegments, loadChannelStatus]);
+
+  useEffect(() => {
+    if (!segFormOpen || !organisationId) return;
+    let active = true;
+    const criteria: SegmentCriteria = {};
+    if (segFormStatus !== 'all') criteria.status = segFormStatus;
+    if (segFormType !== 'all') criteria.customer_type = segFormType;
+    if (segFormChannel !== 'all') criteria.preferred_channel = segFormChannel;
+    const parsedDays = Number(segFormInactiveDays);
+    if (segFormInactiveDays.trim() !== '' && Number.isFinite(parsedDays) && parsedDays > 0) {
+      criteria.inactive_days = Math.floor(parsedDays);
+    }
+    countMatchingSegmentCustomers(organisationId, criteria)
+      .then((count) => {
+        if (active) setSegFormCount(count);
+      })
+      .catch(() => {
+        if (active) setSegFormCount(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [segFormOpen, organisationId, segFormStatus, segFormType, segFormChannel, segFormInactiveDays]);
 
   useEffect(() => {
     if (!selectedCampaign || !organisationId) return;
@@ -153,7 +235,8 @@ export const P2CampaignsView: React.FC<P2CampaignsViewProps> = ({
     setSegType('all');
     setSegChannel('all');
     setSegInactiveDays('');
-    setChannel('email');
+    setRepeatMode('yearly');
+    setRepeatDays('30');
     setSubject('');
     setMessageTemplate('');
     setStatus('draft');
@@ -174,7 +257,17 @@ export const P2CampaignsView: React.FC<P2CampaignsViewProps> = ({
     setSegInactiveDays(
       c.segment_criteria?.inactive_days != null ? String(c.segment_criteria.inactive_days) : ''
     );
-    setChannel(c.channel);
+    const rep = (c as any).repeat_every_days;
+    if (rep === 365) {
+      setRepeatMode('yearly');
+      setRepeatDays('365');
+    } else if (typeof rep === 'number' && rep >= 7) {
+      setRepeatMode('custom');
+      setRepeatDays(String(rep));
+    } else {
+      setRepeatMode('none');
+      setRepeatDays('30');
+    }
     setSubject(c.subject || '');
     setMessageTemplate(c.message_template);
     setStatus(c.status === 'scheduled' ? 'scheduled' : 'draft');
@@ -190,6 +283,10 @@ export const P2CampaignsView: React.FC<P2CampaignsViewProps> = ({
       setFormError('Campaign name is required.');
       return;
     }
+    if (!subject.trim()) {
+      setFormError('Subject is required.');
+      return;
+    }
     if (!messageTemplate.trim()) {
       setFormError('Message template is required.');
       return;
@@ -197,6 +294,18 @@ export const P2CampaignsView: React.FC<P2CampaignsViewProps> = ({
     if (status === 'scheduled' && !scheduledAt) {
       setFormError('Scheduled date is required when status is Scheduled.');
       return;
+    }
+
+    let repeatEveryDays: number | null = null;
+    if (repeatMode === 'yearly') {
+      repeatEveryDays = 365;
+    } else if (repeatMode === 'custom') {
+      const parsed = Number(repeatDays);
+      if (!Number.isInteger(parsed) || parsed < 7) {
+        setFormError('Repeat interval must be a whole number of 7 or more days.');
+        return;
+      }
+      repeatEveryDays = parsed;
     }
 
     const segmentCriteria: SegmentCriteria = {};
@@ -208,20 +317,31 @@ export const P2CampaignsView: React.FC<P2CampaignsViewProps> = ({
       segmentCriteria.inactive_days = Math.floor(parsedInactiveDays);
     }
 
+    if (
+      status === 'scheduled' &&
+      Object.keys(segmentCriteria).length === 0 &&
+      !window.confirm(
+        `No segment filter is selected. This will schedule the campaign for all ${matchingCount ?? 0} matching customers. Continue?`
+      )
+    ) {
+      return;
+    }
+
     setSaving(true);
     try {
       const payload = {
         organisationId,
         campaign_name: campaignName,
-        campaign_type: campaignType || null,
+        campaign_type: campaignType || 'seasonal',
         description: description || null,
         segment_name: segmentName || null,
         segment_criteria: segmentCriteria,
-        channel,
-        subject: channel === 'email' ? subject || null : null,
+        channel: 'email' as const,
+        subject: subject.trim(),
         message_template: messageTemplate,
         status,
         scheduled_at: scheduledAt || null,
+        repeat_every_days: repeatEveryDays,
       };
       if (editingCampaign) {
         const updated = await updateCampaign(organisationId, editingCampaign.id, payload);
@@ -235,6 +355,91 @@ export const P2CampaignsView: React.FC<P2CampaignsViewProps> = ({
       setFormError(err?.message || 'Failed to save campaign.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleCancelCampaign = async (id: string) => {
+    setCancellingId(id);
+    setError(null);
+    try {
+      const updated = await cancelCampaign(organisationId, id);
+      if (selectedCampaign?.id === updated.id) setSelectedCampaign(updated);
+      loadCampaigns();
+    } catch (err: any) {
+      setError(err?.message || 'Failed to cancel campaign.');
+    } finally {
+      setCancellingId(null);
+    }
+  };
+
+  const openCreateSegment = () => {
+    setEditingSegment(null);
+    setSegFormName('');
+    setSegFormStatus('all');
+    setSegFormType('all');
+    setSegFormChannel('all');
+    setSegFormInactiveDays('');
+    setSegFormError(null);
+    setSegFormOpen(true);
+  };
+
+  const openEditSegment = (seg: CcCustomerSegment) => {
+    setEditingSegment(seg);
+    setSegFormName(seg.name);
+    setSegFormStatus(seg.criteria?.status || 'all');
+    setSegFormType(seg.criteria?.customer_type || 'all');
+    setSegFormChannel(seg.criteria?.preferred_channel || 'all');
+    setSegFormInactiveDays(
+      seg.criteria?.inactive_days != null ? String(seg.criteria.inactive_days) : ''
+    );
+    setSegFormError(null);
+    setSegFormOpen(true);
+  };
+
+  const handleSaveSegment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSegFormError(null);
+    if (!segFormName.trim()) {
+      setSegFormError('Segment name is required.');
+      return;
+    }
+    const criteria: SegmentCriteria = {};
+    if (segFormStatus !== 'all') criteria.status = segFormStatus;
+    if (segFormType !== 'all') criteria.customer_type = segFormType;
+    if (segFormChannel !== 'all') criteria.preferred_channel = segFormChannel;
+    const parsedDays = Number(segFormInactiveDays);
+    if (segFormInactiveDays.trim() !== '' && Number.isFinite(parsedDays) && parsedDays > 0) {
+      criteria.inactive_days = Math.floor(parsedDays);
+    }
+    setSegFormSaving(true);
+    try {
+      if (editingSegment) {
+        await updateCustomerSegment(organisationId, editingSegment.id, {
+          name: segFormName.trim(),
+          criteria,
+        });
+      } else {
+        await createCustomerSegment(organisationId, {
+          name: segFormName.trim(),
+          criteria,
+        });
+      }
+      setSegFormOpen(false);
+      loadSegments();
+    } catch (err: any) {
+      setSegFormError(err?.message || 'Failed to save segment.');
+    } finally {
+      setSegFormSaving(false);
+    }
+  };
+
+  const handleDeleteSegment = async (segId: string) => {
+    setSegmentsError(null);
+    try {
+      await deleteCustomerSegment(organisationId, segId);
+      loadSegments();
+    } catch (err: any) {
+      setSegmentsError(err?.message || 'Failed to delete segment.');
     }
   };
 
@@ -276,6 +481,111 @@ export const P2CampaignsView: React.FC<P2CampaignsViewProps> = ({
         </div>
       </div>
 
+      {/* Email channel warning */}
+      {hasActiveEmailChannel === false && (
+        <div className="p-3.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-200 text-sm flex items-center gap-2.5">
+          <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+          <span>Emails will not be sent until an email channel is added.</span>
+        </div>
+      )}
+
+      {/* Sub-tabs */}
+      <div className="flex gap-2">
+        <button
+          onClick={() => setSubTab('campaigns')}
+          className={`px-4 py-2 rounded-xl text-sm font-medium flex items-center gap-2 transition-colors ${
+            subTab === 'campaigns'
+              ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-400/40'
+              : 'bg-white/5 text-slate-400 hover:text-white'
+          }`}
+        >
+          <Megaphone className="w-4 h-4" />
+          Campaigns ({totalCount})
+        </button>
+        <button
+          onClick={() => setSubTab('segments')}
+          className={`px-4 py-2 rounded-xl text-sm font-medium flex items-center gap-2 transition-colors ${
+            subTab === 'segments'
+              ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-400/40'
+              : 'bg-white/5 text-slate-400 hover:text-white'
+          }`}
+        >
+          <Users className="w-4 h-4" />
+          Segments ({segments.length} of 25)
+        </button>
+      </div>
+
+      {subTab === 'segments' ? (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <p className="text-sm text-slate-400">
+              {segments.length} of 25 used
+            </p>
+            <button
+              onClick={openCreateSegment}
+              disabled={segments.length >= 25}
+              className="px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 text-white text-sm font-semibold flex items-center gap-2 disabled:opacity-40"
+            >
+              <Plus className="w-4 h-4" />
+              Add Segment
+            </button>
+          </div>
+          {segmentsError && (
+            <div className="p-4 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-200 text-sm flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              {segmentsError}
+            </div>
+          )}
+          <div className="liquid-glass-card rounded-2xl border border-white/15 overflow-hidden">
+            {segmentsLoading ? (
+              <div className="p-12 text-center text-slate-400">Loading segments...</div>
+            ) : segments.length === 0 ? (
+              <div className="p-12 text-center text-slate-400">
+                No segments yet. Create one to reuse customer filters across campaigns.
+              </div>
+            ) : (
+              <table className="w-full text-left border-collapse text-sm">
+                <thead>
+                  <tr className="border-b border-white/10 text-xs uppercase text-slate-400">
+                    <th className="py-3 px-4">Name</th>
+                    <th className="py-3 px-4">Filters</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/10">
+                  {segments.map((seg) => (
+                    <tr key={seg.id} className="hover:bg-white/[0.03]">
+                      <td className="py-3 px-4 text-white font-medium">{seg.name}</td>
+                      <td className="py-3 px-4 text-xs text-slate-300">
+                        {Object.keys(seg.criteria || {}).length === 0
+                          ? 'All customers'
+                          : Object.entries(seg.criteria)
+                              .map(([k, v]) => `${k}: ${v}`)
+                              .join(', ')}
+                      </td>
+                      <td className="py-3 px-4 text-right space-x-2">
+                        <button
+                          onClick={() => openEditSegment(seg)}
+                          className="text-xs text-cyan-400 hover:text-cyan-300 inline-flex items-center gap-1"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" /> Edit
+                        </button>
+                        <button
+                          onClick={() => handleDeleteSegment(seg.id)}
+                          className="text-xs text-rose-400 hover:text-rose-300 inline-flex items-center gap-1"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" /> Delete
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      ) : (
+        <>
       {/* Filters */}
       <div className="liquid-glass-card rounded-2xl p-4 border border-white/15 grid grid-cols-1 sm:grid-cols-4 gap-3">
         <div className="relative">
@@ -313,7 +623,6 @@ export const P2CampaignsView: React.FC<P2CampaignsViewProps> = ({
         >
           <option value="all">All Channels</option>
           <option value="email">Email</option>
-          <option value="whatsapp">WhatsApp</option>
         </select>
 
         <select
@@ -415,6 +724,9 @@ export const P2CampaignsView: React.FC<P2CampaignsViewProps> = ({
       </div>
 
       {/* Campaign Detail Modal */}
+        </>
+      )}
+
       {selectedCampaign && (
         <div className="fixed inset-0 z-50 flex items-center justify-end bg-black/70 backdrop-blur-sm">
           <div className="w-full max-w-2xl h-full liquid-glass border-l border-white/15 shadow-glass-lg flex flex-col">
@@ -426,11 +738,23 @@ export const P2CampaignsView: React.FC<P2CampaignsViewProps> = ({
                 </span>
               </div>
               <div className="flex items-center gap-2">
+                {(selectedCampaign.status === 'running' || selectedCampaign.status === 'scheduled') && (
+                  <button
+                    onClick={() => handleCancelCampaign(selectedCampaign.id)}
+                    disabled={cancellingId === selectedCampaign.id}
+                    className="px-3 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 text-xs font-medium flex items-center gap-1 disabled:opacity-50"
+                  >
+                    <Ban className="w-3.5 h-3.5" /> Cancel Campaign
+                  </button>
+                )}
                 <button
                   onClick={() => openEdit(selectedCampaign)}
                   className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-medium flex items-center gap-1"
                 >
-                  <Edit3 className="w-3.5 h-3.5" /> Edit
+                  <Edit3 className="w-3.5 h-3.5" />{' '}
+                  {selectedCampaign.status === 'running' || selectedCampaign.status === 'completed'
+                    ? 'View'
+                    : 'Edit'}
                 </button>
                 <button
                   onClick={() => setSelectedCampaign(null)}
@@ -487,8 +811,15 @@ export const P2CampaignsView: React.FC<P2CampaignsViewProps> = ({
                   </div>
                 ) : (
                   <>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                       {[
+                        {
+                          label: 'Pending',
+                          value:
+                            (campaignStats as any).pending ??
+                            campaignRecipients.filter((r) => r.status === 'pending').length,
+                          tone: 'text-slate-300',
+                        },
                         { label: 'Sent', value: campaignStats.sent, tone: 'text-cyan-300' },
                         { label: 'Failed', value: campaignStats.failed, tone: 'text-rose-300' },
                         { label: 'Replies', value: campaignStats.replies, tone: 'text-emerald-300' },
@@ -572,11 +903,23 @@ export const P2CampaignsView: React.FC<P2CampaignsViewProps> = ({
               </button>
             </div>
             <form onSubmit={handleSave} className="p-6 space-y-4 max-h-[82vh] overflow-y-auto">
+              {(editingCampaign?.status === 'running' || editingCampaign?.status === 'completed') && (
+                <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-200 text-xs">
+                  This campaign is {editingCampaign.status} and cannot be edited. To stop a repeating campaign, cancel its next scheduled copy.
+                </div>
+              )}
               {formError && (
                 <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-200 text-sm">
                   {formError}
                 </div>
               )}
+              <fieldset
+                disabled={Boolean(
+                  editingCampaign &&
+                    (editingCampaign.status === 'running' || editingCampaign.status === 'completed')
+                )}
+                className="space-y-4"
+              >
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
@@ -597,12 +940,25 @@ export const P2CampaignsView: React.FC<P2CampaignsViewProps> = ({
                   </label>
                   <select
                     value={campaignType}
-                    onChange={(e) => setCampaignType(e.target.value)}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setCampaignType(next);
+                      if (next === 'seasonal') {
+                        setRepeatMode('yearly');
+                        setRepeatDays('365');
+                      } else if (next === 'dormant_reengagement') {
+                        setRepeatMode('custom');
+                        setRepeatDays('30');
+                        if (!segInactiveDays) setSegInactiveDays('365');
+                      } else {
+                        setRepeatMode('none');
+                      }
+                    }}
                     className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm"
                   >
                     <option value="seasonal">Seasonal</option>
                     <option value="dormant_reengagement">Dormant Re-engagement</option>
-                    <option value="announcement">Announcement</option>
+                    <option value="other">Other</option>
                   </select>
                 </div>
               </div>
@@ -618,6 +974,30 @@ export const P2CampaignsView: React.FC<P2CampaignsViewProps> = ({
                     {matchingCount === null ? '...' : `${matchingCount} matching customers`}
                   </span>
                 </div>
+                {segments.length > 0 && (
+                  <select
+                    value=""
+                    onChange={(e) => {
+                      const seg = segments.find((s) => s.id === e.target.value);
+                      if (!seg) return;
+                      setSegmentName(seg.name);
+                      setSegStatus(seg.criteria?.status || 'all');
+                      setSegType(seg.criteria?.customer_type || 'all');
+                      setSegChannel(seg.criteria?.preferred_channel || 'all');
+                      setSegInactiveDays(
+                        seg.criteria?.inactive_days != null ? String(seg.criteria.inactive_days) : ''
+                      );
+                    }}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-xs"
+                  >
+                    <option value="">Use segment...</option>
+                    {segments.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
                 <input
                   type="text"
                   value={segmentName}
@@ -653,7 +1033,6 @@ export const P2CampaignsView: React.FC<P2CampaignsViewProps> = ({
                   >
                     <option value="all">Any Channel</option>
                     <option value="email">Email</option>
-                    <option value="whatsapp">WhatsApp</option>
                   </select>
                 </div>
                 <div>
@@ -674,14 +1053,36 @@ export const P2CampaignsView: React.FC<P2CampaignsViewProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-slate-300 mb-1.5">Channel</label>
-                  <select
-                    value={channel}
-                    onChange={(e) => setChannel(e.target.value as TicketSourceChannel)}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm"
-                  >
-                    <option value="email">Email</option>
-                    <option value="whatsapp">WhatsApp</option>
-                  </select>
+                  <input
+                    type="text"
+                    value="Email"
+                    disabled
+                    className="w-full px-3 py-2 rounded-xl bg-slate-900/50 border border-white/10 text-slate-300 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1.5">Repeat</label>
+                  <div className="flex gap-2">
+                    <select
+                      value={repeatMode}
+                      onChange={(e) => setRepeatMode(e.target.value as 'none' | 'yearly' | 'custom')}
+                      className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm"
+                    >
+                      <option value="none">None</option>
+                      <option value="yearly">Yearly (365d)</option>
+                      <option value="custom">Every N days</option>
+                    </select>
+                    {repeatMode === 'custom' && (
+                      <input
+                        type="number"
+                        min={7}
+                        step={1}
+                        value={repeatDays}
+                        onChange={(e) => setRepeatDays(e.target.value)}
+                        className="w-20 px-2 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm"
+                      />
+                    )}
+                  </div>
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-300 mb-1.5">Status</label>
@@ -707,7 +1108,7 @@ export const P2CampaignsView: React.FC<P2CampaignsViewProps> = ({
                 </div>
               </div>
 
-              {channel === 'email' && (
+              {true && (
                 <div>
                   <label className="block text-xs font-medium text-slate-300 mb-1.5">Subject</label>
                   <input
@@ -735,21 +1136,123 @@ export const P2CampaignsView: React.FC<P2CampaignsViewProps> = ({
                 </p> */}
               </div>
 
+              </fieldset>
               <div className="pt-2 flex justify-end gap-3">
                 <button
                   type="button"
                   onClick={() => setIsFormOpen(false)}
                   className="px-4 py-2 rounded-xl bg-white/10 text-slate-200 text-sm"
                 >
+                  Close
+                </button>
+                {!(editingCampaign?.status === 'running' || editingCampaign?.status === 'completed') && (
+                  <button
+                    type="submit"
+                    disabled={saving}
+                    className="px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 text-white text-sm font-semibold flex items-center gap-2 disabled:opacity-50"
+                  >
+                    <Save className="w-4 h-4" />
+                    {saving ? 'Saving...' : 'Save Campaign'}
+                  </button>
+                )}
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+      {/* Segment Modal */}
+      {segFormOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
+          <div className="w-full max-w-lg liquid-glass rounded-2xl border border-white/15 shadow-glass-lg overflow-hidden">
+            <div className="px-6 py-4 border-b border-white/10 flex items-center justify-between">
+              <h2 className="text-lg font-bold text-white">
+                {editingSegment ? 'Edit Segment' : 'New Segment'}
+              </h2>
+              <button
+                onClick={() => setSegFormOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveSegment} className="p-6 space-y-4">
+              {segFormError && (
+                <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-200 text-sm">
+                  {segFormError}
+                </div>
+              )}
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                  Segment Name *
+                </label>
+                <input
+                  type="text"
+                  value={segFormName}
+                  onChange={(e) => setSegFormName(e.target.value)}
+                  required
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-sm"
+                />
+              </div>
+              <div className="grid grid-cols-3 gap-3">
+                <select
+                  value={segFormStatus}
+                  onChange={(e) => setSegFormStatus(e.target.value)}
+                  className="px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-xs"
+                >
+                  <option value="all">Any Status</option>
+                  <option value="active">Active</option>
+                  <option value="inactive">Inactive</option>
+                  <option value="prospect">Prospect</option>
+                </select>
+                <select
+                  value={segFormType}
+                  onChange={(e) => setSegFormType(e.target.value)}
+                  className="px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-xs"
+                >
+                  <option value="all">Any Type</option>
+                  <option value="business">Business</option>
+                  <option value="individual">Individual</option>
+                  <option value="enterprise">Enterprise</option>
+                </select>
+                <select
+                  value={segFormChannel}
+                  onChange={(e) => setSegFormChannel(e.target.value)}
+                  className="px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-xs"
+                >
+                  <option value="all">Any Channel</option>
+                  <option value="email">Email</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">
+                  Inactive for (days)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  value={segFormInactiveDays}
+                  onChange={(e) => setSegFormInactiveDays(e.target.value)}
+                  placeholder="e.g. 365"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/15 text-white text-xs"
+                />
+              </div>
+              <div className="text-xs text-cyan-300 font-medium">
+                {segFormCount === null ? '...' : `${segFormCount} matching customers`}
+              </div>
+              <div className="flex justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setSegFormOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 text-sm"
+                >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  disabled={saving}
-                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 text-white text-sm font-semibold flex items-center gap-2"
+                  disabled={segFormSaving}
+                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 text-white text-sm font-semibold disabled:opacity-50"
                 >
-                  <Save className="w-4 h-4" />
-                  {saving ? 'Saving...' : 'Save Campaign'}
+                  {segFormSaving ? 'Saving...' : 'Save Segment'}
                 </button>
               </div>
             </form>

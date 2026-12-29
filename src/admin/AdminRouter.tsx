@@ -15,6 +15,7 @@ import { AdminOutreachPage } from './pages/AdminOutreachPage';
 import { AdminQuotationsPage } from './pages/AdminQuotationsPage';
 import { AdminImportsPage } from './pages/AdminImportsPage';
 import { AdminIntegrationsPage } from './pages/AdminIntegrationsPage';
+import { AdminUploadP2Page } from './pages/AdminUploadP2Page';
 import { AdminLogsPage } from './pages/AdminLogsPage';
 import { LiquidBackground } from '../components/LiquidBackground';
 
@@ -31,6 +32,7 @@ const VALID_ADMIN_ROUTES = new Set<AdminRoute>([
   '/admin/quotations',
   '/admin/imports',
   '/admin/integrations',
+  '/admin/upload-p2',
   '/admin/logs'
 ]);
 
@@ -180,6 +182,8 @@ export const AdminRouter: React.FC<AdminRouterProps> = ({ pathname, onNavigatePa
         return <AdminImportsPage />;
       case '/admin/integrations':
         return <AdminIntegrationsPage />;
+      case '/admin/upload-p2':
+        return <AdminUploadP2Page />;
       case '/admin/logs':
         return <AdminLogsPage />;
       default:

@@ -9,7 +9,10 @@ import {
   AdminOverviewPayload,
   AdminPrediction,
   AdminUserRecord,
-  AdminUserSession
+  AdminUserSession,
+  P2IndustryPack,
+  P2IndustryPackArticle,
+  P2IndustryPackUpload
 } from '../types';
 
 export interface ApiErrorResult {
@@ -165,5 +168,41 @@ export const adminApi = {
       tableExists: boolean;
       logs: any[];
       missingCapabilityNote?: string;
-    }>('/logs')
+    }>('/logs'),
+
+  getP2Data: () =>
+    requestAdminJson<{
+      packs: P2IndustryPack[];
+      uploads: P2IndustryPackUpload[];
+      orgCountsByPackId: Record<string, number>;
+    }>('/p2/packs'),
+
+  getP2PackArticles: (packId: string) =>
+    requestAdminJson<{
+      articles: P2IndustryPackArticle[];
+    }>(`/p2/packs/${packId}/articles`),
+
+  createP2Upload: (payload: {
+    packId?: string;
+    newIndustryName?: string;
+    mode: 'add' | 'replace';
+    fileName: string;
+    contentType: string;
+    fileBase64: string;
+  }) =>
+    requestAdminJson<{
+      pack: P2IndustryPack;
+      upload: P2IndustryPackUpload;
+    }>('/p2/uploads', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+
+  updateP2ArticleStatus: (articleId: string, status: 'published' | 'approved' | 'archived') =>
+    requestAdminJson<{
+      article: P2IndustryPackArticle;
+    }>(`/p2/articles/${articleId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status })
+    })
 };
