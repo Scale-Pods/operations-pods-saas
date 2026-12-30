@@ -1205,6 +1205,28 @@ export async function runCcAction(payload = {}) {
         const ticketPriority = input.priority || 'medium';
         // const sla = await computeSlaDates(client, organisationId, ticketPriority);
 
+        const n8nWebhookUrl = process.env.N8N_APP_TICKET_WEBHOOK_URL;
+        let useN8n = false;
+        let customerHasEmail = false;
+        if (normalizedSourceChannel === 'email' && assignedMember === null && n8nWebhookUrl && input.customerId) {
+          const { data: customerRow } = await client
+            .from('cc_customers')
+            .select('email')
+            .eq('id', input.customerId)
+            .eq('organisation_id', organisationId)
+            .maybeSingle();
+          customerHasEmail = Boolean(customerRow?.email && String(customerRow.email).trim());
+          useN8n = customerHasEmail;
+        }
+        console.log('[ccApi:createTicket:debug]', {
+          useN8n,
+          normalizedSourceChannel,
+          assignedMemberSet: Boolean(assignedMember),
+          hasN8nUrl: Boolean(n8nWebhookUrl),
+          hasN8nSecret: Boolean(process.env.N8N_APP_TICKET_SECRET),
+          customerHasEmail,
+        });
+
         let lastError = null;
         for (let attempt = 0; attempt < 3; attempt++) {
           const ticketNumber = generateCollisionSafeTicketNumber();
@@ -1225,7 +1247,9 @@ export async function runCcAction(payload = {}) {
               source_channel: normalizedSourceChannel,
               created_by_type: 'agent',
               // ...sla,
-              custom_fields: input.custom_fields || {},
+              custom_fields: useN8n
+                ? { ...(input.custom_fields || {}), flow_processed: true }
+                : (input.custom_fields || {}),
             })
             .select(TICKET_WITH_RELATIONS)
             .single();
@@ -1271,11 +1295,35 @@ export async function runCcAction(payload = {}) {
 
             // Automatic pipeline: AI analysis -> auto-assign (if unassigned) -> auto-escalate if flagged.
             let finalTicket = data;
-            try {
-              const flow = await processNewTicketFlow(client, organisationId, data.id);
-              if (flow.ticket) finalTicket = flow.ticket;
-            } catch (flowErr) {
-              console.warn('[ccApi:createTicket] processNewTicket failed:', flowErr?.message || flowErr);
+            let n8nHandled = false;
+            if (useN8n) {
+              try {
+                const resp = await fetch(n8nWebhookUrl, {
+                  method: 'POST',
+                  headers: {
+                    'Content-Type': 'application/json',
+                    'x-app-secret': process.env.N8N_APP_TICKET_SECRET || '',
+                  },
+                  body: JSON.stringify({ ticket_id: data.id, organisation_id: organisationId }),
+                  signal: AbortSignal.timeout(5000),
+                });
+                console.log('[ccApi:createTicket:debug] n8n fetch status:', resp.status);
+                if (resp.ok) {
+                  n8nHandled = true;
+                } else {
+                  console.warn(`[ccApi:createTicket] n8n webhook returned ${resp.status}`);
+                }
+              } catch (n8nErr) {
+                console.warn('[ccApi:createTicket] n8n webhook failed:', n8nErr?.message || n8nErr);
+              }
+            }
+            if (!n8nHandled) {
+              try {
+                const flow = await processNewTicketFlow(client, organisationId, data.id);
+                if (flow.ticket) finalTicket = flow.ticket;
+              } catch (flowErr) {
+                console.warn('[ccApi:createTicket] processNewTicket failed:', flowErr?.message || flowErr);
+              }
             }
             return { success: true, data: finalTicket };
           }
@@ -1747,76 +1795,47 @@ export async function runCcAction(payload = {}) {
             throw new Error('Approved reply content cannot be empty.');
           }
 
-          // Retrieve associated ticket (ensuring same organisation)
-          let ticket = null;
-          if (existingDraft.ticket_id) {
-            const { data: tData, error: tErr } = await client
-              .from('cc_tickets')
-              .select('id, ticket_number, customer_id, source_channel, organisation_id')
-              .eq('id', existingDraft.ticket_id)
+          const baseWebhookUrl = process.env.N8N_KB_DRAFT_WEBHOOK_URL;
+          console.log('[updateKbDraftReplyStatus] N8N_KB_DRAFT_WEBHOOK_URL loaded:', Boolean(baseWebhookUrl));
+          if (!baseWebhookUrl) {
+            throw new Error('N8N_KB_DRAFT_WEBHOOK_URL is not configured in environment.');
+          }
+          const webhookUrl = `${baseWebhookUrl}?action=${encodeURIComponent('approve')}&draftId=${encodeURIComponent(existingDraft.id)}`;
+
+          if (
+            typeof payload.draftAnswer === 'string' &&
+            approvedReply !== (existingDraft.draft_answer || '').trim()
+          ) {
+            const { error: saveDraftErr } = await client
+              .from('cc_kb_draft_replies')
+              .update({ draft_answer: approvedReply })
               .eq('organisation_id', organisationId)
-              .maybeSingle();
-            if (tErr) throw new Error(tErr.message);
-            if (!tData) {
-              throw new Error('Associated ticket not found for this organisation.');
-            }
-            ticket = tData;
+              .eq('id', payload.draftId);
+            if (saveDraftErr) throw new Error(saveDraftErr.message);
           }
-
-          // Retrieve associated customer (ensuring same organisation)
-          const customerId = ticket?.customer_id || existingDraft.customer_id || null;
-          let customer = null;
-          if (customerId) {
-            const { data: cData, error: cErr } = await client
-              .from('cc_customers')
-              .select('id, full_name, email, phone, organisation_id')
-              .eq('id', customerId)
-              .eq('organisation_id', organisationId)
-              .maybeSingle();
-            if (cErr) throw new Error(cErr.message);
-            customer = cData;
-          }
-
-          const channel = (existingDraft.channel || ticket?.source_channel || 'email').toLowerCase();
-          if (channel === 'email' && !customer?.email) {
-            throw new Error('Customer email is missing; cannot send email reply.');
-          }
-          if (channel === 'whatsapp' && !customer?.phone) {
-            throw new Error('Customer phone number is missing; cannot send WhatsApp reply.');
-          }
-
-          const webhookUrl =
-            process.env.N8N_KB_DRAFT_WEBHOOK_URL ||
-            'https://n8n.srv1711190.hstgr.cloud/webhook/kb-draft-review-v2';
-
-          const webhookPayload = {
-            ticket_id: ticket?.id || existingDraft.ticket_id || null,
-            ticket_number: ticket?.ticket_number || null,
-            organisation_id: organisationId,
-            customer_id: customer?.id || customerId,
-            customer_name: customer?.full_name || null,
-            customer_email: customer?.email || null,
-            customer_phone: customer?.phone || null,
-            channel,
-            approved_reply: approvedReply,
-            draft_reply_id: existingDraft.id,
-            agent_id: payload.agentId || null,
-          };
 
           let webhookOk = false;
           let webhookErrorMsg = 'Failed to send reply via n8n webhook.';
           try {
             const res = await fetch(webhookUrl, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(webhookPayload),
+              method: 'GET',
               signal: AbortSignal.timeout(15000),
             });
-            if (res.ok) {
+            const bodyText = await res.text().catch(() => '');
+            const hasResponseRecorded = bodyText.includes('Response Recorded');
+            const hasLinkExpired = bodyText.includes('Link Expired');
+            console.log('[updateKbDraftReplyStatus] webhook status:', res.status, {
+              responseRecorded: hasResponseRecorded,
+              linkExpired: hasLinkExpired,
+            });
+            if (!res.ok) {
+              webhookErrorMsg = `Webhook returned HTTP ${res.status}${bodyText ? `: ${bodyText.slice(0, 200)}` : ''}`;
+            } else if (hasLinkExpired) {
+              webhookErrorMsg = 'This draft was already actioned or is no longer pending';
+            } else if (hasResponseRecorded) {
               webhookOk = true;
             } else {
-              const errText = await res.text().catch(() => '');
-              webhookErrorMsg = `Webhook returned HTTP ${res.status}${errText ? `: ${errText.slice(0, 200)}` : ''}`;
+              webhookErrorMsg = `Unexpected response from n8n webhook${bodyText ? `: ${bodyText.slice(0, 200)}` : '.'}`;
             }
           } catch (err) {
             webhookErrorMsg =
@@ -1826,33 +1845,16 @@ export async function runCcAction(payload = {}) {
           }
 
           if (!webhookOk) {
-            await client
-              .from('cc_kb_draft_replies')
-              .update({
-                status: 'failed',
-                review_note: payload.reviewNote ?? null,
-                reviewed_at: now,
-                draft_answer: approvedReply,
-              })
-              .eq('organisation_id', organisationId)
-              .eq('id', payload.draftId);
             throw new Error(webhookErrorMsg);
           }
 
-          const { data, error } = await client
+          const { data: latestDraft } = await client
             .from('cc_kb_draft_replies')
-            .update({
-              status: 'sent',
-              review_note: payload.reviewNote ?? null,
-              reviewed_at: now,
-              draft_answer: approvedReply,
-            })
+            .select('*')
             .eq('organisation_id', organisationId)
             .eq('id', payload.draftId)
-            .select('*')
-            .single();
-          if (error) throw new Error(error.message);
-          return { success: true, data };
+            .maybeSingle();
+          return { success: true, data: latestDraft || existingDraft };
         }
 
         const updatePayload = {

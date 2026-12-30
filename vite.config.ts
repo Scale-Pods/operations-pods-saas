@@ -82,7 +82,10 @@ export default defineConfig(({ mode }) => {
     'WHATSAPP_META_CONFIG_ID',
     'WHATSAPP_META_APP_SECRET',
     'WHATSAPP_META_GRAPH_VERSION',
-    'WHATSAPP_VERIFY_TOKEN'
+    'WHATSAPP_VERIFY_TOKEN',
+    'N8N_APP_TICKET_WEBHOOK_URL',
+    'N8N_APP_TICKET_SECRET',
+    'N8N_KB_DRAFT_WEBHOOK_URL'
   ]) {
     if (env[key] && !process.env[key]) {
       process.env[key] = env[key];
