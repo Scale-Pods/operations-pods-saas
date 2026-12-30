@@ -90,7 +90,7 @@ export const AuditExtractionMonitor: React.FC<AuditExtractionMonitorProps> = ({
         const activeStage = Math.min(stages.length - 1, Math.floor(elapsedSec / 2));
 
         return (
-          <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="fixed inset-0 !m-0 z-[70] bg-slate-950/75 backdrop-blur-md flex items-center justify-center p-4">
             <div className="liquid-glass w-full max-w-lg rounded-2xl border border-cyan-500/30 p-6 space-y-5 shadow-2xl">
               <div className="flex items-start gap-4">
                 <div className="relative flex items-center justify-center w-14 h-14 shrink-0">

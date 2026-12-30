@@ -115,7 +115,7 @@ export const AuditDocumentPreview: React.FC<AuditDocumentPreviewProps> = ({
       {renderContent(false)}
 
       {expanded && (
-        <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 !m-0 z-[70] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="liquid-glass w-full max-w-5xl rounded-2xl border border-[var(--line-strong)] p-4 space-y-3">
             <div className="flex items-center justify-between gap-3 border-b border-[var(--line)] pb-2">
               <span className="text-sm font-semibold text-white truncate">{fileName}</span>

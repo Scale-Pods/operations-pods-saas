@@ -585,25 +585,30 @@ export const AuditWhatsappSection: React.FC<AuditWhatsappSectionProps> = ({
             {!statusData?.recent_messages?.length ? (
               <p className="text-[11px] text-slate-400">No WhatsApp alerts logged for this workspace yet.</p>
             ) : (
-              <div className="max-h-28 overflow-y-auto space-y-1.5 pr-1">
+              <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1">
                 {statusData.recent_messages.slice(0, 8).map((m) => (
-                  <div key={m.id} className="flex items-center justify-between gap-2 text-[11px] border-b border-[var(--line)] pb-1">
-                    <div className="min-w-0 truncate">
-                      <span className="font-mono text-slate-200">{m.recipient_phone}</span>
-                      <span className="text-slate-400 ml-1.5">· {m.direction === 'inbound' ? 'Inbound' : 'Outbound'}</span>
+                  <div key={m.id} className="text-[11px] border-b border-[var(--line)] pb-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0 truncate">
+                        <span className="font-mono text-slate-200">{m.recipient_phone}</span>
+                        <span className="text-slate-400 ml-1.5">· {m.direction === 'inbound' ? 'Inbound' : 'Outbound'}</span>
+                      </div>
+                      <span
+                        title={m.error_detail || m.provider_message_id || ''}
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase shrink-0 ${
+                          m.delivery_state === 'read' || m.delivery_state === 'delivered' || m.delivery_state === 'received'
+                            ? 'bg-emerald-500/15 text-emerald-300'
+                            : m.delivery_state === 'failed'
+                              ? 'bg-rose-500/15 text-rose-300'
+                              : 'bg-cyan-500/15 text-cyan-300'
+                        }`}
+                      >
+                        {m.delivery_state}
+                      </span>
                     </div>
-                    <span
-                      title={m.error_detail || m.provider_message_id || ''}
-                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase shrink-0 ${
-                        m.delivery_state === 'read' || m.delivery_state === 'delivered' || m.delivery_state === 'received'
-                          ? 'bg-emerald-500/15 text-emerald-300'
-                          : m.delivery_state === 'failed'
-                            ? 'bg-rose-500/15 text-rose-300'
-                            : 'bg-cyan-500/15 text-cyan-300'
-                      }`}
-                    >
-                      {m.delivery_state}
-                    </span>
+                    {m.error_detail && (
+                      <p className="text-[10px] text-rose-300/90 break-words mt-0.5">{m.error_detail}</p>
+                    )}
                   </div>
                 ))}
               </div>

@@ -8,6 +8,8 @@ import {
   Menu,
   Moon,
   PackageCheck,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   Receipt,
   RefreshCw,
@@ -95,6 +97,24 @@ interface AuditAppProps {
 export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
   const { theme, toggleTheme } = useCrrTheme();
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [desktopSidebarOpen, setDesktopSidebarOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('p3_sidebar_open') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const toggleDesktopSidebar = () => {
+    setDesktopSidebarOpen((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('p3_sidebar_open', String(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  };
   const [activeTab, setActiveTab] = useState<AuditTab>('dashboard');
   const [globalSearch, setGlobalSearch] = useState('');
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -426,14 +446,14 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
   const quotaRemainPct = quota.pool_limit > 0 ? Math.max(0, Math.min(100, Math.round((quota.remaining / quota.pool_limit) * 100))) : 0;
 
   return (
-    <div className="p3-shell lg:pl-[284px] relative">
-      {sidebarOpen && <div onClick={() => setSidebarOpen(false)} className="fixed inset-0 z-40 bg-[rgba(2,6,23,0.62)] backdrop-blur-sm lg:hidden" />}
+    <div className={`p3-shell relative transition-[padding] duration-200 ${desktopSidebarOpen ? 'lg:pl-[284px]' : 'lg:pl-0'}`}>
+      {sidebarOpen && <div onClick={() => setSidebarOpen(false)} className="fixed inset-0 z-30 bg-[rgba(2,6,23,0.62)] backdrop-blur-sm lg:hidden" />}
 
       <aside
         aria-label="P3 navigation"
-        className={`p3-sidebar fixed inset-y-0 left-0 z-50 w-[284px] flex flex-col px-[18px] pt-6 pb-4 gap-5 overflow-y-auto transition-transform duration-200 lg:translate-x-0 ${
-          sidebarOpen ? 'translate-x-0' : '-translate-x-full invisible lg:visible'
-        }`}
+        className={`p3-sidebar fixed inset-y-0 left-0 z-40 w-[284px] flex flex-col px-[18px] pt-6 pb-4 gap-5 overflow-y-auto transition-transform duration-200 ${
+          sidebarOpen ? 'translate-x-0' : '-translate-x-full invisible'
+        } ${desktopSidebarOpen ? 'lg:translate-x-0 lg:visible' : 'lg:-translate-x-full lg:invisible'}`}
       >
         <div className="flex items-center justify-between px-1.5">
           <div className="flex items-center gap-3 min-w-0">
@@ -447,8 +467,18 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
               <p className="text-[10px] font-semibold tracking-[0.14em] text-[#5b76aa] uppercase">Audit Intelligence</p>
             </div>
           </div>
-          <button type="button" onClick={() => setSidebarOpen(false)} className="p-1.5 text-slate-400 hover:text-white lg:hidden">
-            <X className="w-4 h-4" />
+          <button
+            type="button"
+            title="Close navigation sidebar"
+            aria-label="Close navigation sidebar"
+            onClick={() => {
+              setSidebarOpen(false);
+              if (window.innerWidth >= 1024) toggleDesktopSidebar();
+            }}
+            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-[var(--p3-hov)]"
+          >
+            <PanelLeftClose className="w-4 h-4 hidden lg:block" />
+            <X className="w-4 h-4 lg:hidden" />
           </button>
         </div>
 
@@ -554,8 +584,22 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
       {/* Sticky Top Bar */}
       <header className="p3-topbar h-[76px] px-4 lg:px-9 grid grid-cols-[1fr_auto] md:grid-cols-[1fr_minmax(240px,440px)_1fr] items-center gap-4">
         <div className="flex items-center gap-3 min-w-0">
-          <button type="button" onClick={() => setSidebarOpen(true)} className="p-2 text-slate-300 hover:text-white lg:hidden">
-            <Menu className="w-5 h-5" />
+          <button
+            type="button"
+            onClick={() => setSidebarOpen(true)}
+            aria-label="Open navigation sidebar"
+            className="btn-secondary w-9 h-9 rounded-[11px] grid place-items-center lg:hidden shrink-0"
+          >
+            <Menu className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={toggleDesktopSidebar}
+            title={desktopSidebarOpen ? 'Collapse navigation sidebar' : 'Expand navigation sidebar'}
+            aria-label={desktopSidebarOpen ? 'Collapse navigation sidebar' : 'Expand navigation sidebar'}
+            className="hidden lg:grid btn-secondary w-9 h-9 rounded-[11px] place-items-center shrink-0"
+          >
+            {desktopSidebarOpen ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeftOpen className="w-4 h-4" />}
           </button>
           <div className="flex items-center gap-2 text-xs text-[#5b76aa] truncate">
             <span>Audit control</span>
@@ -686,7 +730,7 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
         </div>
       </header>
 
-      <main className="relative z-[1] max-w-[1480px] mx-auto px-4 lg:px-9 pt-7 pb-14 space-y-5">
+      <main className="relative max-w-[1480px] mx-auto px-4 lg:px-9 pt-7 pb-14 space-y-5">
         {/* Page Heading Bar */}
         {!selectedRunDetail && (
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-1">

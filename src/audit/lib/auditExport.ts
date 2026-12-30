@@ -4,6 +4,8 @@ import type {
   AuditDocumentRecord,
   AuditException,
   AuditGstRecord,
+  AuditMasterItem,
+  AuditMasterParty,
   AuditRun
 } from '../types';
 
@@ -167,4 +169,77 @@ export function exportGstRecordsCsv(records: AuditGstRecord[]) {
     r.created_at
   ]);
   downloadBlob(`p3-gst-reconciliation-${new Date().toISOString().slice(0, 10)}.csv`, toCsv(headers, rows), 'text/csv;charset=utf-8');
+}
+
+export async function exportMasterPartiesFile(
+  parties: AuditMasterParty[],
+  format: 'csv' | 'xlsx',
+  filterLabel = 'all'
+) {
+  const headers = [
+    'canonical_name',
+    'party_type',
+    'approval_status',
+    'tax_id',
+    'contact_email',
+    'whatsapp_phone',
+    'party_code',
+    'payment_terms',
+    'aliases'
+  ];
+  const rows = parties.map((p) => [
+    p.canonical_name || '',
+    p.party_type || 'vendor',
+    p.is_approved === false ? 'Unapproved' : 'Approved',
+    p.tax_id || '',
+    String(p.custom_fields?.contact_email || ''),
+    String(p.custom_fields?.whatsapp_phone || ''),
+    p.party_code || '',
+    p.payment_terms || '',
+    (p.aliases || []).join('; ')
+  ]);
+  const stamp = new Date().toISOString().slice(0, 10);
+  const safeFilter = filterLabel.replace(/[^a-z0-9_-]/gi, '').toLowerCase() || 'all';
+  if (format === 'xlsx') {
+    const XLSX = await import('xlsx');
+    const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Parties');
+    XLSX.writeFile(wb, `p3-parties-${safeFilter}-${stamp}.xlsx`);
+    return;
+  }
+  downloadBlob(`p3-parties-${safeFilter}-${stamp}.csv`, toCsv(headers, rows), 'text/csv;charset=utf-8');
+}
+
+export async function exportMasterItemsFile(items: AuditMasterItem[], format: 'csv' | 'xlsx') {
+  const headers = [
+    'item_code',
+    'canonical_name',
+    'classification_code',
+    'default_unit',
+    'min_rate',
+    'max_rate',
+    'currency',
+    'aliases'
+  ];
+  const rows = items.map((it) => [
+    it.item_code || '',
+    it.canonical_name || '',
+    it.classification_code || '',
+    it.default_unit || 'KG',
+    it.min_rate ?? '',
+    it.max_rate ?? '',
+    it.currency || 'INR',
+    (it.aliases || []).join('; ')
+  ]);
+  const stamp = new Date().toISOString().slice(0, 10);
+  if (format === 'xlsx') {
+    const XLSX = await import('xlsx');
+    const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Items');
+    XLSX.writeFile(wb, `p3-items-${stamp}.xlsx`);
+    return;
+  }
+  downloadBlob(`p3-items-${stamp}.csv`, toCsv(headers, rows), 'text/csv;charset=utf-8');
 }

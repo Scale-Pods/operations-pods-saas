@@ -1,5 +1,5 @@
-import React, { useRef, useState } from 'react';
-import { Building2, Download, Loader2, Pencil, Plus, Save, Sliders, Trash2, Upload, X } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import { Building2, Download, List, Loader2, Plus, Save, Sliders, Trash2, Upload } from 'lucide-react';
 import {
   buildItemsFromRows,
   buildPartiesFromRows,
@@ -9,6 +9,7 @@ import {
   type MasterSheetPreview
 } from '../lib/auditMasterImport';
 import { AuditMasterImportModal } from './AuditMasterImportModal';
+import { AuditMasterListModal } from './AuditMasterListModal';
 import { AuditWhatsappSection } from './AuditWhatsappSection';
 import type {
   AuditDocumentType,
@@ -69,12 +70,12 @@ export const AuditRulesSetupView: React.FC<AuditRulesSetupViewProps> = ({
   const [newPartyEmail, setNewPartyEmail] = useState('');
   const [newPartyWhatsapp, setNewPartyWhatsapp] = useState('');
   const [newPartyType, setNewPartyType] = useState<'vendor' | 'customer' | 'broker' | 'transporter'>('vendor');
-  const [editingPartyId, setEditingPartyId] = useState<string | null>(null);
+  const [newPartyApproved, setNewPartyApproved] = useState(true);
+  const [listModalMode, setListModalMode] = useState<'parties' | 'items' | null>(null);
   const [newItemCode, setNewItemCode] = useState('');
   const [newItemName, setNewItemName] = useState('');
   const [newItemMinRate, setNewItemMinRate] = useState('');
   const [newItemMaxRate, setNewItemMaxRate] = useState('');
-  const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [newDocName, setNewDocName] = useState('');
   const [newDocFlow, setNewDocFlow] = useState<'purchase' | 'sales'>('purchase');
   const [topupCeiling, setTopupCeiling] = useState(
@@ -206,32 +207,33 @@ export const AuditRulesSetupView: React.FC<AuditRulesSetupViewProps> = ({
     }
   };
 
+  const approvedPartyCount = useMemo(() => masterParties.filter((p) => p.is_approved !== false).length, [masterParties]);
+  const unapprovedPartyCount = useMemo(() => masterParties.filter((p) => p.is_approved === false).length, [masterParties]);
+
   const handleSaveParty = async () => {
     if (!newPartyName.trim()) return;
     await onSaveProfile({
       masterParties: [{
-        ...(editingPartyId ? { id: editingPartyId } : {}),
         party_type: newPartyType,
         canonical_name: newPartyName.trim(),
         tax_id: newPartyTax.trim(),
         contact_email: newPartyEmail.trim(),
         whatsapp_phone: newPartyWhatsapp.trim(),
         aliases: [],
-        is_approved: true
+        is_approved: newPartyApproved
       }]
     });
-    setEditingPartyId(null);
     setNewPartyName('');
     setNewPartyTax('');
     setNewPartyEmail('');
     setNewPartyWhatsapp('');
+    setNewPartyApproved(true);
   };
 
   const handleSaveItem = async () => {
     if (!newItemCode.trim() || !newItemName.trim()) return;
     await onSaveProfile({
       masterItems: [{
-        ...(editingItemId ? { id: editingItemId } : {}),
         item_code: newItemCode.trim(),
         canonical_name: newItemName.trim(),
         min_rate: newItemMinRate !== '' ? Number(newItemMinRate) : null,
@@ -240,7 +242,6 @@ export const AuditRulesSetupView: React.FC<AuditRulesSetupViewProps> = ({
         currency: 'INR'
       }]
     });
-    setEditingItemId(null);
     setNewItemCode('');
     setNewItemName('');
     setNewItemMinRate('');
@@ -439,12 +440,24 @@ export const AuditRulesSetupView: React.FC<AuditRulesSetupViewProps> = ({
 
         <div className="liquid-glass rounded-xl p-4 space-y-3">
           <div className="flex items-center justify-between gap-2 flex-wrap">
-            <h3 className="text-sm font-semibold text-white">Approved Parties ({masterParties.length})</h3>
-            <div className="flex items-center gap-1.5">
+            <div>
+              <h3 className="text-sm font-semibold text-white">Parties Directory ({masterParties.length})</h3>
+              <p className="text-[11px] text-slate-400">
+                {approvedPartyCount} Approved · {unapprovedPartyCount} Unapproved
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                onClick={() => setListModalMode('parties')}
+                className="btn-secondary px-2.5 py-1 rounded text-[11px] inline-flex items-center gap-1"
+              >
+                <List className="w-3.5 h-3.5" /> Open List ({masterParties.length})
+              </button>
               <button
                 type="button"
                 onClick={downloadPartiesTemplateCsv}
-                title="Download CSV template"
+                title="Download CSV upload template"
                 className="btn-ghost px-2 py-1 rounded text-[10px] text-slate-300 inline-flex items-center gap-1"
               >
                 <Download className="w-3 h-3" /> Template
@@ -467,56 +480,13 @@ export const AuditRulesSetupView: React.FC<AuditRulesSetupViewProps> = ({
               />
             </div>
           </div>
+
           {partyImportMsg && (
             <p className={`text-[11px] rounded px-2 py-1 border ${partyImportMsg.ok ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200' : 'bg-rose-500/10 border-rose-500/30 text-rose-200'}`}>
               {partyImportMsg.text}
             </p>
           )}
-          <div className="max-h-44 overflow-y-auto space-y-1">
-            {masterParties.map((p, i) => (
-              <div key={p.id || i} className="flex items-center justify-between gap-2 py-1 border-b border-[var(--line)]">
-                <div className="min-w-0">
-                  <span className="text-slate-200 truncate block">{p.canonical_name}</span>
-                  {(p.custom_fields?.contact_email || p.custom_fields?.whatsapp_phone) && (
-                    <span className="text-[10px] text-slate-400 truncate block">
-                      {[p.custom_fields?.contact_email, p.custom_fields?.whatsapp_phone].filter(Boolean).join(' · ')}
-                    </span>
-                  )}
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <span className="text-[10px] font-mono text-slate-400">{p.tax_id || p.party_type}</span>
-                  {p.id && (
-                    <>
-                      <button
-                        type="button"
-                        title="Edit party"
-                        onClick={() => {
-                          setEditingPartyId(p.id || null);
-                          setNewPartyName(p.canonical_name);
-                          setNewPartyTax(p.tax_id || '');
-                          setNewPartyEmail(String(p.custom_fields?.contact_email || ''));
-                          setNewPartyWhatsapp(String(p.custom_fields?.whatsapp_phone || ''));
-                          setNewPartyType(p.party_type);
-                        }}
-                        className="text-slate-400 hover:text-cyan-300"
-                      >
-                        <Pencil className="w-3 h-3" />
-                      </button>
-                      <button
-                        type="button"
-                        title="Delete party"
-                        onClick={() => onSaveProfile({ deleteMasterPartyIds: [p.id] })}
-                        className="text-slate-400 hover:text-rose-400"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
-                    </>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-          <div className="space-y-1.5">
+          <div className="space-y-1.5 pt-1">
             <div className="flex gap-1.5">
               <input value={newPartyName} onChange={(e) => setNewPartyName(e.target.value)} placeholder="Party legal name" className="liquid-glass-input flex-1 rounded-lg px-2 py-1.5" />
               <select value={newPartyType} onChange={(e) => setNewPartyType(e.target.value as 'vendor' | 'customer' | 'broker' | 'transporter')} className="liquid-glass-input rounded-lg px-2 py-1.5">
@@ -530,39 +500,44 @@ export const AuditRulesSetupView: React.FC<AuditRulesSetupViewProps> = ({
               <input value={newPartyEmail} onChange={(e) => setNewPartyEmail(e.target.value)} placeholder="Contact Email (for rejection alerts)" className="liquid-glass-input flex-1 rounded-lg px-2 py-1.5" />
               <input value={newPartyWhatsapp} onChange={(e) => setNewPartyWhatsapp(e.target.value)} placeholder="WhatsApp (+91...)" className="liquid-glass-input flex-1 rounded-lg px-2 py-1.5 font-mono" />
             </div>
-            <div className="flex gap-1.5">
+            <div className="flex items-center gap-1.5">
               <input value={newPartyTax} onChange={(e) => setNewPartyTax(e.target.value)} placeholder="Tax ID / GSTIN" className="liquid-glass-input flex-1 rounded-lg px-2 py-1.5 font-mono" />
-              <button type="button" onClick={handleSaveParty} className="btn-secondary px-3 rounded-lg">
-                {editingPartyId ? 'Save' : 'Add'}
+              <label className="inline-flex items-center gap-1 text-[10.5px] text-slate-300 px-1.5 cursor-pointer shrink-0">
+                <input
+                  type="checkbox"
+                  checked={newPartyApproved}
+                  onChange={(e) => setNewPartyApproved(e.target.checked)}
+                  className="rounded border-slate-500"
+                />
+                Approved
+              </label>
+              <button type="button" onClick={handleSaveParty} className="btn-secondary px-3 py-1.5 rounded-lg">
+                Add
               </button>
-              {editingPartyId && (
-                <button
-                  type="button"
-                  title="Cancel edit"
-                  onClick={() => {
-                    setEditingPartyId(null);
-                    setNewPartyName('');
-                    setNewPartyTax('');
-                    setNewPartyEmail('');
-                    setNewPartyWhatsapp('');
-                  }}
-                  className="btn-ghost px-2 rounded-lg text-slate-400"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
             </div>
           </div>
         </div>
 
         <div className="liquid-glass rounded-xl p-4 space-y-3">
           <div className="flex items-center justify-between gap-2 flex-wrap">
-            <h3 className="text-sm font-semibold text-white">Items & Rate Bounds ({masterItems.length})</h3>
-            <div className="flex items-center gap-1.5">
+            <div>
+              <h3 className="text-sm font-semibold text-white">Items & Rate Bounds ({masterItems.length})</h3>
+              <p className="text-[11px] text-slate-400">
+                {masterItems.length} item{masterItems.length === 1 ? '' : 's'} configured
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                onClick={() => setListModalMode('items')}
+                className="btn-secondary px-2.5 py-1 rounded text-[11px] inline-flex items-center gap-1"
+              >
+                <List className="w-3.5 h-3.5" /> Open List ({masterItems.length})
+              </button>
               <button
                 type="button"
                 onClick={downloadItemsTemplateCsv}
-                title="Download CSV template"
+                title="Download CSV upload template"
                 className="btn-ghost px-2 py-1 rounded text-[10px] text-slate-300 inline-flex items-center gap-1"
               >
                 <Download className="w-3 h-3" /> Template
@@ -590,43 +565,7 @@ export const AuditRulesSetupView: React.FC<AuditRulesSetupViewProps> = ({
               {itemImportMsg.text}
             </p>
           )}
-          <div className="max-h-44 overflow-y-auto space-y-1">
-            {masterItems.map((it, i) => (
-              <div key={it.id || i} className="flex items-center justify-between gap-2 py-1 border-b border-[var(--line)]">
-                <span className="text-slate-200 truncate">{it.canonical_name}</span>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <span className="text-[10px] font-mono text-slate-400">{it.min_rate ?? '—'}–{it.max_rate ?? '—'}</span>
-                  {it.id && (
-                    <>
-                      <button
-                        type="button"
-                        title="Edit item"
-                        onClick={() => {
-                          setEditingItemId(it.id || null);
-                          setNewItemCode(it.item_code);
-                          setNewItemName(it.canonical_name);
-                          setNewItemMinRate(it.min_rate !== null && it.min_rate !== undefined ? String(it.min_rate) : '');
-                          setNewItemMaxRate(it.max_rate !== null && it.max_rate !== undefined ? String(it.max_rate) : '');
-                        }}
-                        className="text-slate-400 hover:text-cyan-300"
-                      >
-                        <Pencil className="w-3 h-3" />
-                      </button>
-                      <button
-                        type="button"
-                        title="Delete item"
-                        onClick={() => onSaveProfile({ deleteMasterItemIds: [it.id] })}
-                        className="text-slate-400 hover:text-rose-400"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
-                    </>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-          <div className="space-y-1.5">
+          <div className="space-y-1.5 pt-1">
             <div className="flex gap-1.5">
               <input value={newItemCode} onChange={(e) => setNewItemCode(e.target.value)} placeholder="SKU / Code" className="liquid-glass-input w-24 rounded-lg px-2 py-1.5 font-mono" />
               <input value={newItemName} onChange={(e) => setNewItemName(e.target.value)} placeholder="Item name" className="liquid-glass-input flex-1 rounded-lg px-2 py-1.5" />
@@ -635,24 +574,8 @@ export const AuditRulesSetupView: React.FC<AuditRulesSetupViewProps> = ({
               <input type="number" value={newItemMinRate} onChange={(e) => setNewItemMinRate(e.target.value)} placeholder="Min rate" className="liquid-glass-input w-24 rounded-lg px-2 py-1.5" />
               <input type="number" value={newItemMaxRate} onChange={(e) => setNewItemMaxRate(e.target.value)} placeholder="Max rate" className="liquid-glass-input w-24 rounded-lg px-2 py-1.5" />
               <button type="button" onClick={handleSaveItem} className="btn-secondary flex-1 rounded-lg">
-                {editingItemId ? 'Save' : 'Add Item'}
+                Add Item
               </button>
-              {editingItemId && (
-                <button
-                  type="button"
-                  title="Cancel edit"
-                  onClick={() => {
-                    setEditingItemId(null);
-                    setNewItemCode('');
-                    setNewItemName('');
-                    setNewItemMinRate('');
-                    setNewItemMaxRate('');
-                  }}
-                  className="btn-ghost px-2 rounded-lg text-slate-400"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
             </div>
           </div>
         </div>
@@ -673,6 +596,16 @@ export const AuditRulesSetupView: React.FC<AuditRulesSetupViewProps> = ({
           }
           onCancel={() => setImportPreview(null)}
           onConfirm={handleConfirmMasterImport}
+        />
+      )}
+
+      {listModalMode && (
+        <AuditMasterListModal
+          mode={listModalMode}
+          parties={masterParties}
+          items={masterItems}
+          onClose={() => setListModalMode(null)}
+          onSaveProfile={onSaveProfile}
         />
       )}
     </div>
