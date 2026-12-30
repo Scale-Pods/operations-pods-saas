@@ -95,7 +95,7 @@ export const P3_WHATSAPP_TEMPLATES = [
     components: [
       {
         type: 'BODY',
-        text: 'Hello {{1}}, your {{2}} audit {{3}} status is now {{4}}. {{5}}',
+        text: 'Hello {{1}}, your {{2}} audit {{3}} status is now {{4}}. Details: {{5}}. Open your portal to review.',
         example: {
           body_text: [
             [
@@ -103,7 +103,7 @@ export const P3_WHATSAPP_TEMPLATES = [
               'Purchase',
               'PUR-01',
               'APPROVED',
-              'Verification complete — ready for processing.'
+              'Verification complete and ready for processing'
             ]
           ]
         }
@@ -168,7 +168,9 @@ async function fetchGraphJson(url, options = {}) {
     const response = await fetchFn(url, { ...options, signal: controller.signal });
     const data = await response.json().catch(() => ({}));
     if (!response.ok || data?.error) {
-      const msg = data?.error?.message || `Meta Graph API error (${response.status})`;
+      const baseMsg = data?.error?.message || `Meta Graph API error (${response.status})`;
+      const detailMsg = data?.error?.error_user_msg || '';
+      const msg = detailMsg && detailMsg !== baseMsg ? `${baseMsg} — ${detailMsg}` : baseMsg;
       const err = new Error(msg);
       err.statusCode = response.status >= 400 && response.status < 500 ? response.status : 502;
       err.metaCode = data?.error?.code;

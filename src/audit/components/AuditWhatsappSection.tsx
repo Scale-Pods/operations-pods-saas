@@ -289,13 +289,24 @@ export const AuditWhatsappSection: React.FC<AuditWhatsappSectionProps> = ({
 
   const handleSyncTemplates = async () => {
     setErrorMsg('');
+    setSuccessMsg('');
     setSyncingTpl(true);
     try {
       const res = await syncWhatsappTemplates(orgId, orgSlug, true);
       if (!res.success) {
         setErrorMsg(res.error || 'Failed to sync Meta templates.');
       } else {
-        setSuccessMsg(`Synced ${res.templates?.length || 0} Meta template(s).`);
+        const list = res.templates || [];
+        const errored = list.filter((t) => String(t.status || '').toUpperCase() === 'ERROR' || String(t.status || '').toUpperCase() === 'REJECTED');
+        if (errored.length > 0) {
+          setErrorMsg(
+            errored
+              .map((t) => `${t.name}: ${t.error || t.reason || t.status}`)
+              .join(' · ')
+          );
+        } else {
+          setSuccessMsg(`Synced ${list.length} Meta template(s).`);
+        }
         await loadAll();
       }
     } finally {
@@ -503,13 +514,23 @@ export const AuditWhatsappSection: React.FC<AuditWhatsappSectionProps> = ({
                 No templates synced yet. Click <strong>Sync / Provision</strong> to register <code className="font-mono">p3_audit_rejected</code>.
               </p>
             ) : (
-              <div className="space-y-1.5 max-h-28 overflow-y-auto pr-1">
+              <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
                 {templates.map((t) => (
-                  <div key={t.name} className="flex items-center justify-between gap-2 text-[11px]">
-                    <span className="font-mono text-slate-200 truncate">{t.name}</span>
-                    <span className={`px-2 py-0.5 rounded border text-[10px] font-bold uppercase ${templateBadgeClass(t.status)}`}>
-                      {t.status}
-                    </span>
+                  <div key={t.name} className="space-y-0.5 text-[11px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-slate-200 truncate">{t.name}</span>
+                      <span
+                        title={t.error || t.reason || ''}
+                        className={`px-2 py-0.5 rounded border text-[10px] font-bold uppercase shrink-0 ${templateBadgeClass(t.status)}`}
+                      >
+                        {t.status}
+                      </span>
+                    </div>
+                    {(t.error || t.reason) && (
+                      <p className="text-[10px] text-rose-300/90 break-words">
+                        {t.error || t.reason}
+                      </p>
+                    )}
                   </div>
                 ))}
               </div>
