@@ -224,6 +224,7 @@ test('auditWhatsapp: plan gating allows growth & enterprise, embedded signup enc
   setWhatsappSupabaseClient(fakeDb);
   setAuditSupabaseClient(fakeDb);
 
+  let metaTemplatesState = [];
   const mockFetch = async (url, opts = {}) => {
     const u = String(url);
     const parsedBody = typeof opts.body === 'string' ? JSON.parse(opts.body) : opts.body || null;
@@ -239,10 +240,25 @@ test('auditWhatsapp: plan gating allows growth & enterprise, embedded signup enc
       return new Response(JSON.stringify({ success: true }), { status: 200 });
     }
     if (u.includes('/message_templates') && (opts.method || 'GET') === 'GET') {
-      return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      return new Response(JSON.stringify({ data: metaTemplatesState }), { status: 200 });
     }
     if (u.includes('/message_templates') && opts.method === 'POST') {
-      return new Response(JSON.stringify({ id: `tpl-${parsedBody.name}`, status: 'APPROVED' }), { status: 200 });
+      const created = {
+        id: `tpl-${parsedBody.name}`,
+        name: parsedBody.name,
+        status: 'APPROVED',
+        category: parsedBody.category,
+        language: parsedBody.language
+      };
+      metaTemplatesState = [...metaTemplatesState.filter((t) => t.name !== created.name), created];
+      return new Response(JSON.stringify({ id: created.id, status: created.status }), { status: 200 });
+    }
+    if (u.includes('/tpl-') && opts.method === 'POST') {
+      const tplId = u.split('/').pop()?.split('?')[0];
+      metaTemplatesState = metaTemplatesState.map((t) =>
+        t.id === tplId ? { ...t, status: 'PENDING', rejected_reason: undefined } : t
+      );
+      return new Response(JSON.stringify({ success: true, id: tplId }), { status: 200 });
     }
     if (u.includes('/activities')) {
       return new Response(JSON.stringify({ data: [{ event_name: 'BILLING_ADDED', event_time: '2026-12-28T00:00:00Z' }] }), { status: 200 });
@@ -342,6 +358,11 @@ test('auditWhatsapp: plan gating allows growth & enterprise, embedded signup enc
     assert.equal(rejectRes.results[0].notification.whatsapp_direct.fallback_used, false);
     assert.equal(rejectRes.results[0].notification.whatsapp_direct.message_type, 'template');
 
+    const tplMsgCall = graphCalls.find((c) => c.url.includes('/messages') && c.body?.type === 'template');
+    assert.ok(tplMsgCall);
+    assert.equal(tplMsgCall.body.template.name, 'p3_audit_rejected');
+    assert.equal(tplMsgCall.body.template.components[0].parameters.length, 4);
+
     const sentWamid = rejectRes.results[0].notification.whatsapp_direct.wamid;
     const n8nCall = graphCalls.find((c) => c.url.includes('n8n.example.test'));
     assert.ok(n8nCall);
@@ -411,6 +432,46 @@ test('auditWhatsapp: plan gating allows growth & enterprise, embedded signup enc
     });
     assert.equal(openSend.sent, true);
     assert.equal(openSend.message_type, 'text');
+
+    // 6b. Live status sync detects Meta REJECTED template, blocks template send when 24h window is closed, and Sync/Provision auto-resubmits it
+    metaTemplatesState = metaTemplatesState.map((t) =>
+      t.name === 'p3_audit_rejected' ? { ...t, status: 'REJECTED', rejected_reason: 'TAG_CONTENT_MISMATCH' } : t
+    );
+
+    const statusSyncRes = makeMockRes();
+    await handleAuditWhatsappRequest(
+      { method: 'GET', url: `/api/audit/whatsapp/status?orgId=${encodeURIComponent(orgId)}` },
+      statusSyncRes,
+      '/api/audit/whatsapp/status'
+    );
+    assert.equal(statusSyncRes.statusCode, 200);
+    const rejectedSynced = statusSyncRes.json().integration.metadata.templates.find((t) => t.name === 'p3_audit_rejected');
+    assert.equal(rejectedSynced.status, 'REJECTED');
+    assert.equal(rejectedSynced.reason, 'TAG_CONTENT_MISMATCH');
+
+    const blockedTemplateSend = await sendAuditWhatsappMessage({
+      supabase: fakeDb,
+      orgId,
+      planTier: 'growth',
+      toPhone: '+919820099999',
+      templateName: 'p3_audit_rejected',
+      templateParams: ['Shree Steel', 'Purchase Audit', 'PA-2026-0001', 'Rejection #1: Quantity mismatch']
+    });
+    assert.equal(blockedTemplateSend.sent, false);
+    assert.equal(blockedTemplateSend.statusCode, 400);
+    assert.equal(blockedTemplateSend.code, 'template_blocked');
+
+    const resubmitRes = makeMockRes();
+    await handleAuditWhatsappRequest(
+      { method: 'POST', url: '/api/audit/whatsapp/templates', body: { orgId } },
+      resubmitRes,
+      '/api/audit/whatsapp/templates'
+    );
+    assert.equal(resubmitRes.statusCode, 200);
+    const editPostCall = graphCalls.find((c) => c.url.includes('/tpl-p3_audit_rejected') && c.method === 'POST');
+    assert.ok(editPostCall);
+    const resubmittedTpl = resubmitRes.json().templates.find((t) => t.name === 'p3_audit_rejected');
+    assert.equal(resubmittedTpl.status, 'PENDING');
 
     // 7. Disconnect removes tenant WABA and clears sender (no fallback)
     const delRes = makeMockRes();

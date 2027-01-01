@@ -72,16 +72,14 @@ export const P3_WHATSAPP_TEMPLATES = [
     components: [
       {
         type: 'BODY',
-        text: 'Hello {{1}}, your {{2}} audit documents for {{3}} were rejected (Rejection #{{4}}). Reason: {{5}}. Issues: {{6}}. Please submit corrected documents for re-verification.',
+        text: 'Hello {{1}}, your {{2}} document bundle for reference {{3}} requires correction. Review summary: {{4}}. Please send updated documents to our accounts team for re-verification.',
         example: {
           body_text: [
             [
               'ABC Steels Pvt Ltd',
               'Purchase',
               'PUR-01 (INV-2026-0042)',
-              '1',
-              'Quantity and GSTIN mismatch across invoice and PO',
-              'Quantity variance exceeded tolerance'
+              'Rejection #1 - Quantity variance on invoice vs PO'
             ]
           ]
         }
@@ -95,15 +93,13 @@ export const P3_WHATSAPP_TEMPLATES = [
     components: [
       {
         type: 'BODY',
-        text: 'Hello {{1}}, your {{2}} audit {{3}} status is now {{4}}. Details: {{5}}. Open your portal to review.',
+        text: 'Hello {{1}}, your document verification for reference {{2}} has been updated to {{3}}. Please check with our accounts team if any further action is required.',
         example: {
           body_text: [
             [
               'ABC Steels Pvt Ltd',
-              'Purchase',
               'PUR-01',
-              'APPROVED',
-              'Verification complete and ready for processing'
+              'Approved and ready for processing'
             ]
           ]
         }
@@ -221,31 +217,86 @@ async function resolveOrgAndPlan(supabase, { orgId, orgSlug }) {
   return { orgRow, planTier };
 }
 
+export async function fetchLiveWabaTemplates(wabaId, accessToken, graphVersion) {
+  if (!wabaId || !accessToken) return [];
+  const listRes = await fetchGraphJson(
+    `https://graph.facebook.com/${graphVersion}/${encodeURIComponent(wabaId)}/message_templates?fields=id,name,status,category,language,rejected_reason&limit=100`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  return Array.isArray(listRes?.data) ? listRes.data : [];
+}
+
 export async function provisionWhatsAppTemplates(wabaId, accessToken, graphVersion) {
   if (!wabaId || !accessToken) return [];
   const results = [];
   let existing = [];
   try {
-    const listRes = await fetchGraphJson(
-      `https://graph.facebook.com/${graphVersion}/${encodeURIComponent(wabaId)}/message_templates?fields=id,name,status,category,language&limit=100`,
-      { headers: { Authorization: `Bearer ${accessToken}` } }
-    );
-    existing = Array.isArray(listRes?.data) ? listRes.data : [];
+    existing = await fetchLiveWabaTemplates(wabaId, accessToken, graphVersion);
   } catch (err) {
     return [{ name: 'sync_error', status: 'ERROR', error: err?.message || 'Could not list templates' }];
   }
 
-  const byName = new Map(existing.map((t) => [String(t.name || '').toLowerCase(), t]));
-
   for (const tpl of P3_WHATSAPP_TEMPLATES) {
-    const hit = byName.get(tpl.name.toLowerCase());
+    const hit =
+      existing.find(
+        (t) =>
+          String(t.name || '').toLowerCase() === tpl.name.toLowerCase() &&
+          String(t.language || '').toLowerCase() === tpl.language.toLowerCase()
+      ) || existing.find((t) => String(t.name || '').toLowerCase() === tpl.name.toLowerCase());
+
     if (hit) {
+      const hitStatus = String(hit.status || 'PENDING').toUpperCase();
+      const rejectReason =
+        hit.rejected_reason && String(hit.rejected_reason).toUpperCase() !== 'NONE'
+          ? String(hit.rejected_reason)
+          : undefined;
+
+      // Auto-edit & resubmit REJECTED templates using updated compliant wording
+      if (hitStatus === 'REJECTED' && hit.id) {
+        try {
+          await fetchGraphJson(
+            `https://graph.facebook.com/${graphVersion}/${encodeURIComponent(hit.id)}`,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${accessToken}`
+              },
+              body: JSON.stringify({
+                category: tpl.category,
+                components: tpl.components
+              })
+            }
+          );
+          results.push({
+            id: hit.id,
+            name: hit.name || tpl.name,
+            status: 'PENDING',
+            category: tpl.category,
+            language: hit.language || tpl.language
+          });
+          continue;
+        } catch (resubmitErr) {
+          results.push({
+            id: hit.id,
+            name: hit.name || tpl.name,
+            status: 'REJECTED',
+            category: hit.category || tpl.category,
+            language: hit.language || tpl.language,
+            reason: rejectReason,
+            error: resubmitErr?.message || rejectReason || 'Rejected by Meta; edit in WhatsApp Manager and resubmit.'
+          });
+          continue;
+        }
+      }
+
       results.push({
         id: hit.id || '',
         name: hit.name || tpl.name,
-        status: String(hit.status || 'PENDING').toUpperCase(),
+        status: hitStatus,
         category: hit.category || tpl.category,
-        language: hit.language || tpl.language
+        language: hit.language || tpl.language,
+        ...(rejectReason ? { reason: rejectReason } : {})
       });
       continue;
     }
@@ -467,6 +518,19 @@ export async function sendAuditWhatsappMessage({
     useTemplate = false;
   }
 
+  if (templateExplicitlyBlocked && !windowInfo.open) {
+    const blockedStatus = String(matchingTpl?.status || 'REJECTED').toUpperCase();
+    const errMsg = `Meta template "${templateName}" is ${blockedStatus}${matchingTpl?.reason ? ` (${matchingTpl.reason})` : ''}. Click Sync / Provision to resubmit or edit it in Meta WhatsApp Manager.`;
+    return {
+      sent: false,
+      statusCode: 400,
+      code: 'template_blocked',
+      error: errMsg,
+      fallback_used: sender.is_fallback,
+      sender_phone: sender.display_phone || sender.phone_number_id
+    };
+  }
+
   if (!useTemplate && !windowInfo.open) {
     const errMsg = templatePendingOnTenant
       ? `Template "${templateName}" is still PENDING Meta approval and the 24-hour customer service window is closed.`
@@ -508,7 +572,7 @@ export async function sendAuditWhatsappMessage({
         type: 'template',
         template: {
           name: templateName,
-          language: { code: templateLanguage || 'en' },
+          language: { code: matchingTpl?.language || templateLanguage || 'en' },
           ...(Array.isArray(templateParams) && templateParams.length > 0
             ? {
                 components: [
@@ -878,7 +942,49 @@ export async function handleAuditWhatsappRequest(req, res, path, preParsedUrl = 
           .limit(20)
       ]);
 
-      const active = (intRows || []).find((r) => r.status === 'active') || null;
+      let active = (intRows || []).find((r) => r.status === 'active') || null;
+      // Live-refresh Meta template statuses on status load so P3 never shows stale APPROVED/PENDING
+      if (active?.waba_id && env.encryptionKey) {
+        try {
+          const { data: tokRow } = await supabase
+            .from('audit_whatsapp_integrations')
+            .select('encrypted_access_token')
+            .eq('id', active.id)
+            .single();
+          if (tokRow?.encrypted_access_token) {
+            const token = decryptToken(tokRow.encrypted_access_token, env.encryptionKey);
+            const liveRaw = await fetchLiveWabaTemplates(active.waba_id, token, env.graphVersion);
+            const canonicalNames = new Set(P3_WHATSAPP_TEMPLATES.map((t) => t.name.toLowerCase()));
+            const liveList = liveRaw
+              .filter((t) => canonicalNames.has(String(t.name || '').toLowerCase()))
+              .map((t) => ({
+                id: t.id || '',
+                name: t.name || '',
+                status: String(t.status || 'PENDING').toUpperCase(),
+                category: t.category || 'UTILITY',
+                language: t.language || 'en',
+                ...(t.rejected_reason && String(t.rejected_reason).toUpperCase() !== 'NONE'
+                  ? { reason: String(t.rejected_reason) }
+                  : {})
+              }));
+            if (liveList.length > 0) {
+              const nextMeta = {
+                ...(active.metadata || {}),
+                templates: liveList,
+                templates_synced_at: new Date().toISOString()
+              };
+              active = { ...active, metadata: nextMeta };
+              await supabase
+                .from('audit_whatsapp_integrations')
+                .update({ metadata: nextMeta, updated_at: new Date().toISOString() })
+                .eq('id', active.id);
+            }
+          }
+        } catch {
+          // Keep cached metadata if Meta API is temporarily unreachable
+        }
+      }
+
       return sendJson(res, 200, {
         success: true,
         plan_tier: planTier,
@@ -1123,16 +1229,16 @@ export async function handleAuditWhatsappRequest(req, res, path, preParsedUrl = 
       if (method === 'POST') {
         templates = await provisionWhatsAppTemplates(sender.waba_id, sender.access_token, env.graphVersion);
       } else {
-        const listRes = await fetchGraphJson(
-          `https://graph.facebook.com/${env.graphVersion}/${encodeURIComponent(sender.waba_id)}/message_templates?fields=id,name,status,category,language&limit=100`,
-          { headers: { Authorization: `Bearer ${sender.access_token}` } }
-        );
-        templates = (Array.isArray(listRes?.data) ? listRes.data : []).map((t) => ({
+        const rawList = await fetchLiveWabaTemplates(sender.waba_id, sender.access_token, env.graphVersion);
+        templates = rawList.map((t) => ({
           id: t.id || '',
           name: t.name || '',
           status: String(t.status || 'PENDING').toUpperCase(),
           category: t.category || 'UTILITY',
-          language: t.language || 'en'
+          language: t.language || 'en',
+          ...(t.rejected_reason && String(t.rejected_reason).toUpperCase() !== 'NONE'
+            ? { reason: String(t.rejected_reason) }
+            : {})
         }));
       }
 
@@ -1193,7 +1299,7 @@ export async function handleAuditWhatsappRequest(req, res, path, preParsedUrl = 
         textBody: customText,
         templateName: body.useTemplate ? 'p3_audit_status_update' : '',
         templateParams: body.useTemplate
-          ? ['Partner', 'Purchase', 'TEST-01', 'CONNECTED', 'WhatsApp test message from P3 Audit Control.']
+          ? ['Partner', 'TEST-01', 'Connected — WhatsApp test from P3 Audit Control']
           : []
       });
       return sendJson(res, sendRes.sent ? 200 : (sendRes.statusCode || 400), {

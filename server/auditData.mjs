@@ -2445,14 +2445,14 @@ export async function runAuditDecide(params = {}) {
               partyName,
               auditLabel,
               `${runRow.reference_key}${extRef}`,
-              String(rejectionCount),
-              rejectionReason,
-              mismatches.length > 0
-                ? mismatches
-                    .slice(0, 3)
-                    .map((m) => `${m.check_label || 'Check'}: ${m.variance_explanation || m.status}`)
-                    .join('; ')
-                : 'Document verification mismatch'
+              `Rejection #${rejectionCount}: ${rejectionReason}${
+                mismatches.length > 0
+                  ? ` (${mismatches
+                      .slice(0, 2)
+                      .map((m) => `${m.check_label || 'Check'}: ${m.variance_explanation || m.status}`)
+                      .join('; ')})`
+                  : ''
+              }`
             ]
           });
         }
