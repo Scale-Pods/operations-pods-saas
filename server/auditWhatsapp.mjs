@@ -66,20 +66,22 @@ export function isWhatsappPlanAllowed(planTier) {
 
 export const P3_WHATSAPP_TEMPLATES = [
   {
-    name: 'p3_audit_rejected_v2',
+    name: 'p3_audit_rejected',
     category: 'UTILITY',
     language: 'en',
     components: [
       {
         type: 'BODY',
-        text: 'Hello {{1}}, your {{2}} document bundle for reference {{3}} requires correction. Review summary: {{4}}. Please send updated documents to our accounts team for re-verification.',
+        text: 'Hello {{1}}, your {{2}} audit documents for {{3}} were rejected (Rejection #{{4}}). Reason: {{5}}. Issues: {{6}}. Please submit corrected documents for re-verification.',
         example: {
           body_text: [
             [
               'ABC Steels Pvt Ltd',
               'Purchase',
               'PUR-01 (INV-2026-0042)',
-              'Rejection #1 - Quantity variance on invoice vs PO'
+              '1',
+              'Quantity and GSTIN mismatch across invoice and PO',
+              'Quantity variance exceeded tolerance'
             ]
           ]
         }
@@ -87,19 +89,21 @@ export const P3_WHATSAPP_TEMPLATES = [
     ]
   },
   {
-    name: 'p3_audit_status_update_v2',
+    name: 'p3_audit_status_update',
     category: 'UTILITY',
     language: 'en',
     components: [
       {
         type: 'BODY',
-        text: 'Hello {{1}}, your document verification for reference {{2}} has been updated to {{3}}. Please check with our accounts team if any further action is required.',
+        text: 'Hello {{1}}, your {{2}} audit {{3}} status is now {{4}}. Details: {{5}}. Open your portal to review.',
         example: {
           body_text: [
             [
               'ABC Steels Pvt Ltd',
+              'Purchase',
               'PUR-01',
-              'Approved and ready for processing'
+              'APPROVED',
+              'Verification complete and ready for processing'
             ]
           ]
         }
@@ -251,14 +255,8 @@ export async function provisionWhatsAppTemplates(wabaId, accessToken, graphVersi
           ? String(hit.rejected_reason)
           : undefined;
 
-      // Auto-edit & resubmit REJECTED templates (or outdated template wording) using current compliant wording
-      const liveBodyText = Array.isArray(hit.components)
-        ? String(hit.components.find((c) => String(c?.type || '').toUpperCase() === 'BODY')?.text || '').trim()
-        : '';
-      const expectedBodyText = String(tpl.components?.[0]?.text || '').trim();
-      const bodyDiffers = Boolean(liveBodyText && expectedBodyText && liveBodyText !== expectedBodyText);
-
-      if ((hitStatus === 'REJECTED' || (bodyDiffers && hitStatus !== 'PENDING')) && hit.id) {
+      // Auto-edit & resubmit REJECTED templates using current wording (never touch APPROVED templates)
+      if (hitStatus === 'REJECTED' && hit.id) {
         try {
           await fetchGraphJson(
             `https://graph.facebook.com/${graphVersion}/${encodeURIComponent(hit.id)}`,
@@ -1301,9 +1299,9 @@ export async function handleAuditWhatsappRequest(req, res, path, preParsedUrl = 
         partyName: 'Test Recipient',
         toPhone,
         textBody: customText,
-        templateName: body.useTemplate ? 'p3_audit_status_update_v2' : '',
+        templateName: body.useTemplate ? 'p3_audit_status_update' : '',
         templateParams: body.useTemplate
-          ? ['Partner', 'TEST-01', 'Connected — WhatsApp test from P3 Audit Control']
+          ? ['Partner', 'Purchase', 'TEST-01', 'CONNECTED', 'WhatsApp test message from P3 Audit Control.']
           : []
       });
       return sendJson(res, sendRes.sent ? 200 : (sendRes.statusCode || 400), {

@@ -511,7 +511,7 @@ export const AuditWhatsappSection: React.FC<AuditWhatsappSectionProps> = ({
             </div>
             {templates.length === 0 ? (
               <p className="text-[11px] text-slate-400">
-                No templates synced yet. Click <strong>Sync / Provision</strong> to register <code className="font-mono">p3_audit_rejected_v2</code>.
+                No templates synced yet. Click <strong>Sync / Provision</strong> to register <code className="font-mono">p3_audit_rejected</code>.
               </p>
             ) : (
               <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
@@ -574,7 +574,7 @@ export const AuditWhatsappSection: React.FC<AuditWhatsappSectionProps> = ({
               </button>
             </div>
             <p className="text-[10.5px] text-slate-400">
-              Outside the 24-hour customer reply window, Meta requires an approved template (<code className="font-mono">p3_audit_rejected_v2</code> / <code className="font-mono">p3_audit_status_update_v2</code>).
+              Outside the 24-hour customer reply window, Meta requires an approved template (<code className="font-mono">p3_audit_rejected</code> / <code className="font-mono">p3_audit_status_update</code>).
             </p>
           </div>
 

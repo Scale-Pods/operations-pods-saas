@@ -2440,19 +2440,19 @@ export async function runAuditDecide(params = {}) {
             partyName,
             toPhone: partyWhatsapp,
             textBody: waText,
-            templateName: 'p3_audit_rejected_v2',
+            templateName: 'p3_audit_rejected',
             templateParams: [
               partyName,
               auditLabel,
               `${runRow.reference_key}${extRef}`,
-              `Rejection #${rejectionCount}: ${rejectionReason}${
-                mismatches.length > 0
-                  ? ` (${mismatches
-                      .slice(0, 2)
-                      .map((m) => `${m.check_label || 'Check'}: ${m.variance_explanation || m.status}`)
-                      .join('; ')})`
-                  : ''
-              }`
+              String(rejectionCount),
+              rejectionReason,
+              mismatches.length > 0
+                ? mismatches
+                    .slice(0, 3)
+                    .map((m) => `${m.check_label || 'Check'}: ${m.variance_explanation || m.status}`)
+                    .join('; ')
+                : 'Document verification mismatch'
             ]
           });
         }

@@ -360,8 +360,8 @@ test('auditWhatsapp: plan gating allows growth & enterprise, embedded signup enc
 
     const tplMsgCall = graphCalls.find((c) => c.url.includes('/messages') && c.body?.type === 'template');
     assert.ok(tplMsgCall);
-    assert.equal(tplMsgCall.body.template.name, 'p3_audit_rejected_v2');
-    assert.equal(tplMsgCall.body.template.components[0].parameters.length, 4);
+    assert.equal(tplMsgCall.body.template.name, 'p3_audit_rejected');
+    assert.equal(tplMsgCall.body.template.components[0].parameters.length, 6);
 
     const sentWamid = rejectRes.results[0].notification.whatsapp_direct.wamid;
     const n8nCall = graphCalls.find((c) => c.url.includes('n8n.example.test'));
@@ -435,7 +435,7 @@ test('auditWhatsapp: plan gating allows growth & enterprise, embedded signup enc
 
     // 6b. Live status sync detects Meta REJECTED template, blocks template send when 24h window is closed, and Sync/Provision auto-resubmits it
     metaTemplatesState = metaTemplatesState.map((t) =>
-      t.name === 'p3_audit_rejected_v2' ? { ...t, status: 'REJECTED', rejected_reason: 'TAG_CONTENT_MISMATCH' } : t
+      t.name === 'p3_audit_rejected' ? { ...t, status: 'REJECTED', rejected_reason: 'TAG_CONTENT_MISMATCH' } : t
     );
 
     const statusSyncRes = makeMockRes();
@@ -445,7 +445,7 @@ test('auditWhatsapp: plan gating allows growth & enterprise, embedded signup enc
       '/api/audit/whatsapp/status'
     );
     assert.equal(statusSyncRes.statusCode, 200);
-    const rejectedSynced = statusSyncRes.json().integration.metadata.templates.find((t) => t.name === 'p3_audit_rejected_v2');
+    const rejectedSynced = statusSyncRes.json().integration.metadata.templates.find((t) => t.name === 'p3_audit_rejected');
     assert.equal(rejectedSynced.status, 'REJECTED');
     assert.equal(rejectedSynced.reason, 'TAG_CONTENT_MISMATCH');
 
@@ -454,8 +454,8 @@ test('auditWhatsapp: plan gating allows growth & enterprise, embedded signup enc
       orgId,
       planTier: 'growth',
       toPhone: '+919820099999',
-      templateName: 'p3_audit_rejected_v2',
-      templateParams: ['Shree Steel', 'Purchase Audit', 'PA-2026-0001', 'Rejection #1: Quantity mismatch']
+      templateName: 'p3_audit_rejected',
+      templateParams: ['Shree Steel', 'Purchase', 'PA-2026-0001', '1', 'Quantity mismatch', 'Check variance']
     });
     assert.equal(blockedTemplateSend.sent, false);
     assert.equal(blockedTemplateSend.statusCode, 400);
@@ -468,36 +468,10 @@ test('auditWhatsapp: plan gating allows growth & enterprise, embedded signup enc
       '/api/audit/whatsapp/templates'
     );
     assert.equal(resubmitRes.statusCode, 200);
-    const editPostCall = graphCalls.find((c) => c.url.includes('/tpl-p3_audit_rejected_v2') && c.method === 'POST');
+    const editPostCall = graphCalls.find((c) => c.url.includes('/tpl-p3_audit_rejected') && c.method === 'POST');
     assert.ok(editPostCall);
-    const resubmittedTpl = resubmitRes.json().templates.find((t) => t.name === 'p3_audit_rejected_v2');
+    const resubmittedTpl = resubmitRes.json().templates.find((t) => t.name === 'p3_audit_rejected');
     assert.equal(resubmittedTpl.status, 'PENDING');
-
-    // 6c. Legacy template names (p3_audit_rejected / p3_audit_status_update) do not block provisioning fresh _v2 templates
-    metaTemplatesState = [
-      { id: 'old-1', name: 'p3_audit_rejected', status: 'APPROVED', category: 'UTILITY', language: 'en' },
-      { id: 'old-2', name: 'p3_audit_status_update', status: 'APPROVED', category: 'UTILITY', language: 'en' }
-    ];
-    const v2SyncStatus = makeMockRes();
-    await handleAuditWhatsappRequest(
-      { method: 'GET', url: `/api/audit/whatsapp/status?orgId=${encodeURIComponent(orgId)}` },
-      v2SyncStatus,
-      '/api/audit/whatsapp/status'
-    );
-    assert.equal(v2SyncStatus.statusCode, 200);
-    assert.deepEqual(v2SyncStatus.json().integration.metadata.templates, []);
-
-    const v2Provision = makeMockRes();
-    await handleAuditWhatsappRequest(
-      { method: 'POST', url: '/api/audit/whatsapp/templates', body: { orgId } },
-      v2Provision,
-      '/api/audit/whatsapp/templates'
-    );
-    assert.equal(v2Provision.statusCode, 200);
-    assert.deepEqual(
-      v2Provision.json().templates.map((t) => t.name),
-      ['p3_audit_rejected_v2', 'p3_audit_status_update_v2']
-    );
 
     // 7. Disconnect removes tenant WABA and clears sender (no fallback)
     const delRes = makeMockRes();
