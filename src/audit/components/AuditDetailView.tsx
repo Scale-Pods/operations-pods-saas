@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -14,11 +14,19 @@ import {
   Loader2,
   Mail,
   MessageSquare,
+  RefreshCw,
+  Send,
   ShieldCheck,
   Sparkles,
   Table2,
   XCircle
 } from 'lucide-react';
+import {
+  fetchWhatsappInbox,
+  sendWhatsappReply,
+  type WhatsappAttachmentItem,
+  type WhatsappMessageLogItem
+} from '../lib/auditWhatsappApi';
 import type {
   AuditApprovalEvent,
   AuditCheck,
@@ -34,6 +42,8 @@ import { ApprovalStatusBadge, AuditStatusBadge, RiskTierBadge, statusTone } from
 import { RadialProgress, SegmentedStatusBar } from './AuditVisuals';
 
 interface AuditDetailViewProps {
+  orgId?: string;
+  orgSlug?: string;
   run: AuditRun;
   documents: AuditDocumentRecord[];
   effectiveDocuments: AuditDocumentRecord[];
@@ -57,6 +67,11 @@ interface AuditDetailViewProps {
     correctedFields?: Record<string, unknown>;
     correctionReason: string;
     replacementFile?: File;
+    whatsappFile?: {
+      storage_path: string;
+      fileName: string;
+      mimeType?: string;
+    };
   }) => Promise<{ ok: boolean; background?: boolean; error?: string } | void>;
   onDecide: (payload: {
     decision: 'approve' | 'reject';
@@ -73,6 +88,8 @@ interface AuditDetailViewProps {
 }
 
 export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
+  orgId = '',
+  orgSlug = '',
   run,
   documents,
   effectiveDocuments,
@@ -134,6 +151,11 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
   const [corrMode, setCorrMode] = useState<'file' | 'field'>('file');
   const [correctingDocId, setCorrectingDocId] = useState<string>(effectiveDocuments[0]?.id || '');
   const [replacementFile, setReplacementFile] = useState<File | null>(null);
+  const [selectedWaFile, setSelectedWaFile] = useState<{
+    storage_path: string;
+    fileName: string;
+    mimeType?: string;
+  } | null>(null);
   const [corrFieldKey, setCorrFieldKey] = useState('party_tax_id');
   const [corrFieldValue, setCorrFieldValue] = useState('');
   const [corrReason, setCorrReason] = useState('');
@@ -141,6 +163,44 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
   const [correctionFeedback, setCorrectionFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [decisionFeedback, setDecisionFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const correctionFormRef = useRef<HTMLFormElement>(null);
+
+  const [waThread, setWaThread] = useState<WhatsappMessageLogItem[]>([]);
+  const [waWindowOpen, setWaWindowOpen] = useState(false);
+  const [loadingWaThread, setLoadingWaThread] = useState(false);
+  const [waReplyText, setWaReplyText] = useState('');
+  const [waSendingReply, setWaSendingReply] = useState(false);
+  const [waThreadMsg, setWaThreadMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [waPreviewAtt, setWaPreviewAtt] = useState<{
+    key: string;
+    fileName: string;
+    signedUrl: string;
+  } | null>(null);
+  const [loadingWaPreviewKey, setLoadingWaPreviewKey] = useState<string | null>(null);
+
+  const loadWaThread = useCallback(async () => {
+    if (!orgId) return;
+    const phone = String(notifyWhatsapp || counterpartyContact?.whatsapp_phone || '').trim();
+    setLoadingWaThread(true);
+    try {
+      const res = await fetchWhatsappInbox({
+        orgId,
+        orgSlug,
+        auditRunId: run.id,
+        ...(phone ? { phone } : {}),
+        limit: 30
+      });
+      if (res.success) {
+        setWaThread(res.messages || []);
+        setWaWindowOpen(Boolean(res.window?.open));
+      }
+    } finally {
+      setLoadingWaThread(false);
+    }
+  }, [orgId, orgSlug, run.id, notifyWhatsapp, counterpartyContact?.whatsapp_phone]);
+
+  useEffect(() => {
+    loadWaThread();
+  }, [loadWaThread]);
 
   useEffect(() => {
     if (!effectiveDocuments.some((d) => d.id === correctingDocId) && effectiveDocuments[0]?.id) {
@@ -158,6 +218,9 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
     setDecisionFeedback(null);
     setCorrectionFeedback(null);
     setExpandedFieldsDocId(null);
+    setSelectedWaFile(null);
+    setWaThreadMsg(null);
+    setWaPreviewAtt(null);
   }, [run.id]);
 
   const docTypes = effectiveDocuments.map((d) => d.doc_type);
@@ -213,6 +276,9 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
           ok: true,
           text: res?.message || (decision === 'approve' ? 'Approval recorded.' : 'Audit rejected & recorded.')
         });
+        if (decision === 'reject') {
+          void loadWaThread();
+        }
       }
     } finally {
       setPendingDecision(null);
@@ -224,8 +290,8 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
     e.preventDefault();
     if (!correctingDocId) return;
     if (corrMode === 'field' && (!corrFieldKey || !corrFieldValue.trim())) return;
-    if (corrMode === 'file' && !replacementFile) {
-      setCorrectionFeedback({ ok: false, text: 'Choose a corrected PDF, image, or spreadsheet file first.' });
+    if (corrMode === 'file' && !replacementFile && !selectedWaFile) {
+      setCorrectionFeedback({ ok: false, text: 'Choose a corrected PDF, image, Excel file, or attach one from WhatsApp first.' });
       return;
     }
 
@@ -237,16 +303,24 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
         originalDocumentId: correctingDocId,
         docType: targetDoc?.doc_type,
         ...(corrMode === 'file'
-          ? { replacementFile: replacementFile || undefined }
+          ? {
+              replacementFile: replacementFile || undefined,
+              whatsappFile: !replacementFile && selectedWaFile ? selectedWaFile : undefined
+            }
           : { correctedFields: { [corrFieldKey]: corrFieldValue } }),
         correctionReason:
           corrReason ||
-          (corrMode === 'file' ? `Uploaded revised ${targetDoc?.doc_type || 'document'}` : 'Reviewer correction')
+          (corrMode === 'file'
+            ? selectedWaFile && !replacementFile
+              ? `Re-verified from WhatsApp document (${selectedWaFile.fileName})`
+              : `Uploaded revised ${targetDoc?.doc_type || 'document'}`
+            : 'Reviewer correction')
       });
       if (res && !res.ok) {
         setCorrectionFeedback({ ok: false, text: res.error || 'Could not apply correction.' });
       } else if (res && res.background) {
         setReplacementFile(null);
+        setSelectedWaFile(null);
         setCorrReason('');
         setCorrectionFeedback({
           ok: true,
@@ -254,6 +328,7 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
         });
       } else {
         setReplacementFile(null);
+        setSelectedWaFile(null);
         setCorrFieldValue('');
         setCorrReason('');
         setCorrectionFeedback({
@@ -266,6 +341,67 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
       }
     } finally {
       setBusy(false);
+    }
+  };
+
+  const attachWhatsappDocForReverify = (att: WhatsappAttachmentItem) => {
+    if (!att.storage_path) return;
+    setCorrMode('file');
+    setReplacementFile(null);
+    setSelectedWaFile({
+      storage_path: att.storage_path,
+      fileName: att.file_name || 'whatsapp_doc',
+      mimeType: att.mime_type
+    });
+    if (!corrReason.trim()) {
+      setCorrReason(`Received revised document via WhatsApp (${att.file_name || 'attachment'})`);
+    }
+    setPrefilledNotice(`Attached WhatsApp file: ${att.file_name}`);
+    setTimeout(() => {
+      correctionFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 60);
+  };
+
+  const handleOpenWaAttachmentPreview = async (key: string, att: WhatsappAttachmentItem) => {
+    if (!att.storage_path) return;
+    if (waPreviewAtt?.key === key) {
+      setWaPreviewAtt(null);
+      return;
+    }
+    setLoadingWaPreviewKey(key);
+    try {
+      const signedUrl = await onGetDocumentUrl(att.storage_path);
+      if (signedUrl) {
+        setWaPreviewAtt({ key, fileName: att.file_name || 'whatsapp_doc', signedUrl });
+      }
+    } finally {
+      setLoadingWaPreviewKey(null);
+    }
+  };
+
+  const handleSendWaReply = async () => {
+    const phone = String(notifyWhatsapp || counterpartyContact?.whatsapp_phone || '').trim();
+    if (!orgId || !phone || !waReplyText.trim()) return;
+    setWaSendingReply(true);
+    setWaThreadMsg(null);
+    try {
+      const res = await sendWhatsappReply({
+        orgId,
+        orgSlug,
+        toPhone: phone,
+        auditRunId: run.id,
+        partyName: counterpartyContact?.party_name || '',
+        textBody: waReplyText.trim()
+      });
+      if (!res.success) {
+        setWaThreadMsg({ ok: false, text: res.error || 'Could not send WhatsApp reply.' });
+      } else {
+        setWaReplyText('');
+        setWaThreadMsg({ ok: true, text: 'WhatsApp reply sent.' });
+        await loadWaThread();
+      }
+    } finally {
+      setWaSendingReply(false);
     }
   };
 
@@ -866,13 +1002,20 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
                     <label className="liquid-glass-input rounded-lg px-3 py-2 text-xs flex items-center justify-between gap-2 cursor-pointer hover:border-cyan-400/50">
                       <span className="truncate text-slate-200 inline-flex items-center gap-1.5">
                         <FileUp className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                        {replacementFile ? replacementFile.name : 'Choose revised PDF / Image / Excel'}
+                        {replacementFile
+                          ? replacementFile.name
+                          : selectedWaFile
+                            ? `WhatsApp: ${selectedWaFile.fileName}`
+                            : 'Choose revised PDF / Image / Excel'}
                       </span>
                       <input
                         type="file"
                         accept=".pdf,image/*,.csv,.xlsx,.xls"
                         className="hidden"
-                        onChange={(e) => setReplacementFile(e.target.files?.[0] || null)}
+                        onChange={(e) => {
+                          setSelectedWaFile(null);
+                          setReplacementFile(e.target.files?.[0] || null);
+                        }}
                       />
                     </label>
                   </div>
@@ -1107,6 +1250,134 @@ export const AuditDetailView: React.FC<AuditDetailViewProps> = ({
                     </div>
                   ))}
                 </div>
+              </div>
+            )}
+
+            {orgId && (
+              <div className="liquid-glass rounded-xl p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-semibold text-white uppercase tracking-wider flex items-center gap-1.5">
+                    <MessageSquare className="w-3.5 h-3.5 text-emerald-400" />
+                    WhatsApp Replies &amp; Docs ({waThread.length})
+                  </h3>
+                  <button
+                    type="button"
+                    disabled={loadingWaThread}
+                    onClick={loadWaThread}
+                    className="btn-secondary px-2 py-0.5 rounded text-[10.5px] inline-flex items-center gap-1"
+                  >
+                    <RefreshCw className={`w-2.5 h-2.5 ${loadingWaThread ? 'animate-spin' : ''}`} />
+                    Refresh
+                  </button>
+                </div>
+
+                {waThread.length === 0 ? (
+                  <p className="text-[11px] text-slate-400">
+                    No WhatsApp replies or documents received for this counterparty yet.
+                  </p>
+                ) : (
+                  <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                    {waThread.map((m) => {
+                      const atts = Array.isArray(m.metadata?.attachments) ? m.metadata.attachments : [];
+                      return (
+                        <div
+                          key={m.id}
+                          className={`p-2 rounded-lg border text-[11px] space-y-1.5 ${
+                            m.direction === 'inbound'
+                              ? 'bg-emerald-500/10 border-emerald-500/30'
+                              : 'bg-[var(--raised)] border-[var(--line)]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className={`font-semibold uppercase text-[10px] ${m.direction === 'inbound' ? 'text-emerald-300' : 'text-cyan-300'}`}>
+                              {m.direction === 'inbound' ? `Reply · ${m.party_name || m.recipient_phone}` : `Sent · ${m.delivery_state}`}
+                            </span>
+                            <span className="text-[10px] text-slate-400">{new Date(m.created_at).toLocaleString()}</span>
+                          </div>
+                          {m.message_body && (
+                            <p className="text-slate-200 whitespace-pre-wrap break-words">{m.message_body}</p>
+                          )}
+                          {atts.map((att, idx) => {
+                            const key = `${m.id}-${idx}`;
+                            const isPreviewOpen = waPreviewAtt?.key === key;
+                            return (
+                              <div key={key} className="space-y-1.5">
+                                <div className="p-1.5 rounded bg-black/25 border border-[var(--line)] flex items-center justify-between gap-1.5">
+                                  <span className="inline-flex items-center gap-1 text-slate-200 truncate">
+                                    <FileText className="w-3 h-3 text-cyan-300 shrink-0" />
+                                    <span className="truncate">{att.file_name}</span>
+                                  </span>
+                                  {att.storage_path ? (
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      <button
+                                        type="button"
+                                        disabled={loadingWaPreviewKey === key}
+                                        onClick={() => handleOpenWaAttachmentPreview(key, att)}
+                                        className="btn-secondary px-1.5 py-0.5 rounded text-[10px] inline-flex items-center gap-1"
+                                      >
+                                        <Eye className="w-2.5 h-2.5" />
+                                        {isPreviewOpen ? 'Hide' : 'View'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => attachWhatsappDocForReverify(att)}
+                                        className="px-2 py-0.5 rounded text-[10px] font-semibold bg-cyan-500/20 text-cyan-200 border border-cyan-400/40 hover:bg-cyan-500/30"
+                                      >
+                                        Use &amp; Re-Verify
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <span className="text-[10px] text-rose-300 shrink-0">{att.download_error || 'Unavailable'}</span>
+                                  )}
+                                </div>
+                                {isPreviewOpen && waPreviewAtt && (
+                                  <AuditDocumentPreview fileName={waPreviewAtt.fileName} previewUrl={waPreviewAtt.signedUrl} />
+                                )}
+                              </div>
+                            );
+                          })}
+                          {m.error_detail && <p className="text-[10px] text-rose-300">{m.error_detail}</p>}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {Boolean(notifyWhatsapp || counterpartyContact?.whatsapp_phone) && (
+                  <div className="pt-1 border-t border-[var(--line)] space-y-1.5">
+                    <div className="flex items-center justify-between text-[10px] text-slate-400">
+                      <span>24h customer reply window:</span>
+                      <span className={waWindowOpen ? 'text-emerald-300 font-semibold' : 'text-amber-300'}>
+                        {waWindowOpen ? 'Open (free-form enabled)' : 'Closed (use Reject button to send template)'}
+                      </span>
+                    </div>
+                    {waWindowOpen && (
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={waReplyText}
+                          onChange={(e) => setWaReplyText(e.target.value)}
+                          placeholder="Reply via WhatsApp..."
+                          className="liquid-glass-input flex-1 rounded px-2 py-1 text-[11px]"
+                        />
+                        <button
+                          type="button"
+                          disabled={waSendingReply || !waReplyText.trim()}
+                          onClick={handleSendWaReply}
+                          className="glass-btn-primary px-2.5 py-1 rounded text-[11px] inline-flex items-center gap-1"
+                        >
+                          {waSendingReply ? <Loader2 className="w-3 h-3 animate-spin" /> : <Send className="w-3 h-3" />}
+                          Send
+                        </button>
+                      </div>
+                    )}
+                    {waThreadMsg && (
+                      <p className={`text-[10.5px] ${waThreadMsg.ok ? 'text-emerald-300' : 'text-rose-300'}`}>
+                        {waThreadMsg.text}
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 

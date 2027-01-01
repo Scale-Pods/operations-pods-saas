@@ -92,7 +92,17 @@ function createFakeWaSupabase(initialTables = {}) {
     return q;
   }
 
-  return { tables, from };
+  const storageFiles = new Map();
+  const storage = {
+    from: (bucket) => ({
+      upload: async (path, buf, opts = {}) => {
+        storageFiles.set(`${bucket}:${path}`, { buf, opts });
+        return { data: { path }, error: null };
+      }
+    })
+  };
+
+  return { tables, from, storage, storageFiles };
 }
 
 function makeMockRes() {
@@ -266,6 +276,15 @@ test('auditWhatsapp: plan gating allows growth & enterprise, embedded signup enc
     if (u.includes('account_review_status')) {
       return new Response(JSON.stringify({ id: '9988776655', account_review_status: 'APPROVED' }), { status: 200 });
     }
+    if (u.includes('/media-rev-1')) {
+      return new Response(
+        JSON.stringify({ id: 'media-rev-1', url: 'https://lookaside.fbsbx.com/wa-media/revised_invoice.pdf', mime_type: 'application/pdf' }),
+        { status: 200 }
+      );
+    }
+    if (u.includes('lookaside.fbsbx.com/wa-media/')) {
+      return new Response(Buffer.from('%PDF-1.4\n%revised-wa-invoice\n'), { status: 200 });
+    }
     if (u.includes('/messages')) {
       return new Response(JSON.stringify({ messages: [{ id: `wamid.msg_${graphCalls.length}`, message_status: 'sent' }] }), { status: 200 });
     }
@@ -432,6 +451,84 @@ test('auditWhatsapp: plan gating allows growth & enterprise, embedded signup enc
     });
     assert.equal(openSend.sent, true);
     assert.equal(openSend.message_type, 'text');
+
+    // 6aa. Inbound document media message downloads from Meta, stores into Supabase Storage, links audit_run_id, and surfaces via inbox + send API
+    const mediaHookPayload = JSON.stringify({
+      entry: [
+        {
+          id: '9988776655',
+          changes: [
+            {
+              field: 'messages',
+              value: {
+                metadata: { phone_number_id: '109876543210' },
+                messages: [
+                  {
+                    from: '919820011223',
+                    id: 'wamid.inbound_doc_1',
+                    context: { id: sentWamid },
+                    type: 'document',
+                    document: {
+                      id: 'media-rev-1',
+                      mime_type: 'application/pdf',
+                      filename: 'revised_invoice.pdf',
+                      caption: 'Updated invoice with corrected qty'
+                    }
+                  }
+                ],
+                contacts: [{ profile: { name: 'Shree Steel Accounts' } }]
+              }
+            }
+          ]
+        }
+      ]
+    });
+    const mediaSig = 'sha256=' + crypto.createHmac('sha256', 'test-wa-app-secret').update(Buffer.from(mediaHookPayload)).digest('hex');
+    const mediaHookRes = makeMockRes();
+    await handleAuditWhatsappRequest(
+      { method: 'POST', url: '/api/webhooks/whatsapp', headers: { 'x-hub-signature-256': mediaSig }, rawBody: Buffer.from(mediaHookPayload) },
+      mediaHookRes,
+      '/api/webhooks/whatsapp'
+    );
+    assert.equal(mediaHookRes.statusCode, 200);
+
+    const mediaMsg = fakeDb.tables.audit_whatsapp_messages.find((m) => m.provider_message_id === 'wamid.inbound_doc_1');
+    assert.ok(mediaMsg);
+    assert.equal(mediaMsg.audit_run_id, 'run-delta-1');
+    assert.equal(mediaMsg.message_body, 'Updated invoice with corrected qty');
+    assert.equal(mediaMsg.metadata?.attachments?.length, 1);
+    const savedStoragePath = mediaMsg.metadata.attachments[0].storage_path;
+    assert.ok(savedStoragePath.startsWith('org_delta/whatsapp_inbound/'));
+    assert.ok(fakeDb.storageFiles.has(`audit-documents:${savedStoragePath}`));
+
+    const inboxMediaRes = makeMockRes();
+    await handleAuditWhatsappRequest(
+      { method: 'GET', url: `/api/audit/whatsapp/inbox?orgId=${encodeURIComponent(orgId)}&hasMedia=1` },
+      inboxMediaRes,
+      '/api/audit/whatsapp/inbox'
+    );
+    assert.equal(inboxMediaRes.statusCode, 200);
+    assert.equal(inboxMediaRes.json().messages.length, 1);
+    assert.equal(inboxMediaRes.json().messages[0].metadata.attachments[0].file_name, 'revised_invoice.pdf');
+
+    const inboxThreadRes = makeMockRes();
+    await handleAuditWhatsappRequest(
+      { method: 'GET', url: `/api/audit/whatsapp/inbox?orgId=${encodeURIComponent(orgId)}&auditRunId=run-delta-1&phone=${encodeURIComponent('+919820011223')}` },
+      inboxThreadRes,
+      '/api/audit/whatsapp/inbox'
+    );
+    assert.equal(inboxThreadRes.statusCode, 200);
+    assert.equal(inboxThreadRes.json().window?.open, true);
+    assert.ok(inboxThreadRes.json().messages.length >= 2);
+
+    const replyApiRes = makeMockRes();
+    await handleAuditWhatsappRequest(
+      { method: 'POST', url: '/api/audit/whatsapp/send', body: { orgId, toPhone: '+919820011223', auditRunId: 'run-delta-1', textBody: 'Received your revised PDF, running audit now.' } },
+      replyApiRes,
+      '/api/audit/whatsapp/send'
+    );
+    assert.equal(replyApiRes.statusCode, 200);
+    assert.equal(replyApiRes.json().sent, true);
 
     // 6b. Live status sync detects Meta REJECTED template, blocks template send when 24h window is closed, and Sync/Provision auto-resubmits it
     metaTemplatesState = metaTemplatesState.map((t) =>

@@ -3,7 +3,10 @@ import {
   AlertCircle,
   CheckCircle2,
   CreditCard,
+  Download,
   ExternalLink,
+  Eye,
+  FileText,
   Loader2,
   MessageSquare,
   Phone,
@@ -13,6 +16,7 @@ import {
   ShieldCheck,
   Unplug
 } from 'lucide-react';
+import { fetchAuditDocumentUrl } from '../lib/auditApi';
 import {
   checkWhatsappPayment,
   completeWhatsappEmbeddedSignup,
@@ -20,10 +24,13 @@ import {
   fetchWhatsappConfig,
   fetchWhatsappStatus,
   sendTestWhatsapp,
+  sendWhatsappReply,
   syncWhatsappTemplates,
+  type WhatsappAttachmentItem,
   type WhatsappConfigResponse,
   type WhatsappStatusResponse
 } from '../lib/auditWhatsappApi';
+import { AuditDocumentPreview } from './AuditDocumentPreview';
 
 declare global {
   interface Window {
@@ -114,6 +121,16 @@ export const AuditWhatsappSection: React.FC<AuditWhatsappSectionProps> = ({
   const [testPhone, setTestPhone] = useState('');
   const [testUseTemplate, setTestUseTemplate] = useState(false);
   const [sendingTest, setSendingTest] = useState(false);
+  const [previewAttachment, setPreviewAttachment] = useState<{
+    key: string;
+    fileName: string;
+    mimeType?: string;
+    signedUrl: string;
+  } | null>(null);
+  const [loadingAttKey, setLoadingAttKey] = useState<string | null>(null);
+  const [replyTargetPhone, setReplyTargetPhone] = useState<string | null>(null);
+  const [replyText, setReplyText] = useState('');
+  const [sendingReply, setSendingReply] = useState(false);
 
   const sessionInfoRef = useRef<{
     waba_id?: string;
@@ -355,6 +372,60 @@ export const AuditWhatsappSection: React.FC<AuditWhatsappSectionProps> = ({
     }
   };
 
+  const handleOpenAttachment = async (key: string, att: WhatsappAttachmentItem, downloadOnly = false) => {
+    if (!att.storage_path) return;
+    if (!downloadOnly && previewAttachment?.key === key) {
+      setPreviewAttachment(null);
+      return;
+    }
+    setLoadingAttKey(key);
+    try {
+      const res = await fetchAuditDocumentUrl({ orgId, orgSlug, storagePath: att.storage_path });
+      if (!res.success || !res.signedUrl) {
+        setErrorMsg(res.error || 'Could not load WhatsApp attachment.');
+        return;
+      }
+      if (downloadOnly) {
+        window.open(res.signedUrl, '_blank', 'noopener,noreferrer');
+      } else {
+        setPreviewAttachment({
+          key,
+          fileName: att.file_name || 'whatsapp_attachment',
+          mimeType: att.mime_type,
+          signedUrl: res.signedUrl
+        });
+      }
+    } finally {
+      setLoadingAttKey(null);
+    }
+  };
+
+  const handleSendReply = async (toPhone: string, partyName?: string) => {
+    if (!replyText.trim()) return;
+    setErrorMsg('');
+    setSuccessMsg('');
+    setSendingReply(true);
+    try {
+      const res = await sendWhatsappReply({
+        orgId,
+        orgSlug,
+        toPhone,
+        partyName,
+        textBody: replyText.trim()
+      });
+      if (!res.success) {
+        setErrorMsg(res.error || 'Could not send WhatsApp reply.');
+      } else {
+        setReplyText('');
+        setReplyTargetPhone(null);
+        setSuccessMsg(`Reply sent to ${toPhone}.`);
+        await loadAll();
+      }
+    } finally {
+      setSendingReply(false);
+    }
+  };
+
   const integration = statusData?.integration;
   const templates = integration?.metadata?.templates || [];
   const payment = integration?.metadata?.payment;
@@ -579,38 +650,153 @@ export const AuditWhatsappSection: React.FC<AuditWhatsappSectionProps> = ({
           </div>
 
           <div className="p-3 rounded-xl bg-[var(--raised)] border border-[var(--line)] space-y-2">
-            <p className="font-semibold text-white">
-              Recent WhatsApp Receipts ({statusData?.recent_messages?.length || 0})
-            </p>
+            <div className="flex items-center justify-between gap-2">
+              <p className="font-semibold text-white">
+                WhatsApp Replies, Docs &amp; Receipts ({statusData?.recent_messages?.length || 0})
+              </p>
+              <button
+                type="button"
+                onClick={loadAll}
+                className="btn-secondary px-2 py-0.5 rounded text-[10.5px] inline-flex items-center gap-1"
+              >
+                <RefreshCw className="w-2.5 h-2.5" /> Refresh
+              </button>
+            </div>
             {!statusData?.recent_messages?.length ? (
-              <p className="text-[11px] text-slate-400">No WhatsApp alerts logged for this workspace yet.</p>
+              <p className="text-[11px] text-slate-400">No WhatsApp messages or replies logged for this workspace yet.</p>
             ) : (
-              <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1">
-                {statusData.recent_messages.slice(0, 8).map((m) => (
-                  <div key={m.id} className="text-[11px] border-b border-[var(--line)] pb-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="min-w-0 truncate">
-                        <span className="font-mono text-slate-200">{m.recipient_phone}</span>
-                        <span className="text-slate-400 ml-1.5">· {m.direction === 'inbound' ? 'Inbound' : 'Outbound'}</span>
+              <div className="max-h-72 overflow-y-auto space-y-2 pr-1">
+                {statusData.recent_messages.slice(0, 15).map((m) => {
+                  const atts = Array.isArray(m.metadata?.attachments) ? m.metadata.attachments : [];
+                  return (
+                    <div
+                      key={m.id}
+                      className={`text-[11px] rounded-lg p-2 border space-y-1.5 ${
+                        m.direction === 'inbound'
+                          ? 'bg-emerald-500/[0.06] border-emerald-500/25'
+                          : 'bg-black/20 border-[var(--line)]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0 truncate">
+                          <span className="font-semibold text-white">{m.party_name || m.recipient_phone}</span>
+                          {m.party_name && <span className="font-mono text-slate-400 ml-1.5">{m.recipient_phone}</span>}
+                          <span className="text-slate-400 ml-1.5">· {m.direction === 'inbound' ? 'Inbound Reply' : 'Outbound'}</span>
+                        </div>
+                        <span
+                          title={m.error_detail || m.provider_message_id || ''}
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase shrink-0 ${
+                            m.delivery_state === 'read' || m.delivery_state === 'delivered' || m.delivery_state === 'received'
+                              ? 'bg-emerald-500/15 text-emerald-300'
+                              : m.delivery_state === 'failed'
+                                ? 'bg-rose-500/15 text-rose-300'
+                                : 'bg-cyan-500/15 text-cyan-300'
+                          }`}
+                        >
+                          {m.delivery_state}
+                        </span>
                       </div>
-                      <span
-                        title={m.error_detail || m.provider_message_id || ''}
-                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase shrink-0 ${
-                          m.delivery_state === 'read' || m.delivery_state === 'delivered' || m.delivery_state === 'received'
-                            ? 'bg-emerald-500/15 text-emerald-300'
-                            : m.delivery_state === 'failed'
-                              ? 'bg-rose-500/15 text-rose-300'
-                              : 'bg-cyan-500/15 text-cyan-300'
-                        }`}
-                      >
-                        {m.delivery_state}
-                      </span>
+
+                      {m.message_body && (
+                        <p className="text-slate-200 whitespace-pre-wrap break-words text-[11px] leading-relaxed">
+                          {m.message_body}
+                        </p>
+                      )}
+
+                      {atts.length > 0 && (
+                        <div className="space-y-1.5 pt-0.5">
+                          {atts.map((att, idx) => {
+                            const key = `${m.id}-${idx}`;
+                            const isPreviewOpen = previewAttachment?.key === key;
+                            return (
+                              <div key={key} className="space-y-1.5">
+                                <div className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-black/25 border border-[var(--line)]">
+                                  <span className="inline-flex items-center gap-1.5 text-slate-200 truncate">
+                                    <FileText className="w-3 h-3 text-cyan-300 shrink-0" />
+                                    <span className="truncate">{att.file_name}</span>
+                                  </span>
+                                  {att.storage_path ? (
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      <button
+                                        type="button"
+                                        disabled={loadingAttKey === key}
+                                        onClick={() => handleOpenAttachment(key, att, false)}
+                                        className="btn-secondary px-2 py-0.5 rounded text-[10px] inline-flex items-center gap-1"
+                                      >
+                                        <Eye className="w-2.5 h-2.5" />
+                                        {loadingAttKey === key ? 'Loading…' : isPreviewOpen ? 'Hide' : 'Preview'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleOpenAttachment(key, att, true)}
+                                        className="btn-secondary px-1.5 py-0.5 rounded text-[10px] inline-flex items-center"
+                                        title="Download received document"
+                                      >
+                                        <Download className="w-2.5 h-2.5" />
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <span className="text-[10px] text-rose-300 shrink-0">
+                                      {att.download_error || 'Unavailable'}
+                                    </span>
+                                  )}
+                                </div>
+                                {isPreviewOpen && previewAttachment && (
+                                  <AuditDocumentPreview
+                                    fileName={previewAttachment.fileName}
+                                    mimeType={previewAttachment.mimeType}
+                                    previewUrl={previewAttachment.signedUrl}
+                                  />
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-between text-[10px] text-slate-500">
+                        <span>{new Date(m.created_at).toLocaleString()}</span>
+                        {m.direction === 'inbound' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReplyTargetPhone(replyTargetPhone === m.recipient_phone ? null : m.recipient_phone);
+                              setReplyText('');
+                            }}
+                            className="text-[#8db4ff] hover:underline font-medium"
+                          >
+                            {replyTargetPhone === m.recipient_phone ? 'Cancel reply' : 'Reply'}
+                          </button>
+                        )}
+                      </div>
+
+                      {replyTargetPhone === m.recipient_phone && m.direction === 'inbound' && (
+                        <div className="flex items-center gap-1.5 pt-1">
+                          <input
+                            type="text"
+                            value={replyText}
+                            onChange={(e) => setReplyText(e.target.value)}
+                            placeholder={`Reply to ${m.recipient_phone} (within 24h window)...`}
+                            className="liquid-glass-input flex-1 rounded px-2 py-1 text-[11px]"
+                          />
+                          <button
+                            type="button"
+                            disabled={sendingReply || !replyText.trim()}
+                            onClick={() => handleSendReply(m.recipient_phone, m.party_name)}
+                            className="glass-btn-primary px-2.5 py-1 rounded text-[11px] inline-flex items-center gap-1"
+                          >
+                            {sendingReply ? <Loader2 className="w-3 h-3 animate-spin" /> : <Send className="w-3 h-3" />}
+                            Send
+                          </button>
+                        </div>
+                      )}
+
+                      {m.error_detail && (
+                        <p className="text-[10px] text-rose-300/90 break-words mt-0.5">{m.error_detail}</p>
+                      )}
                     </div>
-                    {m.error_detail && (
-                      <p className="text-[10px] text-rose-300/90 break-words mt-0.5">{m.error_detail}</p>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

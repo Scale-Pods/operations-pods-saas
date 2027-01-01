@@ -50,6 +50,16 @@ export interface WhatsappIntegrationRecord {
   updated_at: string;
 }
 
+export interface WhatsappAttachmentItem {
+  media_id?: string;
+  file_name: string;
+  mime_type?: string;
+  file_size?: number;
+  storage_path?: string;
+  caption?: string;
+  download_error?: string;
+}
+
 export interface WhatsappMessageLogItem {
   id: string;
   audit_run_id?: string | null;
@@ -62,8 +72,25 @@ export interface WhatsappMessageLogItem {
   delivery_state: string;
   error_detail?: string;
   provider_message_id?: string;
+  reply_to_wamid?: string;
   fallback_used: boolean;
+  metadata?: {
+    attachments?: WhatsappAttachmentItem[];
+    caption?: string;
+    opt_out?: boolean;
+  };
   created_at: string;
+}
+
+export interface WhatsappInboxResponse {
+  success: boolean;
+  error?: string;
+  messages: WhatsappMessageLogItem[];
+  window?: {
+    open: boolean;
+    lastInboundAt: string | null;
+    expiresAt: string | null;
+  };
 }
 
 export interface WhatsappStatusResponse {
@@ -181,6 +208,48 @@ export function sendTestWhatsapp(payload: {
     fallback_used?: boolean;
     sender_phone?: string;
   }>('/api/audit/whatsapp/test', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export function fetchWhatsappInbox(params: {
+  orgId: string;
+  orgSlug?: string;
+  auditRunId?: string;
+  phone?: string;
+  hasMedia?: boolean;
+  limit?: number;
+}) {
+  const qs = new URLSearchParams({ orgId: params.orgId });
+  if (params.orgSlug) qs.set('orgSlug', params.orgSlug);
+  if (params.auditRunId) qs.set('auditRunId', params.auditRunId);
+  if (params.phone) qs.set('phone', params.phone);
+  if (params.hasMedia) qs.set('hasMedia', '1');
+  if (params.limit) qs.set('limit', String(params.limit));
+  return requestWa<WhatsappInboxResponse>(`/api/audit/whatsapp/inbox?${qs.toString()}`, {
+    method: 'GET'
+  });
+}
+
+export function sendWhatsappReply(payload: {
+  orgId: string;
+  orgSlug?: string;
+  toPhone: string;
+  auditRunId?: string;
+  partyName?: string;
+  textBody?: string;
+  templateName?: string;
+  templateParams?: string[];
+}) {
+  return requestWa<{
+    success: boolean;
+    error?: string;
+    code?: string;
+    wamid?: string;
+    delivery_state?: string;
+    sender_phone?: string;
+  }>('/api/audit/whatsapp/send', {
     method: 'POST',
     body: JSON.stringify(payload)
   });

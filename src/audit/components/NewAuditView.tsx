@@ -3,17 +3,27 @@ import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  Eye,
+  FileText,
   FileUp,
   Lock,
+  MessageSquare,
   PackageCheck,
   Plus,
   Receipt,
+  RefreshCw,
   RotateCcw,
   Trash2,
-  UploadCloud
+  UploadCloud,
+  X
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import type { AuditDocumentType, AuditFlowType, AuditProfile } from '../types';
+import {
+  fetchWhatsappInbox,
+  type WhatsappAttachmentItem,
+  type WhatsappMessageLogItem
+} from '../lib/auditWhatsappApi';
 import { AuditDocumentPreview } from './AuditDocumentPreview';
 import { RadialProgress } from './AuditVisuals';
 
@@ -24,6 +34,7 @@ interface DraftDocument {
   fileName?: string;
   mimeType?: string;
   fileBase64?: string;
+  storage_path?: string;
   rawFile?: File;
   pageCountHint?: number;
   previewUrl?: string;
@@ -34,12 +45,15 @@ interface DraftDocument {
 }
 
 interface NewAuditViewProps {
+  orgId?: string;
+  orgSlug?: string;
   flowType: AuditFlowType;
   profile: AuditProfile;
   documentTypes: AuditDocumentType[];
   suggestedRefKey?: string;
   externalError?: string;
   onClearExternalError?: () => void;
+  onGetDocumentUrl?: (storagePath: string) => Promise<string | null>;
   onUpgradeEnterprise: () => Promise<void>;
   onSubmitAudit: (payload: {
     auditType: AuditFlowType;
@@ -107,12 +121,15 @@ async function estimatePdfPagesQuick(file: File): Promise<number> {
 }
 
 export const NewAuditView: React.FC<NewAuditViewProps> = ({
+  orgId = '',
+  orgSlug = '',
   flowType,
   profile,
   documentTypes,
   suggestedRefKey = '',
   externalError = '',
   onClearExternalError,
+  onGetDocumentUrl,
   onUpgradeEnterprise,
   onSubmitAudit
 }) => {
@@ -123,6 +140,10 @@ export const NewAuditView: React.FC<NewAuditViewProps> = ({
   const [docs, setDocs] = useState<DraftDocument[]>(() => defaultDocsForFlow(flowType));
   const [submitError, setSubmitError] = useState('');
   const errorBoxRef = useRef<HTMLDivElement>(null);
+  const [waPickerDocId, setWaPickerDocId] = useState<string | null>(null);
+  const [waMediaMessages, setWaMediaMessages] = useState<WhatsappMessageLogItem[]>([]);
+  const [loadingWaDocs, setLoadingWaDocs] = useState(false);
+  const [waPickerPreview, setWaPickerPreview] = useState<{ key: string; fileName: string; signedUrl: string } | null>(null);
 
   const visibleError = submitError || externalError;
 
@@ -275,6 +296,7 @@ export const NewAuditView: React.FC<NewAuditViewProps> = ({
         fileName: file.name,
         mimeType: file.type || (isSheet ? 'text/csv' : 'application/pdf'),
         fileBase64: base64,
+        storage_path: undefined,
         rawFile: file,
         pageCountHint,
         previewUrl,
@@ -283,6 +305,46 @@ export const NewAuditView: React.FC<NewAuditViewProps> = ({
     } catch (err) {
       setSubmitError(err instanceof Error ? `Could not read "${file.name}": ${err.message}` : 'Could not read uploaded file.');
     }
+  };
+
+  const openWhatsappDocPicker = async (localId: string) => {
+    setWaPickerDocId(localId);
+    setWaPickerPreview(null);
+    if (!orgId) return;
+    setLoadingWaDocs(true);
+    try {
+      const res = await fetchWhatsappInbox({ orgId, orgSlug, hasMedia: true, limit: 30 });
+      if (res.success) {
+        setWaMediaMessages(res.messages || []);
+      }
+    } finally {
+      setLoadingWaDocs(false);
+    }
+  };
+
+  const handleSelectWhatsappDoc = async (localId: string, att: WhatsappAttachmentItem) => {
+    if (!att.storage_path) return;
+    const fileName = att.file_name || 'whatsapp_doc.pdf';
+    const isSheet = /\.(csv|xlsx|xls)$/i.test(fileName);
+    const mimeType = att.mime_type || (isSheet ? 'text/csv' : 'application/pdf');
+    let previewUrl: string | undefined;
+    if (onGetDocumentUrl) {
+      const signed = await onGetDocumentUrl(att.storage_path);
+      if (signed) previewUrl = signed;
+    }
+    updateDoc(localId, {
+      source_mode: isSheet ? 'sheet' : 'ocr',
+      fileName,
+      mimeType,
+      storage_path: att.storage_path,
+      fileBase64: undefined,
+      rawFile: undefined,
+      pageCountHint: 1,
+      previewUrl,
+      previewRows: undefined
+    });
+    setWaPickerDocId(null);
+    setWaPickerPreview(null);
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -301,6 +363,7 @@ export const NewAuditView: React.FC<NewAuditViewProps> = ({
         fileName: d.fileName,
         mimeType: d.mimeType,
         fileBase64: d.fileBase64,
+        storage_path: d.storage_path,
         rawFile: d.rawFile,
         page_count: d.pageCountHint,
         rawText: d.rawText,
@@ -459,9 +522,24 @@ export const NewAuditView: React.FC<NewAuditViewProps> = ({
                     <span className="text-xs font-medium text-white">
                       {doc.fileName ? doc.fileName : 'Drop or select PDF, Image, CSV, or Excel'}
                     </span>
-                    <span className="text-[11px] text-slate-400 mt-0.5">PDF/Image uses OCR page credits; CSV/XLSX parses directly</span>
+                    <span className="text-[11px] text-slate-400 mt-0.5">
+                      {doc.storage_path ? 'Imported from WhatsApp · ready for OCR audit' : 'PDF/Image uses OCR page credits; CSV/XLSX parses directly'}
+                    </span>
                     <input type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.csv,.xlsx,.xls" className="hidden" onChange={(e) => handleFilePick(doc.localId, e.target.files?.[0] || null)} />
                   </label>
+
+                  {orgId && (
+                    <div className="flex items-center justify-end">
+                      <button
+                        type="button"
+                        onClick={() => openWhatsappDocPicker(doc.localId)}
+                        className="btn-secondary px-3 py-1.5 rounded-lg text-[11px] inline-flex items-center gap-1.5 text-emerald-300 border-emerald-500/30 hover:border-emerald-400/60"
+                      >
+                        <MessageSquare className="w-3.5 h-3.5" />
+                        Import from WhatsApp Inbox
+                      </button>
+                    </div>
+                  )}
 
                   {doc.fileName && (
                     <div className="p-3 rounded-xl bg-[var(--raised)]/60 border border-[var(--line)] space-y-2">
@@ -551,6 +629,105 @@ export const NewAuditView: React.FC<NewAuditViewProps> = ({
           </button>
         </div>
       </form>
+
+      {waPickerDocId && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
+          <div className="w-full max-w-2xl rounded-2xl border border-[var(--p3-line2)] bg-[var(--p3-pop)] shadow-2xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[var(--p3-line)] flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <MessageSquare className="w-4 h-4 text-emerald-400" />
+                <h3 className="text-sm font-bold text-white">Select Document Received on WhatsApp</h3>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={loadingWaDocs}
+                  onClick={() => openWhatsappDocPicker(waPickerDocId)}
+                  className="btn-secondary px-2.5 py-1 rounded text-[11px] inline-flex items-center gap-1"
+                >
+                  <RefreshCw className={`w-3 h-3 ${loadingWaDocs ? 'animate-spin' : ''}`} />
+                  Refresh
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWaPickerDocId(null);
+                    setWaPickerPreview(null);
+                  }}
+                  className="p-1 rounded-lg text-slate-400 hover:text-white"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="p-4 max-h-[70vh] overflow-y-auto space-y-2.5">
+              {loadingWaDocs ? (
+                <p className="text-xs text-slate-400 py-6 text-center">Loading received WhatsApp documents…</p>
+              ) : waMediaMessages.length === 0 ? (
+                <p className="text-xs text-slate-400 py-6 text-center">
+                  No documents received via WhatsApp yet. When a party sends a PDF or image to your connected WhatsApp number, it will appear here.
+                </p>
+              ) : (
+                waMediaMessages.flatMap((m) =>
+                  (m.metadata?.attachments || [])
+                    .filter((a) => Boolean(a.storage_path))
+                    .map((att, idx) => {
+                      const key = `${m.id}-${idx}`;
+                      const isPrev = waPickerPreview?.key === key;
+                      return (
+                        <div key={key} className="p-3 rounded-xl border border-[var(--line)] bg-[var(--raised)] space-y-2 text-xs">
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="font-semibold text-white flex items-center gap-1.5 truncate">
+                                <FileText className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                                <span className="truncate">{att.file_name}</span>
+                              </p>
+                              <p className="text-[11px] text-slate-400">
+                                From {m.party_name || m.recipient_phone} ({m.recipient_phone}) · {new Date(m.created_at).toLocaleString()}
+                              </p>
+                              {att.caption && <p className="text-[11px] text-slate-300 mt-0.5">“{att.caption}”</p>}
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {onGetDocumentUrl && (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    if (isPrev) {
+                                      setWaPickerPreview(null);
+                                      return;
+                                    }
+                                    const signed = att.storage_path ? await onGetDocumentUrl(att.storage_path) : null;
+                                    if (signed) {
+                                      setWaPickerPreview({ key, fileName: att.file_name, signedUrl: signed });
+                                    }
+                                  }}
+                                  className="btn-secondary px-2.5 py-1 rounded-lg text-[11px] inline-flex items-center gap-1"
+                                >
+                                  <Eye className="w-3 h-3" />
+                                  {isPrev ? 'Hide' : 'Preview'}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleSelectWhatsappDoc(waPickerDocId, att)}
+                                className="glass-btn-primary px-3 py-1 rounded-lg text-[11px] font-semibold"
+                              >
+                                Use Document
+                              </button>
+                            </div>
+                          </div>
+                          {isPrev && waPickerPreview && (
+                            <AuditDocumentPreview fileName={waPickerPreview.fileName} previewUrl={waPickerPreview.signedUrl} />
+                          )}
+                        </div>
+                      );
+                    })
+                )
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

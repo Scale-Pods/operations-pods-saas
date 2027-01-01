@@ -6,6 +6,7 @@ import {
   LayoutDashboard,
   Layers,
   Menu,
+  MessageSquare,
   Moon,
   PackageCheck,
   PanelLeftClose,
@@ -66,10 +67,11 @@ import { AuditDetailView } from './components/AuditDetailView';
 import { AuditExceptionsView } from './components/AuditExceptionsView';
 import { AuditHistoryAnalyticsView } from './components/AuditHistoryAnalyticsView';
 import { AuditRulesSetupView } from './components/AuditRulesSetupView';
+import { AuditWhatsappSection } from './components/AuditWhatsappSection';
 import { AuditGstView } from './components/AuditGstView';
 import { AuditExtractionMonitor, type BackgroundAuditJob } from './components/AuditExtractionMonitor';
 
-export type AuditTab = 'dashboard' | 'audits' | 'purchase' | 'sales' | 'exceptions' | 'gst' | 'rules';
+export type AuditTab = 'dashboard' | 'audits' | 'purchase' | 'sales' | 'exceptions' | 'gst' | 'whatsapp' | 'rules';
 
 const EMPTY_METRICS: AuditDashboardMetrics = {
   total_audits: 0,
@@ -374,6 +376,7 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
       items: [
         { id: 'exceptions', label: 'Exceptions', icon: ShieldAlert, badge: openGroupedExceptionsCount, badgeTone: 'bg-rose-500/20 text-rose-300' },
         { id: 'gst', label: 'GST (India)', icon: FileSpreadsheet, pill: !isEnterprise ? 'ENT' : undefined },
+        { id: 'whatsapp', label: 'WhatsApp', icon: MessageSquare },
         { id: 'rules', label: 'Rules & Doc Schema', icon: Sliders }
       ]
     }
@@ -415,6 +418,12 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
       breadcrumb: 'GST (India)',
       title: 'GST Reconciliation (India)',
       subtitle: 'Reconcile GSTR-2B and GSTR-1 returns against audited purchase and sales invoices.'
+    },
+    whatsapp: {
+      eyebrow: 'CHANNELS & INBOX',
+      breadcrumb: 'WhatsApp',
+      title: 'WhatsApp Business & Inbox',
+      subtitle: 'Connect your business number, sync Meta templates, read counterparty replies & documents, and send test alerts.'
     },
     rules: {
       eyebrow: 'TENANT GOVERNANCE',
@@ -847,6 +856,8 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
           </div>
         ) : selectedRunDetail ? (
           <AuditDetailView
+            orgId={selectedTenant?.id}
+            orgSlug={selectedTenant?.org_slug}
             run={selectedRunDetail.run}
             documents={selectedRunDetail.documents}
             effectiveDocuments={selectedRunDetail.effectiveDocuments}
@@ -864,13 +875,17 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
               if (!selectedTenant || !selectedRunDetail) return { ok: false, error: 'No tenant selected.' };
               const nextPayload: Record<string, unknown> = { ...payload };
               const replacementFile = payload.replacementFile;
+              const whatsappFile = payload.whatsappFile;
               delete nextPayload.replacementFile;
+              delete nextPayload.whatsappFile;
 
-              if (replacementFile instanceof File) {
+              if (replacementFile instanceof File || (whatsappFile && whatsappFile.storage_path)) {
                 const targetRun = selectedRunDetail.run;
                 const tenantSnap = selectedTenant;
-                const isSheet = /\.(csv|xlsx|xls)$/i.test(replacementFile.name);
-                const mimeType = replacementFile.type || (isSheet ? 'text/csv' : 'application/pdf');
+                const chosenName = replacementFile instanceof File ? replacementFile.name : whatsappFile!.fileName;
+                const chosenType = replacementFile instanceof File ? replacementFile.type : whatsappFile?.mimeType || '';
+                const isSheet = /\.(csv|xlsx|xls)$/i.test(chosenName);
+                const mimeType = chosenType || (isSheet ? 'text/csv' : 'application/pdf');
                 const sourceMode: 'sheet' | 'ocr' = isSheet ? 'sheet' : 'ocr';
                 const docType = String(payload.docType || 'doc');
                 const jobId = `job-rev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -882,7 +897,7 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
                   auditType: targetRun.audit_type,
                   sourceMode,
                   label,
-                  docs: [{ doc_type: docType, fileName: replacementFile.name }],
+                  docs: [{ doc_type: docType, fileName: chosenName }],
                   startedAt: Date.now(),
                   status: 'running',
                   minimized: false
@@ -893,51 +908,55 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
 
                 void (async () => {
                   try {
-                    nextPayload.fileName = replacementFile.name;
+                    nextPayload.fileName = chosenName;
                     nextPayload.mimeType = mimeType;
                     nextPayload.source_mode = sourceMode;
 
-                    let staged = false;
-                    try {
-                      const urlRes = await requestAuditUploadUrl(
-                        {
-                          orgId: tenantSnap.id,
-                          orgSlug: tenantSnap.org_slug,
-                          auditType: targetRun.audit_type,
-                          docType,
-                          fileName: replacementFile.name,
-                          mimeType,
-                          fileSizeBytes: replacementFile.size
-                        },
-                        { signal: ac.signal }
-                      );
-                      if (urlRes.success && urlRes.signedUrl && urlRes.storagePath) {
-                        const putRes = await fetch(urlRes.signedUrl, {
-                          method: 'PUT',
-                          signal: ac.signal,
-                          headers: { 'Content-Type': mimeType },
-                          body: replacementFile
-                        });
-                        if (putRes.ok) {
-                          nextPayload.storage_path = urlRes.storagePath;
-                          staged = true;
+                    if (whatsappFile?.storage_path && !(replacementFile instanceof File)) {
+                      nextPayload.storage_path = whatsappFile.storage_path;
+                    } else if (replacementFile instanceof File) {
+                      let staged = false;
+                      try {
+                        const urlRes = await requestAuditUploadUrl(
+                          {
+                            orgId: tenantSnap.id,
+                            orgSlug: tenantSnap.org_slug,
+                            auditType: targetRun.audit_type,
+                            docType,
+                            fileName: replacementFile.name,
+                            mimeType,
+                            fileSizeBytes: replacementFile.size
+                          },
+                          { signal: ac.signal }
+                        );
+                        if (urlRes.success && urlRes.signedUrl && urlRes.storagePath) {
+                          const putRes = await fetch(urlRes.signedUrl, {
+                            method: 'PUT',
+                            signal: ac.signal,
+                            headers: { 'Content-Type': mimeType },
+                            body: replacementFile
+                          });
+                          if (putRes.ok) {
+                            nextPayload.storage_path = urlRes.storagePath;
+                            staged = true;
+                          }
                         }
+                      } catch (uploadErr) {
+                        if (uploadErr instanceof Error && uploadErr.name === 'AbortError') throw uploadErr;
+                        staged = false;
                       }
-                    } catch (uploadErr) {
-                      if (uploadErr instanceof Error && uploadErr.name === 'AbortError') throw uploadErr;
-                      staged = false;
-                    }
 
-                    if (!staged && !ac.signal.aborted) {
-                      nextPayload.fileBase64 = await new Promise<string>((resolve, reject) => {
-                        const reader = new FileReader();
-                        reader.onload = () => {
-                          const r = String(reader.result || '');
-                          resolve(r.includes(',') ? r.split(',')[1] : r);
-                        };
-                        reader.onerror = reject;
-                        reader.readAsDataURL(replacementFile);
-                      });
+                      if (!staged && !ac.signal.aborted) {
+                        nextPayload.fileBase64 = await new Promise<string>((resolve, reject) => {
+                          const reader = new FileReader();
+                          reader.onload = () => {
+                            const r = String(reader.result || '');
+                            resolve(r.includes(',') ? r.split(',')[1] : r);
+                          };
+                          reader.onerror = reject;
+                          reader.readAsDataURL(replacementFile);
+                        });
+                      }
                     }
 
                     if (ac.signal.aborted) return;
@@ -1134,12 +1153,23 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
           />
         ) : (activeTab === 'purchase' || activeTab === 'sales') && profile ? (
           <NewAuditView
+            orgId={selectedTenant?.id}
+            orgSlug={selectedTenant?.org_slug}
             flowType={activeTab}
             profile={profile}
             documentTypes={documentTypes}
             suggestedRefKey={nextSuggestedRef(activeTab)}
             externalError={latestSubmitError?.flow === activeTab ? latestSubmitError.message : ''}
             onClearExternalError={() => setLatestSubmitError(null)}
+            onGetDocumentUrl={async (storagePath) => {
+              if (!selectedTenant) return null;
+              const res = await fetchAuditDocumentUrl({
+                orgId: selectedTenant.id,
+                orgSlug: selectedTenant.org_slug,
+                storagePath
+              });
+              return res.success && res.signedUrl ? res.signedUrl : null;
+            }}
             onUpgradeEnterprise={() => handlePlanChange('enterprise')}
             onSubmitAudit={(payload) => {
               if (!selectedTenant) {
@@ -1372,9 +1402,14 @@ export const AuditApp: React.FC<AuditAppProps> = ({ onNavigatePath }) => {
               return res;
             }}
           />
+        ) : activeTab === 'whatsapp' && profile && selectedTenant ? (
+          <AuditWhatsappSection
+            orgId={selectedTenant.id}
+            orgSlug={selectedTenant.org_slug}
+            planTier={profile.plan_tier}
+          />
         ) : activeTab === 'rules' && profile && selectedTenant ? (
           <AuditRulesSetupView
-            orgId={selectedTenant.id}
             orgSlug={selectedTenant.org_slug}
             p3Provisioned={selectedTenant.p3_provisioned}
             entities={entities}

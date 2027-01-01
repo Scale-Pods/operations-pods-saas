@@ -11,6 +11,8 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const META_TIMEOUT_MS = 15000;
 const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
 const OPT_OUT_KEYWORDS = new Set(['stop', 'unsubscribe', 'opt out', 'optout', 'cancel']);
+const AUDIT_STORAGE_BUCKET = 'audit-documents';
+const MAX_INBOUND_MEDIA_BYTES = 25 * 1024 * 1024;
 
 let overrideClient = null;
 let defaultClient = null;
@@ -181,6 +183,150 @@ async function fetchGraphJson(url, options = {}) {
     return data;
   } finally {
     clearTimeout(timer);
+  }
+}
+
+function extForMimeType(mimeType = '') {
+  const m = String(mimeType || '').toLowerCase().split(';')[0].trim();
+  if (m === 'application/pdf') return 'pdf';
+  if (m === 'image/jpeg' || m === 'image/jpg') return 'jpg';
+  if (m === 'image/png') return 'png';
+  if (m === 'image/webp') return 'webp';
+  if (m === 'text/csv') return 'csv';
+  if (m.includes('spreadsheetml') || m.includes('excel')) return 'xlsx';
+  if (m.includes('wordprocessingml')) return 'docx';
+  if (m.startsWith('audio/')) return m.split('/')[1] || 'ogg';
+  if (m.startsWith('video/')) return m.split('/')[1] || 'mp4';
+  return 'bin';
+}
+
+function safeWhatsappFilename(rawName, mimeType, mediaId) {
+  const cleaned = String(rawName || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 100);
+  if (cleaned && cleaned.includes('.')) return cleaned;
+  const ext = extForMimeType(mimeType);
+  const stem = cleaned || `whatsapp_doc_${String(mediaId || Date.now()).slice(-8)}`;
+  return `${stem}.${ext}`;
+}
+
+async function downloadAndStoreWhatsappMedia({
+  supabase,
+  orgSlug = 'audit',
+  mediaId,
+  fallbackFilename = '',
+  fallbackMimeType = '',
+  caption = '',
+  accessToken,
+  graphVersion
+}) {
+  const defaultName = safeWhatsappFilename(fallbackFilename, fallbackMimeType, mediaId);
+  if (!mediaId || !accessToken) {
+    return {
+      media_id: mediaId || '',
+      file_name: defaultName,
+      mime_type: fallbackMimeType || '',
+      caption: caption || '',
+      download_error: 'Access token unavailable to download WhatsApp media.'
+    };
+  }
+
+  try {
+    const metaInfo = await fetchGraphJson(
+      `https://graph.facebook.com/${graphVersion}/${encodeURIComponent(mediaId)}`,
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    );
+    const downloadUrl = String(metaInfo?.url || '').trim();
+    const mimeType = String(metaInfo?.mime_type || fallbackMimeType || 'application/octet-stream').trim();
+    const finalName = safeWhatsappFilename(fallbackFilename, mimeType, mediaId);
+    if (!downloadUrl || !/^https:\/\//i.test(downloadUrl)) {
+      return {
+        media_id: mediaId,
+        file_name: finalName,
+        mime_type: mimeType,
+        caption: caption || '',
+        download_error: 'Meta media lookup did not return a download URL.'
+      };
+    }
+
+    const fetchFn = getFetch();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), META_TIMEOUT_MS);
+    let binBuf;
+    try {
+      const resp = await fetchFn(downloadUrl, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: controller.signal
+      });
+      if (!resp.ok) {
+        return {
+          media_id: mediaId,
+          file_name: finalName,
+          mime_type: mimeType,
+          caption: caption || '',
+          download_error: `Media fetch failed (${resp.status}).`
+        };
+      }
+      const arr = await resp.arrayBuffer();
+      binBuf = Buffer.from(arr);
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (binBuf.length > MAX_INBOUND_MEDIA_BYTES) {
+      return {
+        media_id: mediaId,
+        file_name: finalName,
+        mime_type: mimeType,
+        file_size: binBuf.length,
+        caption: caption || '',
+        download_error: 'Received file exceeds 25 MB upload limit.'
+      };
+    }
+
+    const storagePath = `org_${orgSlug}/whatsapp_inbound/${Date.now()}_${finalName}`;
+    if (supabase?.storage && typeof supabase.storage.from === 'function') {
+      const { error: upErr } = await supabase.storage
+        .from(AUDIT_STORAGE_BUCKET)
+        .upload(storagePath, binBuf, { contentType: mimeType, upsert: true });
+      if (upErr) {
+        return {
+          media_id: mediaId,
+          file_name: finalName,
+          mime_type: mimeType,
+          file_size: binBuf.length,
+          caption: caption || '',
+          download_error: upErr.message || 'Storage upload failed.'
+        };
+      }
+      return {
+        media_id: mediaId,
+        file_name: finalName,
+        mime_type: mimeType,
+        file_size: binBuf.length,
+        storage_path: storagePath,
+        caption: caption || ''
+      };
+    }
+
+    return {
+      media_id: mediaId,
+      file_name: finalName,
+      mime_type: mimeType,
+      file_size: binBuf.length,
+      caption: caption || '',
+      download_error: 'Supabase storage unavailable.'
+    };
+  } catch (err) {
+    return {
+      media_id: mediaId,
+      file_name: defaultName,
+      mime_type: fallbackMimeType || '',
+      caption: caption || '',
+      download_error: err?.message || 'Could not download WhatsApp attachment.'
+    };
   }
 }
 
@@ -853,14 +999,22 @@ export async function handleAuditWhatsappRequest(req, res, path, preParsedUrl = 
           if (Array.isArray(val?.messages)) {
             const phoneNumberId = String(val?.metadata?.phone_number_id || '').trim();
             let orgIdForInbound = null;
+            let integrationTokenForInbound = '';
             if (phoneNumberId) {
               const { data: intRows } = await supabase
                 .from('audit_whatsapp_integrations')
-                .select('organisation_id')
+                .select('organisation_id, encrypted_access_token')
                 .eq('phone_number_id', phoneNumberId)
                 .eq('status', 'active')
                 .limit(1);
               orgIdForInbound = intRows?.[0]?.organisation_id || null;
+              if (intRows?.[0]?.encrypted_access_token && env.encryptionKey) {
+                try {
+                  integrationTokenForInbound = decryptToken(intRows[0].encrypted_access_token, env.encryptionKey);
+                } catch {
+                  integrationTokenForInbound = '';
+                }
+              }
             }
 
             for (const msg of val.messages) {
@@ -868,12 +1022,22 @@ export async function handleAuditWhatsappRequest(req, res, path, preParsedUrl = 
               const wamid = String(msg?.id || '').trim();
               const msgType = String(msg?.type || 'text').toLowerCase();
               const replyTo = String(msg?.context?.id || '').trim();
+              const mediaObj = ['document', 'image', 'audio', 'video'].includes(msgType)
+                ? msg?.[msgType] || null
+                : null;
+              const caption = String(mediaObj?.caption || '').trim();
+              const fallbackMediaLabel = mediaObj?.filename
+                ? `📎 ${mediaObj.filename}`
+                : mediaObj
+                  ? `📎 WhatsApp ${msgType}`
+                  : `[${msgType}]`;
               const textContent =
                 msg?.text?.body ||
                 msg?.button?.text ||
                 msg?.interactive?.button_reply?.title ||
                 msg?.interactive?.list_reply?.title ||
-                `[${msgType}]`;
+                caption ||
+                fallbackMediaLabel;
               const isOptOut = OPT_OUT_KEYWORDS.has(String(textContent || '').trim().toLowerCase());
 
               if (!fromPhone) continue;
@@ -890,10 +1054,91 @@ export async function handleAuditWhatsappRequest(req, res, path, preParsedUrl = 
               }
 
               if (targetOrgId) {
+                // Resolve org_slug + active token if phone_number_id lookup didn't supply it
+                let orgSlugForInbound = 'audit';
+                try {
+                  const { data: orgInfo } = await supabase
+                    .from('crr_organizations')
+                    .select('settings')
+                    .eq('id', targetOrgId)
+                    .limit(1)
+                    .maybeSingle();
+                  if (orgInfo?.settings?.org_slug) {
+                    orgSlugForInbound = String(orgInfo.settings.org_slug).trim() || 'audit';
+                  }
+                } catch {
+                  orgSlugForInbound = 'audit';
+                }
+
+                let mediaToken = integrationTokenForInbound;
+                if (!mediaToken && env.encryptionKey) {
+                  try {
+                    const { data: activeInts } = await supabase
+                      .from('audit_whatsapp_integrations')
+                      .select('encrypted_access_token')
+                      .eq('organisation_id', targetOrgId)
+                      .eq('status', 'active')
+                      .limit(1);
+                    if (activeInts?.[0]?.encrypted_access_token) {
+                      mediaToken = decryptToken(activeInts[0].encrypted_access_token, env.encryptionKey);
+                    }
+                  } catch {
+                    mediaToken = '';
+                  }
+                }
+
+                // Correlate inbound message/document to the exact replied or latest audit run
+                let linkedAuditRunId = null;
+                let resolvedPartyName = String(val?.contacts?.[0]?.profile?.name || '').trim();
+                try {
+                  if (replyTo) {
+                    const { data: refMsgs } = await supabase
+                      .from('audit_whatsapp_messages')
+                      .select('audit_run_id, party_name')
+                      .eq('organisation_id', targetOrgId)
+                      .eq('provider_message_id', replyTo)
+                      .limit(1);
+                    if (refMsgs?.[0]?.audit_run_id) linkedAuditRunId = refMsgs[0].audit_run_id;
+                    if (!resolvedPartyName && refMsgs?.[0]?.party_name) resolvedPartyName = refMsgs[0].party_name;
+                  }
+                  if (!linkedAuditRunId) {
+                    const { data: recentPhoneMsgs } = await supabase
+                      .from('audit_whatsapp_messages')
+                      .select('audit_run_id, party_name, direction')
+                      .eq('organisation_id', targetOrgId)
+                      .eq('recipient_phone', fromPhone)
+                      .order('created_at', { ascending: false })
+                      .limit(10);
+                    const matchRun = (recentPhoneMsgs || []).find((m) => m.audit_run_id);
+                    if (matchRun?.audit_run_id) linkedAuditRunId = matchRun.audit_run_id;
+                    if (!resolvedPartyName) {
+                      const matchParty = (recentPhoneMsgs || []).find((m) => m.party_name);
+                      if (matchParty?.party_name) resolvedPartyName = matchParty.party_name;
+                    }
+                  }
+                } catch {
+                  // Non-fatal linking lookup
+                }
+
+                const attachments = [];
+                if (mediaObj?.id) {
+                  const att = await downloadAndStoreWhatsappMedia({
+                    supabase,
+                    orgSlug: orgSlugForInbound,
+                    mediaId: String(mediaObj.id),
+                    fallbackFilename: String(mediaObj.filename || ''),
+                    fallbackMimeType: String(mediaObj.mime_type || ''),
+                    caption,
+                    accessToken: mediaToken,
+                    graphVersion: env.graphVersion
+                  });
+                  attachments.push(att);
+                }
+
                 await logWhatsappMessage(supabase, {
                   organisation_id: targetOrgId,
-                  audit_run_id: null,
-                  party_name: String(val?.contacts?.[0]?.profile?.name || ''),
+                  audit_run_id: linkedAuditRunId || null,
+                  party_name: resolvedPartyName,
                   recipient_phone: fromPhone,
                   direction: 'inbound',
                   message_type: msgType,
@@ -905,7 +1150,11 @@ export async function handleAuditWhatsappRequest(req, res, path, preParsedUrl = 
                   reply_to_wamid: replyTo,
                   phone_number_id: phoneNumberId,
                   fallback_used: false,
-                  metadata: { opt_out: isOptOut }
+                  metadata: {
+                    opt_out: isOptOut,
+                    ...(caption ? { caption } : {}),
+                    ...(attachments.length > 0 ? { attachments } : {})
+                  }
                 });
               }
             }
@@ -940,7 +1189,7 @@ export async function handleAuditWhatsappRequest(req, res, path, preParsedUrl = 
           .order('updated_at', { ascending: false }),
         supabase
           .from('audit_whatsapp_messages')
-          .select('id, audit_run_id, party_name, recipient_phone, direction, message_type, template_name, message_body, delivery_state, error_detail, provider_message_id, fallback_used, created_at')
+          .select('id, audit_run_id, party_name, recipient_phone, direction, message_type, template_name, message_body, delivery_state, error_detail, provider_message_id, fallback_used, metadata, created_at')
           .eq('organisation_id', orgRow.id)
           .order('created_at', { ascending: false })
           .limit(20)
@@ -1288,7 +1537,86 @@ export async function handleAuditWhatsappRequest(req, res, path, preParsedUrl = 
       return sendJson(res, 200, { success: true, payment });
     }
 
-    // 9. POST /api/audit/whatsapp/test
+    // 9. GET /api/audit/whatsapp/inbox (Read replies & received WhatsApp documents)
+    if (path === '/api/audit/whatsapp/inbox' && method === 'GET') {
+      const filterRunId = String(url.searchParams.get('auditRunId') || '').trim();
+      const filterPhone = normalizeWhatsappPhone(url.searchParams.get('phone') || '');
+      const hasMediaOnly = ['1', 'true'].includes(String(url.searchParams.get('hasMedia') || '').toLowerCase());
+      const limitNum = Math.max(1, Math.min(100, Number(url.searchParams.get('limit') || 50)));
+
+      const { data: rows, error: inboxErr } = await supabase
+        .from('audit_whatsapp_messages')
+        .select('id, audit_run_id, party_name, recipient_phone, direction, message_type, template_name, message_body, delivery_state, error_detail, provider_message_id, reply_to_wamid, fallback_used, metadata, created_at')
+        .eq('organisation_id', orgRow.id)
+        .order('created_at', { ascending: false })
+        .limit(200);
+
+      if (inboxErr) {
+        return sendJson(res, 500, { success: false, error: inboxErr.message || 'Could not load WhatsApp inbox.' });
+      }
+
+      const filtered = (rows || [])
+        .filter((row) => {
+          if (filterRunId && filterPhone) {
+            const matchRun = row.audit_run_id === filterRunId;
+            const matchPhone = normalizeWhatsappPhone(row.recipient_phone) === filterPhone;
+            if (!matchRun && !matchPhone) return false;
+          } else if (filterRunId && row.audit_run_id !== filterRunId) {
+            return false;
+          } else if (filterPhone && normalizeWhatsappPhone(row.recipient_phone) !== filterPhone) {
+            return false;
+          }
+
+          if (hasMediaOnly) {
+            const atts = Array.isArray(row.metadata?.attachments) ? row.metadata.attachments : [];
+            if (!atts.some((a) => Boolean(a?.storage_path))) return false;
+          }
+          return true;
+        })
+        .slice(0, limitNum);
+
+      const windowInfo = filterPhone
+        ? await computeWhatsappWindow(supabase, orgRow.id, filterPhone)
+        : null;
+
+      return sendJson(res, 200, {
+        success: true,
+        messages: filtered,
+        ...(windowInfo ? { window: windowInfo } : {})
+      });
+    }
+
+    // 10. POST /api/audit/whatsapp/send (Reply in active 24h window or send template)
+    if (path === '/api/audit/whatsapp/send' && method === 'POST') {
+      const toPhone = String(body.toPhone || '').trim();
+      const textBody = String(body.textBody || body.message || '').trim();
+      const templateName = String(body.templateName || '').trim();
+      const templateParams = Array.isArray(body.templateParams) ? body.templateParams : [];
+      const auditRunId = String(body.auditRunId || '').trim() || null;
+      const partyName = String(body.partyName || '').trim();
+
+      if (!toPhone || (!textBody && !templateName)) {
+        return sendJson(res, 400, { success: false, error: 'Recipient phone and message text or template are required.' });
+      }
+
+      const sendRes = await sendAuditWhatsappMessage({
+        supabase,
+        orgId: orgRow.id,
+        planTier,
+        auditRunId,
+        partyName,
+        toPhone,
+        textBody,
+        templateName,
+        templateParams
+      });
+      return sendJson(res, sendRes.sent ? 200 : (sendRes.statusCode || 400), {
+        success: Boolean(sendRes.sent),
+        ...sendRes
+      });
+    }
+
+    // 11. POST /api/audit/whatsapp/test
     if (path === '/api/audit/whatsapp/test' && method === 'POST') {
       const toPhone = String(body.toPhone || '').trim();
       const customText = String(body.message || '').trim() || `Hello from ${orgRow.organization_name} P3 Audit Control — WhatsApp Cloud API connection test.`;
