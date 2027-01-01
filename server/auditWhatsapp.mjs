@@ -66,7 +66,7 @@ export function isWhatsappPlanAllowed(planTier) {
 
 export const P3_WHATSAPP_TEMPLATES = [
   {
-    name: 'p3_audit_rejected',
+    name: 'p3_audit_rejected_v2',
     category: 'UTILITY',
     language: 'en',
     components: [
@@ -87,7 +87,7 @@ export const P3_WHATSAPP_TEMPLATES = [
     ]
   },
   {
-    name: 'p3_audit_status_update',
+    name: 'p3_audit_status_update_v2',
     category: 'UTILITY',
     language: 'en',
     components: [
@@ -220,7 +220,7 @@ async function resolveOrgAndPlan(supabase, { orgId, orgSlug }) {
 export async function fetchLiveWabaTemplates(wabaId, accessToken, graphVersion) {
   if (!wabaId || !accessToken) return [];
   const listRes = await fetchGraphJson(
-    `https://graph.facebook.com/${graphVersion}/${encodeURIComponent(wabaId)}/message_templates?fields=id,name,status,category,language,rejected_reason&limit=100`,
+    `https://graph.facebook.com/${graphVersion}/${encodeURIComponent(wabaId)}/message_templates?fields=id,name,status,category,language,rejected_reason,components&limit=100`,
     { headers: { Authorization: `Bearer ${accessToken}` } }
   );
   return Array.isArray(listRes?.data) ? listRes.data : [];
@@ -251,8 +251,14 @@ export async function provisionWhatsAppTemplates(wabaId, accessToken, graphVersi
           ? String(hit.rejected_reason)
           : undefined;
 
-      // Auto-edit & resubmit REJECTED templates using updated compliant wording
-      if (hitStatus === 'REJECTED' && hit.id) {
+      // Auto-edit & resubmit REJECTED templates (or outdated template wording) using current compliant wording
+      const liveBodyText = Array.isArray(hit.components)
+        ? String(hit.components.find((c) => String(c?.type || '').toUpperCase() === 'BODY')?.text || '').trim()
+        : '';
+      const expectedBodyText = String(tpl.components?.[0]?.text || '').trim();
+      const bodyDiffers = Boolean(liveBodyText && expectedBodyText && liveBodyText !== expectedBodyText);
+
+      if ((hitStatus === 'REJECTED' || (bodyDiffers && hitStatus !== 'PENDING')) && hit.id) {
         try {
           await fetchGraphJson(
             `https://graph.facebook.com/${graphVersion}/${encodeURIComponent(hit.id)}`,
@@ -967,18 +973,16 @@ export async function handleAuditWhatsappRequest(req, res, path, preParsedUrl = 
                   ? { reason: String(t.rejected_reason) }
                   : {})
               }));
-            if (liveList.length > 0) {
-              const nextMeta = {
-                ...(active.metadata || {}),
-                templates: liveList,
-                templates_synced_at: new Date().toISOString()
-              };
-              active = { ...active, metadata: nextMeta };
-              await supabase
-                .from('audit_whatsapp_integrations')
-                .update({ metadata: nextMeta, updated_at: new Date().toISOString() })
-                .eq('id', active.id);
-            }
+            const nextMeta = {
+              ...(active.metadata || {}),
+              templates: liveList,
+              templates_synced_at: new Date().toISOString()
+            };
+            active = { ...active, metadata: nextMeta };
+            await supabase
+              .from('audit_whatsapp_integrations')
+              .update({ metadata: nextMeta, updated_at: new Date().toISOString() })
+              .eq('id', active.id);
           }
         } catch {
           // Keep cached metadata if Meta API is temporarily unreachable
@@ -1297,7 +1301,7 @@ export async function handleAuditWhatsappRequest(req, res, path, preParsedUrl = 
         partyName: 'Test Recipient',
         toPhone,
         textBody: customText,
-        templateName: body.useTemplate ? 'p3_audit_status_update' : '',
+        templateName: body.useTemplate ? 'p3_audit_status_update_v2' : '',
         templateParams: body.useTemplate
           ? ['Partner', 'TEST-01', 'Connected — WhatsApp test from P3 Audit Control']
           : []

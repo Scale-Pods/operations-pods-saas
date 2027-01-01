@@ -2440,7 +2440,7 @@ export async function runAuditDecide(params = {}) {
             partyName,
             toPhone: partyWhatsapp,
             textBody: waText,
-            templateName: 'p3_audit_rejected',
+            templateName: 'p3_audit_rejected_v2',
             templateParams: [
               partyName,
               auditLabel,
